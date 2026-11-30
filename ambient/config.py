@@ -108,6 +108,21 @@ class Settings(BaseSettings):
     # the 768 px frame budget; the provider still downscales past its own limit.
     # 0 = use the frame size (analysis_max_dim).
     read_image_max_dim: int = 1536
+    # transcribe tool: speech-to-text for a window of the video (faster-whisper on
+    # the host; `uv sync --extra asr`). Registered only when faster-whisper is
+    # installed. The model downloads on first use; `small` is fast on CPU,
+    # `large-v3` is more accurate and several times slower.
+    enable_transcribe_tool: bool = True
+    asr_model: str = "small"
+    asr_compute_type: str = "int8"
+    asr_threads: int = 0                      # 0 = half the CPUs
+    asr_model_dir: str | None = None          # where models are cached (None = HF cache)
+    asr_language: str | None = None           # None = detect per window
+    asr_max_concurrency: int = 1              # transcriptions running at once per process
+    asr_max_window_seconds: float = 600.0
+    # A whole-video transcript on the file record (`transcript`) goes into the video
+    # context as text, up to this many characters (~4 chars per token).
+    transcript_context_max_chars: int = 120_000
     # Per-request media budget defaults for endpoints vlm.fyi hasn't measured
     # (ambient/media_budget.py). Frame equivalents = images + video-clip frames;
     # 600 stays under vLLM's default decoded-media cap (~715 MB, ~720 frames).

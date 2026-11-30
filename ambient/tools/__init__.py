@@ -9,6 +9,7 @@ from ambient.tools.upload_artifact import upload_artifact, UploadArtifactTool
 from ambient.config import get_model_modalities, settings, model_modalities, self_video_analysis_enabled
 from ambient.tools.self_focus_clip import self_focus_clip, SelfFocusClipTool
 from ambient.tools.bash_tool import bash, BashTool
+from ambient.tools.transcribe import transcribe, TranscribeTool, asr_available
 import logging
 
 logger = logging.getLogger(__name__)
@@ -154,3 +155,27 @@ BASH_TOOLS = [
 if settings.enable_bash_tool:
     TOOLS.extend(BASH_TOOLS)
     TOOL_REGISTRY["bash"] = bash
+
+# Speech-to-text (opt-out; needs the `asr` extra). Modality-agnostic: clips and
+# frames carry no audio, so this is the agent's only way to know what is said.
+TRANSCRIBE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "transcribe",
+            "description": (
+                "Transcribe what is said in a window of the video (speech-to-text). Returns "
+                "timed lines on the video's clock, e.g. '[616.0-617.7] Wow, what a crowd', "
+                "and says when a stretch is music, noise or silence. Clips and frames carry "
+                "no sound, so use this whenever the answer depends on speech: what someone "
+                "says or asks, dialogue, narration, or a reaction to something said. Windows "
+                "up to 10 minutes; use a short window around the moment for the most reliable "
+                "lines, and word_timestamps=true to pin down exactly when something is said."
+            ),
+            "parameters": TranscribeTool.model_json_schema(),
+        },
+    }
+]
+if settings.enable_transcribe_tool and asr_available():
+    TOOLS.extend(TRANSCRIBE_TOOLS)
+    TOOL_REGISTRY["transcribe"] = transcribe

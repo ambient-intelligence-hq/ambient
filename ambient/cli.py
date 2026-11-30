@@ -393,7 +393,8 @@ async def _execute_turn(runner, broker, session_id: str, question: str, *,
 # --------------------------------------------------------------------------
 
 async def _build_session(*, video_id: str, model: str, mode: str, max_turns: int,
-                          subtitles: Optional[str], duration: Optional[float]):
+                          subtitles: Optional[str], duration: Optional[float],
+                          transcript: Optional[dict] = None):
     """Create a runner backed by in-memory adapters and boot it. Returns
     (runner, broker, session_id)."""
     from ambient.lite import LiteBroker, LiteStore, _new_id
@@ -417,6 +418,9 @@ async def _build_session(*, video_id: str, model: str, mode: str, max_turns: int
         "video_id": video_id, "filename": f"{video_id}", "mime_type": "video/mp4",
         "source_type": "upload", "source_status": "ready",
         "description_status": None, "duration": duration or 0,
+        # Whole-video transcript ({"model", "segments": [...]}, see
+        # ambient.tools.transcribe.transcribe_full); the runner puts it in the context.
+        **({"transcript": transcript} if transcript else {}),
     })
 
     runner = SessionRunner(

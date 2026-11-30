@@ -238,13 +238,35 @@ def probe_source_video(path: Optional[str]) -> Optional[dict]:
              "-show_entries", "stream=width,height,avg_frame_rate", "-of", "json", path],
             capture_output=True, timeout=30)
         s = json.loads(r.stdout.decode() or "{}").get("streams", [{}])[0]
+        a = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=index", "-of", "json", path], capture_output=True, timeout=30)
+        has_audio = bool(json.loads(a.stdout.decode() or "{}").get("streams")) if a.returncode == 0 else None
         num, _, den = str(s.get("avg_frame_rate") or "0/1").partition("/")
         fps = float(num) / float(den or 1) if float(den or 1) else 0.0
         if not s.get("width") or not s.get("height"):
             return None
-        return {"width": int(s["width"]), "height": int(s["height"]), "fps": round(fps, 2) or None}
+        return {"width": int(s["width"]), "height": int(s["height"]), "fps": round(fps, 2) or None,
+                "audio": has_audio}
     except Exception:  # noqa: BLE001 - the note just omits the source details
         return None
+
+
+def audio_context_note(source: Optional[dict], can_transcribe: bool) -> Optional[str]:
+    """One line on the video's sound. The frames and clips carry none, so without it
+    the agent forgets speech exists and guesses what was said from gestures."""
+    has_audio = (source or {}).get("audio")
+    if has_audio is None:
+        return None
+    if not has_audio:
+        return "The video has no audio track."
+    if can_transcribe:
+        return ("The video has an audio track, but these frames and the clips you request "
+                "carry no sound. When the answer depends on what is said (speech, dialogue, "
+                "narration, a reaction to something said), use the transcribe tool on that "
+                "window instead of guessing from gestures.")
+    return ("The video has an audio track, but you cannot hear it: the frames and clips "
+            "carry no sound and no speech-to-text tool is available.")
 
 
 def frames_context_note(n_frames: int, duration: float, source: Optional[dict] = None,

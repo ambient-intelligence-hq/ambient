@@ -1111,6 +1111,7 @@ class SessionRunner:
             url = await fm.source_video_url(self.video_id, self.store)
             if url:
                 video_message = fm.build_fast_video_message(url, video_id=self.video_id)
+                self._add_transcript(video_message, rec)
                 if sized:
                     video_message[mb.FRAMES_KEY] = mb.video_context_frames(base_url, model, plan, duration, budget)
                 self.messages.insert(1, video_message)
@@ -1144,9 +1145,29 @@ class SessionRunner:
 
         source = await asyncio.to_thread(fm.probe_source_video, _local_video_path(self.video_id, rec))
         note = fm.frames_context_note(len(frames), duration or _dur or 0.0, source, plan.max_dim)
-        self.messages.insert(1, fm.build_fast_frames_message(frames, note=note))
+        from ambient.tools import TOOL_REGISTRY
+        audio = fm.audio_context_note(source, "transcribe" in TOOL_REGISTRY)
+        if audio:
+            note = f"{note} {audio}" if note else audio
+        frames_message = fm.build_fast_frames_message(frames, note=note)
+        self._add_transcript(frames_message, rec)
+        self.messages.insert(1, frames_message)
         log.info(f"[video_context] session {self.session_id}: sampled {len(frames)} frames "
                  f"(cap {plan.max_frames})")
+
+    def _add_transcript(self, message: dict, rec: Optional[dict]) -> None:
+        """Append the whole-video transcript (file record `transcript`, filled by the
+        benchmark harness today and by ingest later) to the video-context message,
+        so the agent can find what is said without guessing where to listen. It
+        sits in the cached prefix with the frames."""
+        from ambient.tools.transcribe import transcript_context_text
+
+        text = transcript_context_text((rec or {}).get("transcript"),
+                                       settings.transcript_context_max_chars)
+        if text:
+            message["content"].append({"type": "text", "text": text})
+            log.info("[video_context] session %s: transcript attached (%d chars)",
+                     self.session_id, len(text))
 
     async def _ensure_fast_frames(self) -> None:
         """Fast mode: attach the whole-video context once, reused across follow-up

@@ -44,6 +44,8 @@ youtube = ["yt-dlp[default]"]
 accel = ["torch>=2.13.0", "torchcodec>=0.14.0"]
 # E2B media sandbox backend (SANDBOX_BACKEND=e2b).
 e2b = ["e2b>=2.25.1"]
+# Speech-to-text for the transcribe tool (faster-whisper on the host, CPU int8).
+asr = ["faster-whisper>=1.1.0"]
 # Vector store + dataset tooling used by benchmarks/embedding, not the agent path.
 bench = [
     "datasets>=5.0.0",

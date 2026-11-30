@@ -64,6 +64,14 @@ frames yourself.
         """
         search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled() else ""
         escalation_ladder += (f"Escalation ladder: overview {search_clip_prompt} → focus_clip (understand) → annotate_frames (only if the answer requires coordinates). Only descend as far as the question actually requires.")
+
+    from ambient.tools.transcribe import asr_available
+    if settings.enable_transcribe_tool and asr_available():
+        tool_prompt += """
+- transcribe(start, end): What is said in a window, as timed lines. The frames
+    and clips carry no sound, so this is the only way to know speech, dialogue or
+    narration. Use it whenever the answer turns on what someone says or reacts to.
+        """
     
     other_videos_prompt = """
 ## Working with other videos
