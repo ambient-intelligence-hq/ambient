@@ -270,12 +270,14 @@ def frames_context_note(n_frames: int, duration: float, source: Optional[dict] =
     head = (f"{n_frames} frames over {duration:.1f} s: one every {gap:.2f} s "
             f"({rate:.1f} per second).{src}")
     if rate >= TOOL_FRAMES_PER_SECOND:
-        detail = (" No tool shows more than the source's pixels: enlarging, cropping or "
-                  "upscaling these frames adds no detail." if at_source_res else "")
-        return (f"{head} That is at least as dense as focus_clip and grab_frames return "
-                f"(up to {TOOL_FRAMES_PER_SECOND} frames per second).{detail} Answer from "
-                "these frames. Use a tool only for something they do not show, such as the "
-                "exact moment between two of them.")
+        detail = (" They are already at the source's resolution: enlarging or cropping them "
+                  "adds no new pixels, so crop only to see one specific small detail more "
+                  "clearly, not to browse." if at_source_res else "")
+        return (f"{head} That is at least as dense as focus_clip returns "
+                f"(up to {TOOL_FRAMES_PER_SECOND} frames per second).{detail} Answer from them "
+                "only what they show clearly. Check with a tool anything that turns on a small "
+                "detail, the direction of a motion, the exact moment between two of them, or a "
+                "duration, count or turn you would otherwise have to estimate.")
     if gap <= 5:
         return (f"{head} Use them to follow the sequence and find where things happen; "
                 "check fine timing or small details between them with focus_clip or "

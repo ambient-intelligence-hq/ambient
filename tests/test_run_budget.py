@@ -30,13 +30,19 @@ class FramesContextNoteTests(unittest.TestCase):
         self.assertIn("192 frames over 23.2 s", note)
         self.assertIn("320×180 at 10 fps", note)
         self.assertIn("83% of all its frames", note)
-        self.assertIn("adds no detail", note)
-        self.assertIn("Answer from these frames", note)
+        self.assertIn("adds no new pixels", note)
+        self.assertIn("crop only to see one specific small detail", note)
+        # It no longer tells the agent the frames settle the question: anything that
+        # turns on a detail, a motion's direction, a moment or a measurement gets a tool.
+        self.assertIn("Answer from them only what they show clearly", note)
+        self.assertNotIn("answer from them.", note)
+        self.assertIn("the direction of a motion", note)
+        self.assertIn("a duration, count or turn you would otherwise have to estimate", note)
 
     def test_dense_frames_of_a_larger_source_do_not_rule_out_crops(self):
         note = fm.frames_context_note(192, 51.5, {"width": 1280, "height": 720, "fps": 30}, 768)
-        self.assertIn("Answer from these frames", note)
-        self.assertNotIn("adds no detail", note)
+        self.assertIn("Answer from them only what they show clearly", note)
+        self.assertNotIn("adds no new pixels", note)
 
     def test_sparse_frames_say_use_tools(self):
         note = fm.frames_context_note(192, 3600.0, None, 768)

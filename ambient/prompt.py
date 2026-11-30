@@ -95,19 +95,24 @@ write down what you saw with timestamps, and if you need a reduced range again,
 call focus_clip on it.
 """
 
-    # The bash tool (settings.enable_bash_tool) is for file work. Without this the
-    # agent used it to crop, upscale and tile the session video's frames and then
-    # opened each result with read_image, one image per step, for 60-80 steps.
+    # The bash tool (settings.enable_bash_tool) is for file work and measurement.
+    # Without the browsing limit the agent cropped, upscaled and tiled the session
+    # video's frames and opened each result with read_image, one image per step,
+    # for 60-80 steps; without the measurement guidance it estimated durations,
+    # turns and dark moments by eye that a few lines of code would settle.
     bash_prompt = "" if not settings.enable_bash_tool else """
 ## Shell
 - bash(command): Run a shell command for file work and computation: ffprobe,
-converting or exporting files, measuring or counting values. Do NOT use it as
-another way to look at the session video (extracting, cropping, upscaling, tiling
-or diffing its frames). Upscaling cannot add detail the source does not have, and
-every image you then open costs a full extra step. To look at the video use the
-attached frames, focus_clip and grab_frames. Cropping is worth it only when the
-frames you have are smaller than the source resolution stated with the attached
-frames.
+ffmpeg, and Python with NumPy, OpenCV and Pillow where installed.
+- Use it to MEASURE what the frames leave open instead of estimating by eye:
+brightness or colour over time, motion and camera rotation between frames
+(optical flow, feature matching, homographies), the exact time of a change, a
+count. When a moment is too dark or low-contrast to read, brighten or enhance
+those frames and open the result with read_image.
+- Do NOT use it to browse the video frame by frame or to re-tile frames you
+already have: each image you open costs a full step and adds nothing the attached
+frames, focus_clip and grab_frames don't show. Upscaling cannot add detail the
+source does not have.
 - If you do open several images with read_image, call read_image for all of them
 in the SAME turn: they run in parallel instead of one step each.
 """
@@ -154,8 +159,8 @@ You have access to tools to search the video and get the highlevel description o
 ## How to work the problem
 1. Read the question carefully. If it has multiple parts, decompose it into
    concrete sub-questions and track each one to a confirmed answer.
-2. Use the overview to pick the specific time windows most likely to contain the
-   evidence. Jump straight to those regions — do NOT scan the video
+2. Use the overview (or the attached frames) to pick the specific time windows
+   most likely to contain the evidence. Jump straight to those regions — do NOT scan the video
    sequentially clip-by-clip from the start.
 3. INVESTIGATE IN PARALLEL. When you want to check several regions, several
    sub-questions, or competing candidate answers, issue MULTIPLE

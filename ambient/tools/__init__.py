@@ -141,9 +141,11 @@ BASH_TOOLS = [
                 "Run a non-interactive shell command via `/bin/sh -c` and get back its "
                 "exit code, stdout, and stderr. Runs inside the session sandbox when one "
                 "is active, otherwise on the host. Use for ffprobe/ffmpeg file work, "
-                "inspecting files in the working directory, or quick computations. Not "
-                "for viewing the session video: cropping or upscaling its frames adds no "
-                "detail beyond the source resolution; use focus_clip / grab_frames."
+                "inspecting files in the working directory, or quick computations. For a "
+                "close look at the session video use grab_frames first. Crop with ffmpeg "
+                "and open the crop with read_image only for a specific small detail: a crop "
+                "of a source larger than the frames you were sent shows real extra detail, "
+                "while enlarging a frame already at source resolution adds none."
             ),
             "parameters": BashTool.model_json_schema(),
         },
