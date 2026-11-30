@@ -206,9 +206,9 @@ async def llm_call(
 
     from ambient.media_plan import classify_service
     if classify_service(base_url) == "anthropic":
-        from ambient.server.anthropic_client import chat_completion
-        response_json = await chat_completion(
-            model=settings.llm_model,
+        from ambient.server.anthropic_client import create_message
+        response_json = await create_message(
+            model=model,
             messages=[
                 {"role": "system", "content": prompt},
                 *([{"role": "user", "content": f"History Context:\n\n{history}"}] if history else []),
@@ -217,7 +217,7 @@ async def llm_call(
             max_tokens=max_tokens, base_url=base_url, api_key=api_key, timeout=timeout,
             response_format=response_format, reasoning_enabled=reasoning_enabled,
         )
-        _record_usage(settings.llm_model, response_json.get("usage"))
+        _record_usage(model, response_json.get("usage"))
         return response_json
 
     provider_params = get_provider_params(model, base_url)

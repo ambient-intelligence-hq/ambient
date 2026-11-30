@@ -64,8 +64,8 @@ async def stream_chat_completion(
     if classify_service(endpoint) == "anthropic":
         # The Claude API is not chat-completions: translate to and from the
         # Messages API (prompt caching, adaptive thinking, structured outputs).
-        from ambient.server.anthropic_client import stream_chat
-        async for chunk in stream_chat(
+        from ambient.server.anthropic_client import stream_message
+        async for chunk in stream_message(
             model=model, messages=messages, tools=tools, max_tokens=max_tokens,
             base_url=endpoint, api_key=api_key, timeout=timeout,
             response_format=response_format, reasoning_enabled=reasoning_enabled,

@@ -322,12 +322,13 @@ def _retryable(exc: Exception) -> bool:
     return False
 
 
-async def stream_chat(*, model: str, messages: list[dict], tools: list[dict], max_tokens: int,
+async def stream_message(*, model: str, messages: list[dict], tools: list[dict], max_tokens: int,
                       base_url: Optional[str], api_key: Optional[str], timeout: int,
                       response_format: Optional[dict] = None,
                       reasoning_enabled: bool = True,
                       tool_choice: Optional[str] = None) -> AsyncIterator[dict]:
-    """Stream one completion from the Claude API as OpenAI chat-completion chunks."""
+    """Stream one Messages API reply, translated to OpenAI chat-completion chunks
+    (what `llm_client.stream_chat_completion` yields for every provider)."""
     req = build_request(model=model, messages=messages, tools=tools, max_tokens=max_tokens,
                         response_format=response_format, reasoning_enabled=reasoning_enabled,
                         tool_choice=tool_choice)
@@ -442,16 +443,17 @@ async def _stream(client, req: dict, model: str, timeout: int) -> AsyncIterator[
            "usage": block}
 
 
-async def chat_completion(*, model: str, messages: list[dict], max_tokens: Optional[int],
+async def create_message(*, model: str, messages: list[dict], max_tokens: Optional[int],
                           base_url: Optional[str], api_key: Optional[str], timeout: int,
                           response_format: Optional[dict] = None,
                           reasoning_enabled: bool = True) -> dict:
-    """One completion as an OpenAI chat-completions response dict (for `llm_call`)."""
+    """One Messages API reply, returned as an OpenAI chat-completions response dict
+    (the shape `llm.llm_call` returns for every provider)."""
     text: list[str] = []
     reasoning: list[str] = []
     usage = None
     served = model
-    async for c in stream_chat(model=model, messages=messages, tools=[], max_tokens=max_tokens or 0,
+    async for c in stream_message(model=model, messages=messages, tools=[], max_tokens=max_tokens or 0,
                                base_url=base_url, api_key=api_key, timeout=timeout,
                                response_format=response_format, reasoning_enabled=reasoning_enabled):
         served = c.get("model") or served

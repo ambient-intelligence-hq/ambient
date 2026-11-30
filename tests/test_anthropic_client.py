@@ -142,7 +142,7 @@ class StreamBack(unittest.TestCase):
 
         async def run():
             with mock.patch.object(ac, "_client", return_value=FakeClient()):
-                return [c async for c in ac.stream_chat(
+                return [c async for c in ac.stream_message(
                     model="claude-opus-5-5", messages=[{"role": "user", "content": "q"}],
                     tools=[{"type": "function", "function": {"name": "focus_clip", "parameters": {"type": "object"}}}],
                     max_tokens=16000, base_url="https://api.anthropic.com", api_key="k", timeout=60)]
@@ -201,7 +201,7 @@ class MidStreamErrors(unittest.TestCase):
 
         async def run():
             with mock.patch.object(ac, "_client", return_value=FakeClient()):
-                return [c async for c in ac.stream_chat(
+                return [c async for c in ac.stream_message(
                     model="claude-sonnet-5-5", messages=[{"role": "user", "content": "q"}], tools=[],
                     max_tokens=100, base_url="https://api.anthropic.com", api_key="k", timeout=60)]
         return run, closed
@@ -276,3 +276,26 @@ class ToolChoiceRouting(unittest.TestCase):
                     pass
         asyncio.run(go())
         self.assertNotIn("tools", sent)
+
+
+class LlmCallModel(unittest.TestCase):
+    """llm_call on the Claude API uses the model its caller asked for (e.g. the
+    video description's DESCRIPTION_MODEL), not always LLM_MODEL."""
+
+    def test_caller_model_is_used(self):
+        from ambient import llm
+        seen = {}
+
+        async def fake(**kw):
+            seen.update(kw)
+            return {"choices": [{"message": {"content": "ok"}}], "usage": None}
+
+        with mock.patch.object(ac, "create_message", fake), \
+                mock.patch.object(llm.settings, "llm_model", "claude-opus-5-5"):
+            from ambient import Frame
+            frame = Frame(frame_url="data:image/jpeg;base64,AA==", frame_file_path="",
+                          timestamp=1.0, video_id="v", id="f1")
+            asyncio.run(llm.llm_call(prompt="p", query="q", model="claude-haiku-5-5",
+                                     base_url="https://api.anthropic.com", api_key="k",
+                                     video_frames=[frame]))
+        self.assertEqual(seen["model"], "claude-haiku-5-5")
