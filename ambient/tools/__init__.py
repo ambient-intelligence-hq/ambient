@@ -67,7 +67,7 @@ IMAGE_MODALITY_ONLY_TOOLS = [
         "type": "function",
         "function": {
             "name": "grab_frames",
-            "description": "Self Read the frames from the video between the start and end time for closer inspection. The start and end time should be within 5 seconds from each other.",
+            "description": "Look closely at the video between the start and end time (at most 5 seconds apart). Returns frames sampled densely across the window (end included, several per second, more than focus_clip gives), each with its time printed on it and listed in the result. Frames too dark to read come back brightened and marked so. Use it to pin down exact moments, durations and counts.",
             "parameters": GrabFramesTool.model_json_schema(),
         },
     },

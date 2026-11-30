@@ -34,7 +34,8 @@ def get_system_prompt(model_modalities: list[str]) -> str:
     look at them directly. Use only for close inspection — final verification of a
     decided answer, reading small on-screen text, exact ordering/counting, or
     before predicting bounding boxes. The span must be ≤ 5 seconds. Do not use it
-    to browse the video.
+    to browse the video. Its frames are denser than a clip's and carry their exact
+    times, so read times and durations off them; dark frames come back brightened.
 
 - draw_bounding_box: Draw one or more boxes on a
 frame, each given as {box: [y_min, x_min, y_max, x_max], label}, to visually

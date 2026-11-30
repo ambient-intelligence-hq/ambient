@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     # never dies with a provider HTTP 400. Keep a small margin under the real cap.
     max_clips_per_prompt: int = 18
     max_frames_per_prompt: int = 500
+    # grab_frames (the close-look tool): frames per call, sampled as densely as the
+    # window allows up to the source frame rate. Frames darker than
+    # grab_frames_dark_luma (mean luma, 0-255) are sent brightened, and every frame
+    # has its time printed on it.
+    grab_frames_max_frames: int = 24
+    grab_frames_dark_luma: float = 60.0
     # Per-request media budget defaults for endpoints vlm.fyi hasn't measured
     # (ambient/media_budget.py). Frame equivalents = images + video-clip frames;
     # 600 stays under vLLM's default decoded-media cap (~715 MB, ~720 frames).
