@@ -174,6 +174,11 @@ class Settings(BaseSettings):
     max_cost_usd_per_run: float = 0.0
     # Claude API (api.anthropic.com) only: output_config.effort for every call.
     anthropic_effort: str = "high"
+    # One verification turn before an agent answer is accepted (once per run, only
+    # with turns, tool calls and spend left): "off"; "hedged" = only when the answer
+    # says it is unsure ("not sure", "didn't check", "no option fits"); "always" =
+    # every answer, asking the agent to name and check what decides it.
+    verify_final_answers: str = "off"
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs

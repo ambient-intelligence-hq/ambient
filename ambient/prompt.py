@@ -170,8 +170,16 @@ You have access to tools to search the video and get the highlevel description o
 6. Before answering, VERIFY the deciding evidence at the finest resolution the
    question warrants (a focused clip, or individual frames). If the attached frames
    are already as dense as the tools return, they ARE that finest view: do not
-   re-inspect the same moments with tools. If you cannot resolve the answer, say so
-   rather than inventing one.
+   re-inspect the same moments with tools just to look again. If you cannot resolve
+   the answer, say so rather than inventing one.
+7. Doubt is a reason to look, not to stop. If your answer would rest on an
+   estimate, a guess between two readings, or "no option fits exactly", find the
+   moments that decide it and check them before you answer: the start and end of a
+   duration, each instance of a count, the frames before and after a turn or a
+   change. Weigh the option you are leaning away from as carefully as the one you
+   prefer. Pick the option that best matches what you verified. A duration such as
+   "how long did it take to X" runs until X is finished, unless the question says
+   otherwise.
 
 {tool_prompt}
 

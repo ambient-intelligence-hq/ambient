@@ -18,6 +18,7 @@ import asyncio
 import aiohttp
 import dataclasses
 import json
+import re
 import time
 import uuid
 import os
@@ -52,6 +53,46 @@ _TOOL_LIMIT_NUDGE = (
 # Waits before re-requesting a turn whose stream the provider dropped mid-response
 # (see SessionRunner._stream_turn). Gateway restarts take a few seconds.
 _STREAM_DROP_DELAYS = (3.0, 10.0)
+# One verification turn before an answer is accepted (settings.verify_final_answers).
+# "hedged" asks only when the answer admits doubt; "always" asks every time,
+# because the agent often states its doubt in words no pattern anticipates, or not
+# at all. Asked once per run.
+_HEDGE_RE = re.compile(
+    r"\b(uncertain|not (?:fully |entirely |completely )?(?:sure|certain)|"
+    r"could(?:n't| not) (?:confirm|verify|tell)|did(?:n't| not) (?:check|confirm|verify)|"
+    r"(?:best |a )guess|by judgement|no option (?:fits|matches)|none of the options|"
+    r"i estimate|my estimates?|estimates? from|(?:is|are) approximate|not measurements?|"
+    r"(?:isn't|is not|aren't|are not|don't|do not) clearly)\b",
+    re.IGNORECASE,
+)
+_VERIFY_NUDGE = (
+    "Your answer says you are not sure: \"{hedge}\". Before you commit, check the "
+    "evidence that decides between the competing answers with the tools: inspect the "
+    "exact moments or boundaries in question (focus_clip on the window, grab_frames "
+    "for single moments), re-measure or recount where the answer is a measurement, and "
+    "check the option you are leaning away from as carefully as the one you prefer. "
+    "For a duration, count or event time, check the start, the end and any gap with "
+    "grab_frames and read the times printed on its frames; 'how long did it take to X' "
+    "runs until X is finished. "
+    "Then give your final answer in the required format. If the tools cannot show "
+    "anything more, say so briefly and give your best answer."
+)
+_CHECK_NUDGE = (
+    "Before this answer is final, check it once. Name the evidence that decides it "
+    "and the strongest competing answer. If the attached frames or the clips you "
+    "already inspected show that evidence clearly, confirm it and give the final "
+    "answer. Otherwise, or if any part rests on an estimate or a judgement call, "
+    "inspect the deciding moments now with the tools (focus_clip on the window, "
+    "grab_frames for single moments), re-measure or recount where the answer is a "
+    "measurement, and check the competing answer as carefully as your own. If the "
+    "answer is a duration, a count or the time of an event, look with grab_frames at "
+    "the start, the end, and every gap or pause your answer treats as a break: read "
+    "the times off the frames (they are printed on them, and dark frames come back "
+    "brightened), and count an action that pauses and resumes on the same target as "
+    "one unless the frames show it clearly stopped. A duration such as 'how long did "
+    "it take (me) to X' runs until X is finished, not until X starts, unless the "
+    "question says otherwise. Then give your final answer in the required format."
+)
 _BUDGET_NUDGE = (
     "You have used this run's budget, so no more tools are available. Do not "
     "attempt to call any tool. Using everything you have already gathered, write "
@@ -565,6 +606,7 @@ class SessionRunner:
         self._run_input_tokens = 0
         self._run_cost_start = float((self.usage or {}).get("cost") or 0.0)
         self._budget_warned = False
+        self._verify_asked = False
         # Tools that add media to this conversation size it for this endpoint.
         self._dispatcher.agent_endpoint = (model, self._agent_base_url())
         self._run_model = model
@@ -678,6 +720,20 @@ class SessionRunner:
                     break
 
                 if finish_reason in (None, "stop", "length"):
+                    nudge = self._verification_nudge(text, turn)
+                    if nudge:
+                        # One check before the answer is accepted (append-only).
+                        log.info("[agent] session %s turn %s: asking for verification (%s)",
+                                 self.session_id, turn, nudge[1] or "always")
+                        self._verify_asked = True
+                        self.messages.append({"role": "user", "content": [{
+                            "type": "text", "text": nudge[0]}]})
+                        await self._emit("tool.progress", {
+                            "run_id": run_id, "turn": turn,
+                            "progress": {"message": "checking the answer before finalizing",
+                                         "verify_hedge": nudge[1]},
+                        })
+                        continue
                     final_answer = text
                     stop_reason = "end_turn"
                     break
@@ -783,6 +839,24 @@ class SessionRunner:
         if self.max_cost_usd_per_run and self._run_cost() >= self.max_cost_usd_per_run:
             return "max_cost"
         return None
+
+    def _verification_nudge(self, text: str, turn: int) -> Optional[tuple[str, Optional[str]]]:
+        """(message, hedge phrase or None) when the answer should get one check
+        before it is accepted: the mode allows it, not asked yet this run, and
+        turns, tool calls and spend are left to do it. None otherwise."""
+        mode = (settings.verify_final_answers or "off").lower()
+        if mode not in ("hedged", "always") or getattr(self, "_verify_asked", False):
+            return None
+        if not (text or "").strip():
+            return None
+        if turn >= self.max_turns_per_run - 1 or self._run_budget_exhausted():
+            return None
+        if self.max_tool_calls_per_run and self._run_tool_call_count >= self.max_tool_calls_per_run - 2:
+            return None
+        m = _HEDGE_RE.search(text)
+        if m:
+            return _VERIFY_NUDGE.format(hedge=m.group(0)), m.group(0)
+        return (_CHECK_NUDGE, None) if mode == "always" else None
 
     def _run_cost(self) -> float:
         """USD spent by this run so far (all LLM calls, tools included)."""
