@@ -295,6 +295,7 @@ class SessionRunner:
         # hands it to the dispatcher. The dispatcher forces this session's video_id
         # onto every tool call (the model can't be trusted to echo the opaque id).
         self._dispatcher = ToolDispatcher(video_id=self.video_id)
+        self._dispatcher.session_id = self.session_id
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box

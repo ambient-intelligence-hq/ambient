@@ -103,6 +103,11 @@ class Settings(BaseSettings):
     # has its time printed on it.
     grab_frames_max_frames: int = 24
     grab_frames_dark_luma: float = 60.0
+    # read_image: longest edge for images the agent opens itself (usually crops it
+    # made with bash). Crops are deliberate close looks, so they get more pixels than
+    # the 768 px frame budget; the provider still downscales past its own limit.
+    # 0 = use the frame size (analysis_max_dim).
+    read_image_max_dim: int = 1536
     # Per-request media budget defaults for endpoints vlm.fyi hasn't measured
     # (ambient/media_budget.py). Frame equivalents = images + video-clip frames;
     # 600 stays under vLLM's default decoded-media cap (~715 MB, ~720 frames).

@@ -26,6 +26,8 @@ class ReadImageTool(BaseModel):
 
 
 def _agent_max_dim() -> int:
+    if settings.read_image_max_dim and settings.read_image_max_dim > 0:
+        return int(settings.read_image_max_dim)
     q = get_provider_quality_settings(settings.agent_model)
     return int((q.max_dimentions if q else None) or settings.analysis_max_dim or 768)
 
