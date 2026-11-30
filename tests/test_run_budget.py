@@ -49,6 +49,14 @@ class FramesContextNoteTests(unittest.TestCase):
         self.assertIn("sparse", note)
         self.assertNotIn("Answer from these frames", note)
 
+    def test_fast_mode_notes_name_no_tools(self):
+        for n, dur in [(192, 23.2), (192, 51.5), (192, 3600.0)]:
+            note = fm.frames_context_note(n, dur, {"width": 320, "height": 180, "fps": 10}, 768,
+                                          tools=False)
+            with self.subTest(dur=dur):
+                for word in ("tool", "focus_clip", "grab_frames", "crop"):
+                    self.assertNotIn(word, note)
+
     def test_no_note_without_a_duration(self):
         self.assertIsNone(fm.frames_context_note(192, 0.0))
 

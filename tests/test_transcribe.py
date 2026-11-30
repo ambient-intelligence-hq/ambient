@@ -137,6 +137,16 @@ class AudioNote(unittest.TestCase):
     def test_says_it_cannot_hear_without_the_tool(self):
         self.assertIn("cannot hear", fm.audio_context_note({"audio": True}, False))
 
+    def test_fast_mode_gets_no_tool_advice(self):
+        note = fm.audio_context_note({"audio": True}, True, tools=False)
+        self.assertNotIn("transcribe", note)
+        self.assertIn("could not hear", note)
+
+    def test_with_a_transcript_points_to_it(self):
+        note = fm.audio_context_note({"audio": True}, True, has_transcript=True)
+        self.assertIn("transcript below", note)
+        self.assertNotIn("transcribe tool", note)
+
     def test_silent_and_unknown(self):
         self.assertEqual(fm.audio_context_note({"audio": False}, True), "The video has no audio track.")
         self.assertIsNone(fm.audio_context_note({"width": 10}, True))

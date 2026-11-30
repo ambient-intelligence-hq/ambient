@@ -1144,9 +1144,14 @@ class SessionRunner:
         print(f"[plan_media] attaching frames context for session {self.session_id}, Number of frames: {len(frames)}")
 
         source = await asyncio.to_thread(fm.probe_source_video, _local_video_path(self.video_id, rec))
-        note = fm.frames_context_note(len(frames), duration or _dur or 0.0, source, plan.max_dim)
+        # Fast mode is one tool-free call: its notes give no tool advice.
+        tools = self.mode != "fast"
+        note = fm.frames_context_note(len(frames), duration or _dur or 0.0, source, plan.max_dim,
+                                      tools=tools)
         from ambient.tools import TOOL_REGISTRY
-        audio = fm.audio_context_note(source, "transcribe" in TOOL_REGISTRY)
+        has_transcript = bool(((rec or {}).get("transcript") or {}).get("segments"))
+        audio = fm.audio_context_note(source, "transcribe" in TOOL_REGISTRY, tools=tools,
+                                      has_transcript=has_transcript)
         if audio:
             note = f"{note} {audio}" if note else audio
         frames_message = fm.build_fast_frames_message(frames, note=note)
