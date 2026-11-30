@@ -85,6 +85,7 @@ Each provider has its own endpoint and its own name for the model. Copy both fro
 | Together   | `https://api.together.ai/v1`                      | `deepseek-ai/DeepSeek-V4.1-Flash-1017`, `moonshotai/Kimi-K3` |
 | OpenAI     | `https://api.openai.com/v1`                       | `gpt-6.1-sol`, `gpt-6-luna`                                  |
 | OpenRouter | `https://openrouter.ai/api/v1`                    | `openai/gpt-6.1-sol`, `openai/gpt-6-luna`                    |
+| Anthropic  | `https://api.anthropic.com`                       | `claude-sonnet-5-5`, `claude-opus-5-5`                       |
 
 We made extensive comparisons of provider and model combinations to come up with our recommendations, see [vlm.fyi](https://vlm.fyi).
 
@@ -184,6 +185,26 @@ ambientctl config set AGENT_MODEL deepseek-ai/DeepSeek-V4.1-Flash-1017
 ambientctl config set LLM_MODEL deepseek-ai/DeepSeek-V4.1-Flash-1017
 ambientctl config set LLM_API_KEY your-key-here
 ```
+
+</details>
+
+<details>
+<summary><strong>Can I use Claude?</strong></summary>
+
+Yes. Ambient talks to the Claude API natively (not through an OpenAI-compatible
+gateway), with prompt caching, adaptive thinking and structured answers:
+
+```bash
+ambientctl config set LLM_BASE_URL https://api.anthropic.com
+ambientctl config set AGENT_MODEL claude-sonnet-5-5
+ambientctl config set LLM_MODEL claude-sonnet-5-5
+ambientctl config set LLM_API_KEY your-anthropic-key
+ambientctl config set ANTHROPIC_EFFORT high   # low, medium, high or max
+```
+
+The Claude API reads images but not video or audio, so Ambient sends frames. To let
+the agent hear speech, install the speech-to-text extra on the engine
+(`uv sync --extra asr`): it adds a `transcribe` tool that runs Whisper locally.
 
 </details>
 
