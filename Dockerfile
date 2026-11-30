@@ -16,12 +16,14 @@ WORKDIR /app
 # solvers), which the host backend (SANDBOX_BACKEND != e2b) shells out to for
 # YouTube imports — no e2b sandbox or S3 needed. /app/.venv/bin is on PATH below.
 # The `e2b` extra is the SDK for SANDBOX_BACKEND=e2b (media in an E2B sandbox).
+# The `asr` extra is faster-whisper for the agent's `transcribe` tool (speech in
+# the video); its model downloads on first use into ASR_MODEL_DIR (below).
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --extra youtube --extra e2b --no-install-project
+RUN uv sync --locked --no-dev --extra youtube --extra e2b --extra asr --no-install-project
 
 # Then the project itself.
 COPY ambient ./ambient
-RUN uv sync --locked --no-dev --extra youtube --extra e2b
+RUN uv sync --locked --no-dev --extra youtube --extra e2b --extra asr
 
 ############################  runtime  ############################
 FROM python:3.13-slim-bookworm AS runtime
@@ -53,7 +55,10 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     SERVER_HOST=0.0.0.0 \
     SERVER_PORT=8080 \
-    VIDEO_FOLDER=/data/videos
+    VIDEO_FOLDER=/data/videos \
+    # The Whisper model (~460 MB for `small`) is kept on the /data volume, so it
+    # downloads once instead of on every container restart.
+    ASR_MODEL_DIR=/data/models
 
 USER appuser
 EXPOSE 8080
