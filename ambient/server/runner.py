@@ -222,8 +222,11 @@ class SessionRunner:
                                                      settings.max_tool_calls_per_run) or 0)
         self.max_input_tokens_per_run = int(budget.get("max_input_tokens_per_run",
                                                        settings.max_input_tokens_per_run) or 0)
+        self.max_cost_usd_per_run = float(budget.get("max_cost_usd_per_run",
+                                                     settings.max_cost_usd_per_run) or 0)
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
+        self._run_cost_start = 0.0
         self._budget_warned = False
         self.video_id = video_id
         self.video_description = None
@@ -560,6 +563,7 @@ class SessionRunner:
         self._run_reductions = 0
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
+        self._run_cost_start = float((self.usage or {}).get("cost") or 0.0)
         self._budget_warned = False
         # Tools that add media to this conversation size it for this endpoint.
         self._dispatcher.agent_endpoint = (model, self._agent_base_url())
@@ -776,7 +780,13 @@ class SessionRunner:
             return "max_tool_calls"
         if self.max_input_tokens_per_run and self._run_input_tokens >= self.max_input_tokens_per_run:
             return "max_input_tokens"
+        if self.max_cost_usd_per_run and self._run_cost() >= self.max_cost_usd_per_run:
+            return "max_cost"
         return None
+
+    def _run_cost(self) -> float:
+        """USD spent by this run so far (all LLM calls, tools included)."""
+        return float((self.usage or {}).get("cost") or 0.0) - self._run_cost_start
 
     def _maybe_warn_budget(self) -> None:
         """Once per run, when about a quarter of a cap is left, tell the agent so it
@@ -790,6 +800,9 @@ class SessionRunner:
         cap = self.max_input_tokens_per_run
         if cap and self._run_input_tokens >= 0.75 * cap:
             parts.append(f"{self._run_input_tokens:,} of {cap:,} input tokens used")
+        cap = self.max_cost_usd_per_run
+        if cap and self._run_cost() >= 0.75 * cap:
+            parts.append(f"${self._run_cost():.2f} of the ${cap:.2f} spend cap used")
         if not parts:
             return
         self._budget_warned = True

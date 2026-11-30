@@ -169,6 +169,9 @@ class Settings(BaseSettings):
     # metadata.max_tool_calls_per_run / metadata.max_input_tokens_per_run.
     max_tool_calls_per_run: int = 60
     max_input_tokens_per_run: int = 0
+    # USD cap on one run's LLM spend (0 = none); reaching it forces the final
+    # answer like the other caps. Uses provider-reported or computed cost.
+    max_cost_usd_per_run: float = 0.0
     # Claude API (api.anthropic.com) only: output_config.effort for every call.
     anthropic_effort: str = "high"
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
