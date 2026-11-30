@@ -169,6 +169,8 @@ class Settings(BaseSettings):
     # metadata.max_tool_calls_per_run / metadata.max_input_tokens_per_run.
     max_tool_calls_per_run: int = 60
     max_input_tokens_per_run: int = 0
+    # Claude API (api.anthropic.com) only: output_config.effort for every call.
+    anthropic_effort: str = "high"
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs
@@ -312,6 +314,10 @@ def _core_model_key(model: str) -> str:
     and strip trailing quant/format tokens."""
     m = (model or "").strip().lower().split("/")[-1].split(":")[0]
     m = re.sub(r"(?<=\d)p(?=\d)", ".", m)
+    # Claude API ids spell the version with a hyphen (claude-opus-4-8) where the
+    # catalog uses a dot (anthropic/claude-opus-4.8).
+    if m.startswith("claude-"):
+        m = re.sub(r"(?<=-\d)-(?=\d+(?:-|$))", ".", m)
     parts = m.split("-")
     while len(parts) > 1 and _QUANT_RE.match(parts[-1]) and parts[-1] not in _KEEP_TOKENS:
         parts.pop()

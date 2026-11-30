@@ -169,6 +169,10 @@ def _normalize_for_openai(messages: list[dict]) -> list[dict]:
             am: dict[str, Any] = {"role": "assistant", "content": "\n".join(p for p in text_parts if p).strip()}
             if tool_calls:
                 am["tool_calls"] = tool_calls
+            if message.get("_anthropic_content"):
+                # Claude API only: the reply's own blocks, replayed verbatim
+                # (server.anthropic_client); other providers ignore the field.
+                am["_anthropic_content"] = message["_anthropic_content"]
             out.append(am)
             continue
 
@@ -900,7 +904,10 @@ class SessionRunner:
             async for chunk in stream_chat_completion(
                 model=model,
                 messages=prepared,
-                tools=[],  # no tools -> the model must answer with text
+                # The model must answer with text: the tools stay defined (a Claude
+                # conversation with tool calls needs them) but can't be called.
+                tools=TOOLS,
+                tool_choice="none",
                 reasoning_enabled=reasoning_enabled,
                 base_url=self.base_url,
                 api_key=self.api_key,

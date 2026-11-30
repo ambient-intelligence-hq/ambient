@@ -151,7 +151,7 @@ class RunBudgetTests(unittest.TestCase):
         seen = _run(r, responses)
         self.assertEqual(len(r._dispatcher.calls), 4)
         self.assertEqual(len(seen), 3)
-        self.assertEqual(seen[-1]["tools"], [])            # no tools on the forced turn
+        self.assertEqual(seen[-1]["tool_choice"], "none")  # forced turn: tools defined, not callable
         done = [p for t, p in events if t == "run.completed"][-1]
         self.assertEqual(done["stop_reason"], "max_tool_calls")
         self.assertEqual(done["answer"], '{"segments": []}')

@@ -115,6 +115,11 @@ ENDPOINT_PROFILES: dict[str, EndpointProfile] = {
     "fireworks":   EndpointProfile("fireworks",   video_frame_control=False, image_block_cap=100),
     "together":    EndpointProfile("together",    video_frame_control=False, image_block_cap=100),
     "openai":      EndpointProfile("openai",      video_frame_control=False, image_block_cap=100),
+    # Claude API: images only (no video input). Measured 2026-11-29 with
+    # count_tokens on claude-opus-5-5: 600 images accepted, 601 rejected ("too many
+    # images and documents"). The 32 MB request limit binds first for real frames;
+    # media_budget's inline-bytes budget covers that.
+    "anthropic":   EndpointProfile("anthropic",   video_frame_control=False, image_block_cap=600),
 }
 
 # Substring -> service. First match wins; anything unmatched is treated as our own
@@ -128,6 +133,7 @@ _SERVICE_PATTERNS: list[tuple[str, str]] = [
     ("together.ai", "together"),
     ("together.xyz", "together"),
     ("api.openai.com", "openai"),
+    ("api.anthropic.com", "anthropic"),
 ]
 
 

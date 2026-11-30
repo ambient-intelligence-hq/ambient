@@ -102,7 +102,7 @@ class LengthFallbackTests(unittest.TestCase):
         done = [p for t, p in events if t == "run.completed"][-1]
         self.assertEqual(done["answer"], "1. 00:10 intro")
         self.assertEqual(done["stop_reason"], "end_turn")
-        self.assertEqual(seen[1]["tools"], [])
+        self.assertEqual(seen[1]["tool_choice"], "none")
         self.assertFalse(seen[1]["reasoning_enabled"])
 
     def test_length_with_text_is_kept(self):
