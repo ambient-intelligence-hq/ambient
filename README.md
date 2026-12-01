@@ -1,7 +1,7 @@
 <p align="center">
   <a href="https://huggingface.co/spaces/facebook/wearable-ai-leaderboard"><img src="https://img.shields.io/badge/ECCV%202026-2%20wins%20%2B%201%20runner--up-f5b301?logo=huggingface&logoColor=white" alt="ECCV 2026: 2 wins and 1 runner-up at the Meta Wearable AI Challenge" /></a>
+  <a href="https://discord.gg/j5w2bpunek"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord" /></a>
 </p>
-
 <h1 align="center">Ambient: Open-source video engine for AI agents</h1>
 
 <p align="center">
