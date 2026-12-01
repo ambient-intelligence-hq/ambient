@@ -21,6 +21,9 @@ class MatchModelTests(unittest.TestCase):
             ("accounts/fireworks/models/glm-5p3-flash", "z-ai/glm-5.3-flash"),
             ("qwen-3.8-27b-fp8", "qwen/qwen3.8-27b"),
             ("zai-org/GLM-5.3-Flash", "z-ai/glm-5.3-flash"),
+            ("claude-opus-4-8", "anthropic/claude-opus-4.8"),
+            ("claude-opus-5-5", "anthropic/claude-opus-5.5"),
+            ("claude-opus-5", "anthropic/claude-opus-5"),
         ]:
             with self.subTest(served=served):
                 self.assertTrue(match_model(served, catalog))
@@ -31,6 +34,8 @@ class MatchModelTests(unittest.TestCase):
             ("qwen/qwen3.8-27b", "qwen/qwen3.8-2.4t-a95b"),
             ("z-ai/glm-5.3-flash", "z-ai/glm-5.3"),
             ("deepseek-v4p1-flash", "deepseek/deepseek-v4-flash"),
+            ("claude-opus-5-5", "anthropic/claude-opus-5"),
+            ("claude-opus-5", "anthropic/claude-opus-5.5"),
         ]:
             with self.subTest(served=served):
                 self.assertFalse(match_model(served, catalog))

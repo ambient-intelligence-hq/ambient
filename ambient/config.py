@@ -97,6 +97,32 @@ class Settings(BaseSettings):
     # never dies with a provider HTTP 400. Keep a small margin under the real cap.
     max_clips_per_prompt: int = 18
     max_frames_per_prompt: int = 500
+    # grab_frames (the close-look tool): frames per call, sampled as densely as the
+    # window allows up to the source frame rate. Frames darker than
+    # grab_frames_dark_luma (mean luma, 0-255) are sent brightened, and every frame
+    # has its time printed on it.
+    grab_frames_max_frames: int = 24
+    grab_frames_dark_luma: float = 60.0
+    # read_image: longest edge for images the agent opens itself (usually crops it
+    # made with bash). Crops are deliberate close looks, so they get more pixels than
+    # the 768 px frame budget; the provider still downscales past its own limit.
+    # 0 = use the frame size (analysis_max_dim).
+    read_image_max_dim: int = 1536
+    # transcribe tool: speech-to-text for a window of the video (faster-whisper on
+    # the host; `uv sync --extra asr`). Registered only when faster-whisper is
+    # installed. The model downloads on first use; `small` is fast on CPU,
+    # `large-v3` is more accurate and several times slower.
+    enable_transcribe_tool: bool = True
+    asr_model: str = "small"
+    asr_compute_type: str = "int8"
+    asr_threads: int = 0                      # 0 = half the CPUs
+    asr_model_dir: str | None = None          # where models are cached (None = HF cache)
+    asr_language: str | None = None           # None = detect per window
+    asr_max_concurrency: int = 1              # transcriptions running at once per process
+    asr_max_window_seconds: float = 600.0
+    # A whole-video transcript on the file record (`transcript`) goes into the video
+    # context as text, up to this many characters (~4 chars per token).
+    transcript_context_max_chars: int = 120_000
     # Per-request media budget defaults for endpoints vlm.fyi hasn't measured
     # (ambient/media_budget.py). Frame equivalents = images + video-clip frames;
     # 600 stays under vLLM's default decoded-media cap (~715 MB, ~720 frames).
@@ -169,6 +195,16 @@ class Settings(BaseSettings):
     # metadata.max_tool_calls_per_run / metadata.max_input_tokens_per_run.
     max_tool_calls_per_run: int = 60
     max_input_tokens_per_run: int = 0
+    # USD cap on one run's LLM spend (0 = none); reaching it forces the final
+    # answer like the other caps. Uses provider-reported or computed cost.
+    max_cost_usd_per_run: float = 0.0
+    # Claude API (api.anthropic.com) only: output_config.effort for every call.
+    anthropic_effort: str = "high"
+    # One verification turn before an agent answer is accepted (once per run, only
+    # with turns, tool calls and spend left): "off"; "hedged" = only when the answer
+    # says it is unsure ("not sure", "didn't check", "no option fits"); "always" =
+    # every answer, asking the agent to name and check what decides it.
+    verify_final_answers: str = "off"
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs
@@ -312,6 +348,10 @@ def _core_model_key(model: str) -> str:
     and strip trailing quant/format tokens."""
     m = (model or "").strip().lower().split("/")[-1].split(":")[0]
     m = re.sub(r"(?<=\d)p(?=\d)", ".", m)
+    # Claude API ids spell the version with a hyphen (claude-opus-4-8) where the
+    # catalog uses a dot (anthropic/claude-opus-4.8).
+    if m.startswith("claude-"):
+        m = re.sub(r"(?<=-\d)-(?=\d+(?:-|$))", ".", m)
     parts = m.split("-")
     while len(parts) > 1 and _QUANT_RE.match(parts[-1]) and parts[-1] not in _KEEP_TOKENS:
         parts.pop()

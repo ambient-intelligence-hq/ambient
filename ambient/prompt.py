@@ -34,7 +34,8 @@ def get_system_prompt(model_modalities: list[str]) -> str:
     look at them directly. Use only for close inspection — final verification of a
     decided answer, reading small on-screen text, exact ordering/counting, or
     before predicting bounding boxes. The span must be ≤ 5 seconds. Do not use it
-    to browse the video.
+    to browse the video. Its frames are denser than a clip's and carry their exact
+    times, so read times and durations off them; dark frames come back brightened.
 
 - draw_bounding_box: Draw one or more boxes on a
 frame, each given as {box: [y_min, x_min, y_max, x_max], label}, to visually
@@ -63,6 +64,14 @@ frames yourself.
         """
         search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled() else ""
         escalation_ladder += (f"Escalation ladder: overview {search_clip_prompt} → focus_clip (understand) → annotate_frames (only if the answer requires coordinates). Only descend as far as the question actually requires.")
+
+    from ambient.tools.transcribe import asr_available
+    if settings.enable_transcribe_tool and asr_available():
+        tool_prompt += """
+- transcribe(start, end): What is said in a window, as timed lines. The frames
+    and clips carry no sound, so this is the only way to know speech, dialogue or
+    narration. Use it whenever the answer turns on what someone says or reacts to.
+        """
     
     other_videos_prompt = """
 ## Working with other videos
@@ -94,19 +103,24 @@ write down what you saw with timestamps, and if you need a reduced range again,
 call focus_clip on it.
 """
 
-    # The bash tool (settings.enable_bash_tool) is for file work. Without this the
-    # agent used it to crop, upscale and tile the session video's frames and then
-    # opened each result with read_image, one image per step, for 60-80 steps.
+    # The bash tool (settings.enable_bash_tool) is for file work and measurement.
+    # Without the browsing limit the agent cropped, upscaled and tiled the session
+    # video's frames and opened each result with read_image, one image per step,
+    # for 60-80 steps; without the measurement guidance it estimated durations,
+    # turns and dark moments by eye that a few lines of code would settle.
     bash_prompt = "" if not settings.enable_bash_tool else """
 ## Shell
 - bash(command): Run a shell command for file work and computation: ffprobe,
-converting or exporting files, measuring or counting values. Do NOT use it as
-another way to look at the session video (extracting, cropping, upscaling, tiling
-or diffing its frames). Upscaling cannot add detail the source does not have, and
-every image you then open costs a full extra step. To look at the video use the
-attached frames, focus_clip and grab_frames. Cropping is worth it only when the
-frames you have are smaller than the source resolution stated with the attached
-frames.
+ffmpeg, and Python with NumPy, OpenCV and Pillow where installed.
+- Use it to MEASURE what the frames leave open instead of estimating by eye:
+brightness or colour over time, motion and camera rotation between frames
+(optical flow, feature matching, homographies), the exact time of a change, a
+count. When a moment is too dark or low-contrast to read, brighten or enhance
+those frames and open the result with read_image.
+- Do NOT use it to browse the video frame by frame or to re-tile frames you
+already have: each image you open costs a full step and adds nothing the attached
+frames, focus_clip and grab_frames don't show. Upscaling cannot add detail the
+source does not have.
 - If you do open several images with read_image, call read_image for all of them
 in the SAME turn: they run in parallel instead of one step each.
 """
@@ -153,8 +167,8 @@ You have access to tools to search the video and get the highlevel description o
 ## How to work the problem
 1. Read the question carefully. If it has multiple parts, decompose it into
    concrete sub-questions and track each one to a confirmed answer.
-2. Use the overview to pick the specific time windows most likely to contain the
-   evidence. Jump straight to those regions — do NOT scan the video
+2. Use the overview (or the attached frames) to pick the specific time windows
+   most likely to contain the evidence. Jump straight to those regions — do NOT scan the video
    sequentially clip-by-clip from the start.
 3. INVESTIGATE IN PARALLEL. When you want to check several regions, several
    sub-questions, or competing candidate answers, issue MULTIPLE
@@ -170,8 +184,16 @@ You have access to tools to search the video and get the highlevel description o
 6. Before answering, VERIFY the deciding evidence at the finest resolution the
    question warrants (a focused clip, or individual frames). If the attached frames
    are already as dense as the tools return, they ARE that finest view: do not
-   re-inspect the same moments with tools. If you cannot resolve the answer, say so
-   rather than inventing one.
+   re-inspect the same moments with tools just to look again. If you cannot resolve
+   the answer, say so rather than inventing one.
+7. Doubt is a reason to look, not to stop. If your answer would rest on an
+   estimate, a guess between two readings, or "no option fits exactly", find the
+   moments that decide it and check them before you answer: the start and end of a
+   duration, each instance of a count, the frames before and after a turn or a
+   change. Weigh the option you are leaning away from as carefully as the one you
+   prefer. Pick the option that best matches what you verified. A duration such as
+   "how long did it take to X" runs until X is finished, unless the question says
+   otherwise.
 
 {tool_prompt}
 

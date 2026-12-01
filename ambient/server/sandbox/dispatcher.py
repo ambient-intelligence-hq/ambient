@@ -19,7 +19,7 @@ import traceback
 from typing import Any, AsyncIterator, Optional
 
 from ambient.server.sandbox.interface import ToolEvent
-from ambient.tools.video_backend import current_agent_endpoint, current_media_box
+from ambient.tools.video_backend import current_agent_endpoint, current_media_box, current_session_scope
 from ambient.llm import usage_sink
 
 
@@ -70,6 +70,9 @@ class ToolDispatcher:
         # mis-supply it (some models pass a placeholder like "video" or mangle the
         # opaque id) or target a different video.
         self.session_video_id: Optional[str] = video_id
+        # The owning session's id, set by the runner. Published to tools as
+        # current_session_scope so host-side state (the bash workspace) is per session.
+        self.session_id: Optional[str] = None
         # Per-session cache of the high-level video description, keyed by video_id.
         # get_video_description fills it; search_clip / focus_clip receive it as
         # `video_description` on later calls (mirrors ambient.agent.execute_tool).
@@ -98,6 +101,8 @@ class ToolDispatcher:
         # Publish the media box for the worker thread (to_thread copies this context).
         token = current_media_box.set(self.media_box)
         endpoint_token = current_agent_endpoint.set(self.agent_endpoint)
+        scope_token = current_session_scope.set(
+            (self.session_id, self.session_video_id) if self.session_id else None)
         # Collect any LLM usage this tool incurs. `to_thread` copies the context,
         # so llm_call (running off-thread) appends into this same list object.
         usage_records: list = []
@@ -161,4 +166,5 @@ class ToolDispatcher:
         finally:
             current_media_box.reset(token)
             current_agent_endpoint.reset(endpoint_token)
+            current_session_scope.reset(scope_token)
             usage_sink.reset(usage_token)

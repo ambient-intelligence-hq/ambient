@@ -30,18 +30,32 @@ class FramesContextNoteTests(unittest.TestCase):
         self.assertIn("192 frames over 23.2 s", note)
         self.assertIn("320×180 at 10 fps", note)
         self.assertIn("83% of all its frames", note)
-        self.assertIn("adds no detail", note)
-        self.assertIn("Answer from these frames", note)
+        self.assertIn("adds no new pixels", note)
+        self.assertIn("crop only to see one specific small detail", note)
+        # It no longer tells the agent the frames settle the question: anything that
+        # turns on a detail, a motion's direction, a moment or a measurement gets a tool.
+        self.assertIn("Answer from them only what they show clearly", note)
+        self.assertNotIn("answer from them.", note)
+        self.assertIn("the direction of a motion", note)
+        self.assertIn("a duration, count or turn you would otherwise have to estimate", note)
 
     def test_dense_frames_of_a_larger_source_do_not_rule_out_crops(self):
         note = fm.frames_context_note(192, 51.5, {"width": 1280, "height": 720, "fps": 30}, 768)
-        self.assertIn("Answer from these frames", note)
-        self.assertNotIn("adds no detail", note)
+        self.assertIn("Answer from them only what they show clearly", note)
+        self.assertNotIn("adds no new pixels", note)
 
     def test_sparse_frames_say_use_tools(self):
         note = fm.frames_context_note(192, 3600.0, None, 768)
         self.assertIn("sparse", note)
         self.assertNotIn("Answer from these frames", note)
+
+    def test_fast_mode_notes_name_no_tools(self):
+        for n, dur in [(192, 23.2), (192, 51.5), (192, 3600.0)]:
+            note = fm.frames_context_note(n, dur, {"width": 320, "height": 180, "fps": 10}, 768,
+                                          tools=False)
+            with self.subTest(dur=dur):
+                for word in ("tool", "focus_clip", "grab_frames", "crop"):
+                    self.assertNotIn(word, note)
 
     def test_no_note_without_a_duration(self):
         self.assertIsNone(fm.frames_context_note(192, 0.0))
@@ -151,7 +165,7 @@ class RunBudgetTests(unittest.TestCase):
         seen = _run(r, responses)
         self.assertEqual(len(r._dispatcher.calls), 4)
         self.assertEqual(len(seen), 3)
-        self.assertEqual(seen[-1]["tools"], [])            # no tools on the forced turn
+        self.assertEqual(seen[-1]["tool_choice"], "none")  # forced turn: tools defined, not callable
         done = [p for t, p in events if t == "run.completed"][-1]
         self.assertEqual(done["stop_reason"], "max_tool_calls")
         self.assertEqual(done["answer"], '{"segments": []}')

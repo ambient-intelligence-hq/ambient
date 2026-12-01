@@ -8,7 +8,9 @@ it trusts the operator's machine. It is opt-in (`settings.enable_bash_tool`,
 default False). For untrusted use, run with the e2b backend, which confines the
 command to the ephemeral sandbox. The host path applies only soft hygiene:
   * a wall-clock timeout, then SIGKILL of the whole process group,
-  * cwd confinement (defaults to the video workspace),
+  * a per-session working directory (`<bash_cwd or video_folder>/sessions/<id>`)
+    with its own TMPDIR, so sessions don't see each other's files; outside a
+    session it falls back to the shared folder,
   * an output byte cap per stream.
 """
 from __future__ import annotations
@@ -23,7 +25,9 @@ from typing import Dict, List, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from ambient.config import settings
-from ambient.tools.video_backend import current_media_box
+import re
+
+from ambient.tools.video_backend import current_media_box, current_session_scope
 
 log = logging.getLogger(__name__)
 
@@ -63,13 +67,52 @@ def _format(result: dict, limit: int) -> str:
     return "\n\n".join(parts)
 
 
+_SAFE_ID = re.compile(r"[^A-Za-z0-9_.-]")
+
+
+def _link_session_video(cwd: str, video_id: Optional[str]) -> None:
+    """Expose the session's video as ./video.mp4 when its source is on this host."""
+    link = os.path.join(cwd, "video.mp4")
+    if not video_id or os.path.lexists(link):
+        return
+    try:
+        from ambient.tools.video_backend import make_video_tools
+
+        local = getattr(make_video_tools(video_id), "_local_source", None)
+        src = local() if callable(local) else None
+        if src and os.path.isfile(src):
+            os.symlink(src, link)
+    except Exception as exc:  # noqa: BLE001 - the link is a convenience
+        log.debug("[bash] no video link for %s: %s", video_id, exc)
+
+
+def host_workspace() -> str:
+    """Working directory for a host bash call: one folder per session (with a tmp/
+    inside for TMPDIR), or the shared folder outside a session."""
+    base = settings.bash_cwd or settings.video_folder
+    scope = current_session_scope.get()
+    if not scope or not scope[0]:
+        os.makedirs(base, exist_ok=True)
+        return base
+    session_id, video_id = scope
+    cwd = os.path.join(base, "sessions", _SAFE_ID.sub("_", session_id))
+    os.makedirs(os.path.join(cwd, "tmp"), exist_ok=True)
+    _link_session_video(cwd, video_id)
+    return cwd
+
+
 def _run_host(command: str, timeout: int, cwd: str) -> dict:
     """Blocking host execution with soft hygiene. Runs in its own process group so
-    a timeout kills the whole tree, not just the shell."""
+    a timeout kills the whole tree, not just the shell. TMPDIR points inside the
+    working directory when it has a tmp/ (a session workspace)."""
     os.makedirs(cwd, exist_ok=True)
+    env = dict(os.environ)
+    tmp = os.path.join(cwd, "tmp")
+    if os.path.isdir(tmp):
+        env.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     try:
         proc = subprocess.Popen(
-            command, shell=True, cwd=cwd, text=True,
+            command, shell=True, cwd=cwd, text=True, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             start_new_session=True,  # new process group -> killpg on timeout
         )
@@ -109,7 +152,7 @@ async def bash(command: str, timeout: Optional[int] = None) -> Tuple[str, List[D
         log.info("[bash] e2b: %s", command)
         result = await asyncio.to_thread(box.run_shell, command, timeout)
     else:
-        cwd = settings.bash_cwd or settings.video_folder
+        cwd = await asyncio.to_thread(host_workspace)
         log.info("[bash] host (cwd=%s): %s", cwd, command)
         result = await asyncio.to_thread(_run_host, command, timeout, cwd)
 

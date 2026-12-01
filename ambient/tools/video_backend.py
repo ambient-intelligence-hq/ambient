@@ -38,6 +38,11 @@ current_media_box: ContextVar[Optional[object]] = ContextVar("current_media_box"
 # Set by the ToolDispatcher, like current_media_box. None outside a session.
 current_agent_endpoint: ContextVar[Optional[tuple[str, Optional[str]]]] = ContextVar(
     "current_agent_endpoint", default=None)
+# (session_id, video_id) of the session a tool call belongs to, set by the
+# ToolDispatcher. Host-side tools use it to keep per-session state apart (the bash
+# workspace). None outside a session (CLI, standalone harness).
+current_session_scope: ContextVar[Optional[tuple[str, Optional[str]]]] = ContextVar(
+    "current_session_scope", default=None)
 
 
 def make_video_tools(video_id: str, max_frame_dimention: Optional[int] = None,

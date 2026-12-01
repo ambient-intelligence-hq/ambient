@@ -47,7 +47,12 @@ async def stream_chat_completion(
     timeout: int = 300,
     response_format: Optional[dict] = None,
     extra_body: Optional[dict] = None,
+    tool_choice: Optional[str] = None,
 ) -> AsyncIterator[dict]:
+    """Stream one chat completion. `tool_choice="none"` means "the session has these
+    tools but this turn must not call any" (the forced final answer): OpenAI-style
+    endpoints get no tools, as before; the Claude API gets the tools with
+    tool_choice none, because a conversation with tool calls must define them."""
     endpoint = (base_url or settings.agent_base_url or settings.llm_base_url or "").rstrip("/")
     api_key = api_key or settings.agent_api_key or settings.llm_api_key
     if not endpoint:
@@ -56,6 +61,20 @@ async def stream_chat_completion(
             "in .env (loaded relative to the repo root), or set base_url on the agent record. "
             "Without it the endpoint resolves to a bare '/chat/completions', which is not a valid URL."
         )
+    if classify_service(endpoint) == "anthropic":
+        # The Claude API is not chat-completions: translate to and from the
+        # Messages API (prompt caching, adaptive thinking, structured outputs).
+        from ambient.server.anthropic_client import stream_message
+        async for chunk in stream_message(
+            model=model, messages=messages, tools=tools, max_tokens=max_tokens,
+            base_url=endpoint, api_key=api_key, timeout=timeout,
+            response_format=response_format, reasoning_enabled=reasoning_enabled,
+            tool_choice=tool_choice,
+        ):
+            yield chunk
+        return
+    if tool_choice == "none":
+        tools = []   # OpenAI-style: no tools offered means no tool calls
     if not endpoint.endswith("/chat/completions"):
         endpoint = f"{endpoint}/chat/completions"
 
@@ -178,12 +197,15 @@ def assemble_assistant_message(
     tool_calls: dict[int, dict] = {}
     finish_reason: Optional[str] = None
     usage: Optional[dict] = None
+    provider_content: Optional[list] = None
 
     for chunk in chunks:
         # The final stream chunk (stream_options.include_usage) carries usage and
         # usually has an empty choices list.
         if isinstance(chunk.get("usage"), dict):
             usage = chunk["usage"]
+        if isinstance(chunk.get("anthropic_content"), list):
+            provider_content = chunk["anthropic_content"]
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             if isinstance(delta.get("content"), str):
@@ -235,4 +257,7 @@ def assemble_assistant_message(
         tool_uses.append(block)
 
     message = {"role": "assistant", "content": content}
+    if provider_content is not None:
+        # Claude API: the reply's blocks with signed thinking, replayed next turn.
+        message["_anthropic_content"] = provider_content
     return message, finish_reason, tool_uses, reasoning, usage

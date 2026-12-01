@@ -18,6 +18,7 @@ import asyncio
 import aiohttp
 import dataclasses
 import json
+import re
 import time
 import uuid
 import os
@@ -52,6 +53,46 @@ _TOOL_LIMIT_NUDGE = (
 # Waits before re-requesting a turn whose stream the provider dropped mid-response
 # (see SessionRunner._stream_turn). Gateway restarts take a few seconds.
 _STREAM_DROP_DELAYS = (3.0, 10.0)
+# One verification turn before an answer is accepted (settings.verify_final_answers).
+# "hedged" asks only when the answer admits doubt; "always" asks every time,
+# because the agent often states its doubt in words no pattern anticipates, or not
+# at all. Asked once per run.
+_HEDGE_RE = re.compile(
+    r"\b(uncertain|not (?:fully |entirely |completely )?(?:sure|certain)|"
+    r"could(?:n't| not) (?:confirm|verify|tell)|did(?:n't| not) (?:check|confirm|verify)|"
+    r"(?:best |a )guess|by judgement|no option (?:fits|matches)|none of the options|"
+    r"i estimate|my estimates?|estimates? from|(?:is|are) approximate|not measurements?|"
+    r"(?:isn't|is not|aren't|are not|don't|do not) clearly)\b",
+    re.IGNORECASE,
+)
+_VERIFY_NUDGE = (
+    "Your answer says you are not sure: \"{hedge}\". Before you commit, check the "
+    "evidence that decides between the competing answers with the tools: inspect the "
+    "exact moments or boundaries in question (focus_clip on the window, grab_frames "
+    "for single moments), re-measure or recount where the answer is a measurement, and "
+    "check the option you are leaning away from as carefully as the one you prefer. "
+    "For a duration, count or event time, check the start, the end and any gap with "
+    "grab_frames and read the times printed on its frames; 'how long did it take to X' "
+    "runs until X is finished. "
+    "Then give your final answer in the required format. If the tools cannot show "
+    "anything more, say so briefly and give your best answer."
+)
+_CHECK_NUDGE = (
+    "Before this answer is final, check it once. Name the evidence that decides it "
+    "and the strongest competing answer. If the attached frames or the clips you "
+    "already inspected show that evidence clearly, confirm it and give the final "
+    "answer. Otherwise, or if any part rests on an estimate or a judgement call, "
+    "inspect the deciding moments now with the tools (focus_clip on the window, "
+    "grab_frames for single moments), re-measure or recount where the answer is a "
+    "measurement, and check the competing answer as carefully as your own. If the "
+    "answer is a duration, a count or the time of an event, look with grab_frames at "
+    "the start, the end, and every gap or pause your answer treats as a break: read "
+    "the times off the frames (they are printed on them, and dark frames come back "
+    "brightened), and count an action that pauses and resumes on the same target as "
+    "one unless the frames show it clearly stopped. A duration such as 'how long did "
+    "it take (me) to X' runs until X is finished, not until X starts, unless the "
+    "question says otherwise. Then give your final answer in the required format."
+)
 _BUDGET_NUDGE = (
     "You have used this run's budget, so no more tools are available. Do not "
     "attempt to call any tool. Using everything you have already gathered, write "
@@ -169,6 +210,10 @@ def _normalize_for_openai(messages: list[dict]) -> list[dict]:
             am: dict[str, Any] = {"role": "assistant", "content": "\n".join(p for p in text_parts if p).strip()}
             if tool_calls:
                 am["tool_calls"] = tool_calls
+            if message.get("_anthropic_content"):
+                # Claude API only: the reply's own blocks, replayed verbatim
+                # (server.anthropic_client); other providers ignore the field.
+                am["_anthropic_content"] = message["_anthropic_content"]
             out.append(am)
             continue
 
@@ -218,8 +263,11 @@ class SessionRunner:
                                                      settings.max_tool_calls_per_run) or 0)
         self.max_input_tokens_per_run = int(budget.get("max_input_tokens_per_run",
                                                        settings.max_input_tokens_per_run) or 0)
+        self.max_cost_usd_per_run = float(budget.get("max_cost_usd_per_run",
+                                                     settings.max_cost_usd_per_run) or 0)
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
+        self._run_cost_start = 0.0
         self._budget_warned = False
         self.video_id = video_id
         self.video_description = None
@@ -247,6 +295,7 @@ class SessionRunner:
         # hands it to the dispatcher. The dispatcher forces this session's video_id
         # onto every tool call (the model can't be trusted to echo the opaque id).
         self._dispatcher = ToolDispatcher(video_id=self.video_id)
+        self._dispatcher.session_id = self.session_id
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box
@@ -556,7 +605,9 @@ class SessionRunner:
         self._run_reductions = 0
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
+        self._run_cost_start = float((self.usage or {}).get("cost") or 0.0)
         self._budget_warned = False
+        self._verify_asked = False
         # Tools that add media to this conversation size it for this endpoint.
         self._dispatcher.agent_endpoint = (model, self._agent_base_url())
         self._run_model = model
@@ -670,6 +721,20 @@ class SessionRunner:
                     break
 
                 if finish_reason in (None, "stop", "length"):
+                    nudge = self._verification_nudge(text, turn)
+                    if nudge:
+                        # One check before the answer is accepted (append-only).
+                        log.info("[agent] session %s turn %s: asking for verification (%s)",
+                                 self.session_id, turn, nudge[1] or "always")
+                        self._verify_asked = True
+                        self.messages.append({"role": "user", "content": [{
+                            "type": "text", "text": nudge[0]}]})
+                        await self._emit("tool.progress", {
+                            "run_id": run_id, "turn": turn,
+                            "progress": {"message": "checking the answer before finalizing",
+                                         "verify_hedge": nudge[1]},
+                        })
+                        continue
                     final_answer = text
                     stop_reason = "end_turn"
                     break
@@ -772,7 +837,31 @@ class SessionRunner:
             return "max_tool_calls"
         if self.max_input_tokens_per_run and self._run_input_tokens >= self.max_input_tokens_per_run:
             return "max_input_tokens"
+        if self.max_cost_usd_per_run and self._run_cost() >= self.max_cost_usd_per_run:
+            return "max_cost"
         return None
+
+    def _verification_nudge(self, text: str, turn: int) -> Optional[tuple[str, Optional[str]]]:
+        """(message, hedge phrase or None) when the answer should get one check
+        before it is accepted: the mode allows it, not asked yet this run, and
+        turns, tool calls and spend are left to do it. None otherwise."""
+        mode = (settings.verify_final_answers or "off").lower()
+        if mode not in ("hedged", "always") or getattr(self, "_verify_asked", False):
+            return None
+        if not (text or "").strip():
+            return None
+        if turn >= self.max_turns_per_run - 1 or self._run_budget_exhausted():
+            return None
+        if self.max_tool_calls_per_run and self._run_tool_call_count >= self.max_tool_calls_per_run - 2:
+            return None
+        m = _HEDGE_RE.search(text)
+        if m:
+            return _VERIFY_NUDGE.format(hedge=m.group(0)), m.group(0)
+        return (_CHECK_NUDGE, None) if mode == "always" else None
+
+    def _run_cost(self) -> float:
+        """USD spent by this run so far (all LLM calls, tools included)."""
+        return float((self.usage or {}).get("cost") or 0.0) - self._run_cost_start
 
     def _maybe_warn_budget(self) -> None:
         """Once per run, when about a quarter of a cap is left, tell the agent so it
@@ -786,6 +875,9 @@ class SessionRunner:
         cap = self.max_input_tokens_per_run
         if cap and self._run_input_tokens >= 0.75 * cap:
             parts.append(f"{self._run_input_tokens:,} of {cap:,} input tokens used")
+        cap = self.max_cost_usd_per_run
+        if cap and self._run_cost() >= 0.75 * cap:
+            parts.append(f"${self._run_cost():.2f} of the ${cap:.2f} spend cap used")
         if not parts:
             return
         self._budget_warned = True
@@ -900,7 +992,10 @@ class SessionRunner:
             async for chunk in stream_chat_completion(
                 model=model,
                 messages=prepared,
-                tools=[],  # no tools -> the model must answer with text
+                # The model must answer with text: the tools stay defined (a Claude
+                # conversation with tool calls needs them) but can't be called.
+                tools=TOOLS,
+                tool_choice="none",
                 reasoning_enabled=reasoning_enabled,
                 base_url=self.base_url,
                 api_key=self.api_key,
@@ -1016,6 +1111,7 @@ class SessionRunner:
             url = await fm.source_video_url(self.video_id, self.store)
             if url:
                 video_message = fm.build_fast_video_message(url, video_id=self.video_id)
+                self._add_transcript(video_message, rec)
                 if sized:
                     video_message[mb.FRAMES_KEY] = mb.video_context_frames(base_url, model, plan, duration, budget)
                 self.messages.insert(1, video_message)
@@ -1048,10 +1144,35 @@ class SessionRunner:
         print(f"[plan_media] attaching frames context for session {self.session_id}, Number of frames: {len(frames)}")
 
         source = await asyncio.to_thread(fm.probe_source_video, _local_video_path(self.video_id, rec))
-        note = fm.frames_context_note(len(frames), duration or _dur or 0.0, source, plan.max_dim)
-        self.messages.insert(1, fm.build_fast_frames_message(frames, note=note))
+        # Fast mode is one tool-free call: its notes give no tool advice.
+        tools = self.mode != "fast"
+        note = fm.frames_context_note(len(frames), duration or _dur or 0.0, source, plan.max_dim,
+                                      tools=tools)
+        from ambient.tools import TOOL_REGISTRY
+        has_transcript = bool(((rec or {}).get("transcript") or {}).get("segments"))
+        audio = fm.audio_context_note(source, "transcribe" in TOOL_REGISTRY, tools=tools,
+                                      has_transcript=has_transcript)
+        if audio:
+            note = f"{note} {audio}" if note else audio
+        frames_message = fm.build_fast_frames_message(frames, note=note)
+        self._add_transcript(frames_message, rec)
+        self.messages.insert(1, frames_message)
         log.info(f"[video_context] session {self.session_id}: sampled {len(frames)} frames "
                  f"(cap {plan.max_frames})")
+
+    def _add_transcript(self, message: dict, rec: Optional[dict]) -> None:
+        """Append the whole-video transcript (file record `transcript`, filled by the
+        benchmark harness today and by ingest later) to the video-context message,
+        so the agent can find what is said without guessing where to listen. It
+        sits in the cached prefix with the frames."""
+        from ambient.tools.transcribe import transcript_context_text
+
+        text = transcript_context_text((rec or {}).get("transcript"),
+                                       settings.transcript_context_max_chars)
+        if text:
+            message["content"].append({"type": "text", "text": text})
+            log.info("[video_context] session %s: transcript attached (%d chars)",
+                     self.session_id, len(text))
 
     async def _ensure_fast_frames(self) -> None:
         """Fast mode: attach the whole-video context once, reused across follow-up

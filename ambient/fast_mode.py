@@ -238,21 +238,52 @@ def probe_source_video(path: Optional[str]) -> Optional[dict]:
              "-show_entries", "stream=width,height,avg_frame_rate", "-of", "json", path],
             capture_output=True, timeout=30)
         s = json.loads(r.stdout.decode() or "{}").get("streams", [{}])[0]
+        a = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+             "stream=index", "-of", "json", path], capture_output=True, timeout=30)
+        has_audio = bool(json.loads(a.stdout.decode() or "{}").get("streams")) if a.returncode == 0 else None
         num, _, den = str(s.get("avg_frame_rate") or "0/1").partition("/")
         fps = float(num) / float(den or 1) if float(den or 1) else 0.0
         if not s.get("width") or not s.get("height"):
             return None
-        return {"width": int(s["width"]), "height": int(s["height"]), "fps": round(fps, 2) or None}
+        return {"width": int(s["width"]), "height": int(s["height"]), "fps": round(fps, 2) or None,
+                "audio": has_audio}
     except Exception:  # noqa: BLE001 - the note just omits the source details
         return None
 
 
+def audio_context_note(source: Optional[dict], can_transcribe: bool, *,
+                       tools: bool = True, has_transcript: bool = False) -> Optional[str]:
+    """One line on the video's sound. The frames and clips carry none, so without it
+    the agent forgets speech exists and guesses what was said from gestures.
+    `tools=False` (Fast mode: one call, no tools) never points to a tool."""
+    has_audio = (source or {}).get("audio")
+    if has_audio is None:
+        return None
+    if not has_audio:
+        return "The video has no audio track."
+    if has_transcript:
+        return ("The video has an audio track. These frames carry no sound; the transcript "
+                "below is what is said.")
+    if tools and can_transcribe:
+        return ("The video has an audio track, but these frames and the clips you request "
+                "carry no sound. When the answer depends on what is said (speech, dialogue, "
+                "narration, a reaction to something said), use the transcribe tool on that "
+                "window instead of guessing from gestures.")
+    if not tools:
+        return ("The video has an audio track, but these frames carry no sound. If the answer "
+                "depends on what is said, say that you could not hear it rather than guessing.")
+    return ("The video has an audio track, but you cannot hear it: the frames and clips "
+            "carry no sound and no speech-to-text tool is available.")
+
+
 def frames_context_note(n_frames: int, duration: float, source: Optional[dict] = None,
-                        frame_dim: Optional[int] = None) -> Optional[str]:
+                        frame_dim: Optional[int] = None, *, tools: bool = True) -> Optional[str]:
     """Tell the agent how densely the attached frames cover the video, and so how
     far it can answer from them. Without this the agent treats even near-complete
     coverage as a sparse overview and keeps calling tools that cannot show more
-    (and, with the bash tool, crops and upscales frames one image per step)."""
+    (and, with the bash tool, crops and upscales frames one image per step).
+    `tools=False` (Fast mode: one call, no tools) words it without tool advice."""
     if n_frames <= 0 or not duration or duration <= 0:
         return None
     gap = duration / n_frames
@@ -269,13 +300,21 @@ def frames_context_note(n_frames: int, duration: float, source: Optional[dict] =
         at_source_res = bool(frame_dim and w and h and max(w, h) <= frame_dim)
     head = (f"{n_frames} frames over {duration:.1f} s: one every {gap:.2f} s "
             f"({rate:.1f} per second).{src}")
+    if not tools:
+        if rate >= TOOL_FRAMES_PER_SECOND:
+            return (f"{head} They cover the video densely: answer from them, and say so when "
+                    "a detail is too small or too fast to read in them.")
+        return (f"{head} They are samples: something that happens between two of them may "
+                "not be shown, so say so when the answer could fall in a gap.")
     if rate >= TOOL_FRAMES_PER_SECOND:
-        detail = (" No tool shows more than the source's pixels: enlarging, cropping or "
-                  "upscaling these frames adds no detail." if at_source_res else "")
-        return (f"{head} That is at least as dense as focus_clip and grab_frames return "
-                f"(up to {TOOL_FRAMES_PER_SECOND} frames per second).{detail} Answer from "
-                "these frames. Use a tool only for something they do not show, such as the "
-                "exact moment between two of them.")
+        detail = (" They are already at the source's resolution: enlarging or cropping them "
+                  "adds no new pixels, so crop only to see one specific small detail more "
+                  "clearly, not to browse." if at_source_res else "")
+        return (f"{head} That is at least as dense as focus_clip returns "
+                f"(up to {TOOL_FRAMES_PER_SECOND} frames per second).{detail} Answer from them "
+                "only what they show clearly. Check with a tool anything that turns on a small "
+                "detail, the direction of a motion, the exact moment between two of them, or a "
+                "duration, count or turn you would otherwise have to estimate.")
     if gap <= 5:
         return (f"{head} Use them to follow the sequence and find where things happen; "
                 "check fine timing or small details between them with focus_clip or "

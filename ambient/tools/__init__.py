@@ -9,6 +9,7 @@ from ambient.tools.upload_artifact import upload_artifact, UploadArtifactTool
 from ambient.config import get_model_modalities, settings, model_modalities, self_video_analysis_enabled
 from ambient.tools.self_focus_clip import self_focus_clip, SelfFocusClipTool
 from ambient.tools.bash_tool import bash, BashTool
+from ambient.tools.transcribe import transcribe, TranscribeTool, asr_available
 import logging
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,7 @@ IMAGE_MODALITY_ONLY_TOOLS = [
         "type": "function",
         "function": {
             "name": "grab_frames",
-            "description": "Self Read the frames from the video between the start and end time for closer inspection. The start and end time should be within 5 seconds from each other.",
+            "description": "Look closely at the video between the start and end time (at most 5 seconds apart). Returns frames sampled densely across the window (end included, several per second, more than focus_clip gives), each with its time printed on it and listed in the result. Frames too dark to read come back brightened and marked so. Use it to pin down exact moments, durations and counts.",
             "parameters": GrabFramesTool.model_json_schema(),
         },
     },
@@ -141,9 +142,11 @@ BASH_TOOLS = [
                 "Run a non-interactive shell command via `/bin/sh -c` and get back its "
                 "exit code, stdout, and stderr. Runs inside the session sandbox when one "
                 "is active, otherwise on the host. Use for ffprobe/ffmpeg file work, "
-                "inspecting files in the working directory, or quick computations. Not "
-                "for viewing the session video: cropping or upscaling its frames adds no "
-                "detail beyond the source resolution; use focus_clip / grab_frames."
+                "inspecting files in the working directory, or quick computations. For a "
+                "close look at the session video use grab_frames first. Crop with ffmpeg "
+                "and open the crop with read_image only for a specific small detail: a crop "
+                "of a source larger than the frames you were sent shows real extra detail, "
+                "while enlarging a frame already at source resolution adds none."
             ),
             "parameters": BashTool.model_json_schema(),
         },
@@ -152,3 +155,27 @@ BASH_TOOLS = [
 if settings.enable_bash_tool:
     TOOLS.extend(BASH_TOOLS)
     TOOL_REGISTRY["bash"] = bash
+
+# Speech-to-text (opt-out; needs the `asr` extra). Modality-agnostic: clips and
+# frames carry no audio, so this is the agent's only way to know what is said.
+TRANSCRIBE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "transcribe",
+            "description": (
+                "Transcribe what is said in a window of the video (speech-to-text). Returns "
+                "timed lines on the video's clock, e.g. '[616.0-617.7] Wow, what a crowd', "
+                "and says when a stretch is music, noise or silence. Clips and frames carry "
+                "no sound, so use this whenever the answer depends on speech: what someone "
+                "says or asks, dialogue, narration, or a reaction to something said. Windows "
+                "up to 10 minutes; use a short window around the moment for the most reliable "
+                "lines, and word_timestamps=true to pin down exactly when something is said."
+            ),
+            "parameters": TranscribeTool.model_json_schema(),
+        },
+    }
+]
+if settings.enable_transcribe_tool and asr_available():
+    TOOLS.extend(TRANSCRIBE_TOOLS)
+    TOOL_REGISTRY["transcribe"] = transcribe
