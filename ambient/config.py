@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     # Segmentation: fixed | shots | vlm (Tempora-1 or any VLM returning chunks JSON)
     segmenter: str = "fixed"
     segment_seconds: float = 45.0
+    # Split segments longer than this into equal pieces that are captioned and
+    # embedded on their own, so a short action inside a long step can be found.
+    # None = off (keeps the segmenter's steps as they are).
+    segment_max_seconds: float | None = None
     segmenter_model: str | None = None
     segmenter_base_url: str | None = None
     segmenter_api_key: str | None = None
@@ -133,6 +137,7 @@ class Settings(BaseSettings):
     rerank_base_url: str | None = None
     rerank_api_key: str | None = None
     rerank_top_n: int = 30
+    search_merge_max_s: float = 30.0            # adjacent hits merge into one moment up to this length
     index_concurrency: int = 2                  # videos indexed at once per worker
     # Import cost estimates (rough; prices per million tokens unless noted)
     estimate_image_tokens: int = 258

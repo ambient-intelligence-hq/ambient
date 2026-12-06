@@ -146,6 +146,31 @@ class TestSearchHelpers(unittest.TestCase):
         out = merge_moments(ms)
         self.assertEqual([m.moment_id for m in out], ["v@0.0-20.0", "v@20-30", "w@0-10", "v@50-60"])
 
+    def test_merge_cap(self):
+        ms = [Moment("v@0-20", "v", 0, 20, 0.9, segment_ids=[1]), Moment("v@20-40", "v", 20, 40, 0.85, segment_ids=[2])]
+        self.assertEqual(len(merge_moments(ms, max_len=30)), 2)   # would be 40 s: kept apart
+        self.assertEqual(len(merge_moments([Moment("v@0-20", "v", 0, 20, 0.9, segment_ids=[1]),
+                                            Moment("v@20-28", "v", 20, 28, 0.85, segment_ids=[2])], max_len=30)), 1)
+
+    def test_group_by_episode_folds_cameras(self):
+        from ambient.index.search import group_moments
+        a = Moment("hi@10-20", "hi", 10, 20, 0.9, metadata={"episode_index": 7, "camera": "high"})
+        b = Moment("wr@12-19", "wr", 12, 19, 0.8, metadata={"episode_index": 7, "camera": "wrist"})
+        c = Moment("wr@50-60", "wr", 50, 60, 0.7, metadata={"episode_index": 7, "camera": "wrist"})
+        d = Moment("x@10-20", "x", 10, 20, 0.6, metadata={"episode_index": 8, "camera": "high"})
+        out = group_moments([a, b, c, d], ("episode_index",))
+        self.assertEqual([m.moment_id for m in out], ["hi@10-20", "wr@50-60", "x@10-20"])
+        self.assertEqual(out[0].why["also"], ["wr@12-19"])
+
+    def test_split_long_segments(self):
+        from ambient.index.segmenters import split_long_segments
+        segs = [Segment(0, 10, label="a", caption="x"), Segment(10, 110, label="long", caption="y")]
+        out = split_long_segments(segs, 45)
+        self.assertEqual([(s.start, s.end) for s in out], [(0, 10), (10, 43.333), (43.333, 76.667), (76.667, 110)])
+        self.assertIsNone(out[1].caption)
+        self.assertEqual(out[1].extra["parent"]["label"], "long")
+        self.assertEqual(split_long_segments(segs, None), segs)
+
     def test_query_terms(self):
         self.assertEqual(query_terms("Putting a strawberry into the black bin"),
                          ["putting", "strawberry", "black", "bin"])

@@ -19,6 +19,9 @@ class SearchMomentsTool(BaseModel):
     filter: Optional[dict[str, Any]] = Field(
         default=None, description="Optional exact-match filter on video metadata, e.g. {\"task\": \"Roll bandage\"}.")
     k: int = Field(default=10, description="How many moments to return (max 50).")
+    group_by: Optional[str] = Field(
+        default=None, description="Optional metadata key (e.g. \"episode_index\") to fold views of the same "
+                                  "event (several cameras) into one result; the others are listed as 'also'.")
 
 
 class ListVideosTool(BaseModel):
@@ -44,19 +47,22 @@ def _match(meta: dict, flt: Optional[dict]) -> bool:
 
 
 async def search_moments(query: str, video_ids: Optional[list[str]] = None, filter: Optional[dict] = None,
-                         k: int = 10, collection_id: Optional[str] = None,
+                         k: int = 10, group_by: Optional[str] = None, collection_id: Optional[str] = None,
                          scope_video_ids: Optional[list[str]] = None) -> str:
     ids = _scope_ids(video_ids, scope_video_ids)
     q = SearchQuery(text=query, collection_id=collection_id if not ids else None, video_ids=ids,
-                    meta_filter=filter or None, k=max(1, min(50, int(k or 10))), rerank=False)
+                    meta_filter=filter or None, k=max(1, min(50, int(k or 10))), rerank=False,
+                    group_by=(group_by,) if group_by else None)
     moments = await get_search().search(q)
     if not moments:
         return f"No moments found for {query!r}."
     lines = [f"{len(moments)} moments for {query!r} (best first). Inspect before relying on them:"]
     for i, m in enumerate(moments, 1):
         meta = ", ".join(f"{k}={v}" for k, v in (m.metadata or {}).items() if k != "path")
+        also = m.why.get("also")
         lines.append(f"{i}. {m.moment_id}  [{meta}]\n   {m.label or ''}: {m.caption or ''}"
-                     + (f"\n   speech: {m.transcript_snippet}" if m.transcript_snippet else ""))
+                     + (f"\n   speech: {m.transcript_snippet}" if m.transcript_snippet else "")
+                     + (f"\n   same event, other views: {', '.join(also)}" if also else ""))
     return "\n".join(lines)
 
 

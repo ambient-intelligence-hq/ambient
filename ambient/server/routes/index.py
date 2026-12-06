@@ -260,9 +260,15 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         rec = await store.get_file(video_ids[0])
         if rec is not None and rec.get("index_status") not in ("ready", None):
             raise APIError(409, "index_not_ready", f"video {video_ids[0]} is {rec.get('index_status')}")
+    group_by = body.get("group_by")
+    if isinstance(group_by, str):
+        group_by = [group_by]
+    if group_by is not None and (not isinstance(group_by, list) or not all(isinstance(g, str) for g in group_by)):
+        raise bad_request("group_by must be a metadata key or a list of keys")
     q = SearchQuery(text=text, collection_id=collection_id, video_ids=video_ids,
                     time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
-                    k=k, level=level, rerank=body.get("rerank"))
+                    k=k, level=level, rerank=body.get("rerank"),
+                    group_by=tuple(group_by) if group_by else None)
     try:
         moments = await service.search(q)
     except SearchError as exc:

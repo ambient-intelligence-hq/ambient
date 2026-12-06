@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from typing import ClassVar, Protocol, Sequence
 
 from ambient.index.types import Segment
@@ -14,6 +15,29 @@ class Segmenter(Protocol):
     async def segment(self, video_id: str, *, duration_s: float,
                       instruction: str | None = None, fields: Sequence[str] = (),
                       thinking: bool = False, task: str | None = None) -> list[Segment]: ...
+
+
+def split_long_segments(segs: Sequence[Segment], max_s: float | None) -> list[Segment]:
+    """Split segments longer than ``max_s`` into equal pieces. Pieces drop the
+    segment's label and caption (they describe the whole step, so the captioner
+    redoes them per piece) and keep the original in ``extra["parent"]``, so the
+    step can be rebuilt from its pieces."""
+    if not max_s or max_s <= 0:
+        return list(segs)
+    out: list[Segment] = []
+    for s in segs:
+        if s.duration <= max_s * 1.0001:
+            out.append(s)
+            continue
+        n = math.ceil(s.duration / max_s)
+        step = s.duration / n
+        parent = {"start": s.start, "end": s.end, "label": s.label, "caption": s.caption}
+        for i in range(n):
+            out.append(Segment(start=round(s.start + i * step, 3),
+                               end=round(s.end if i == n - 1 else s.start + (i + 1) * step, 3),
+                               level=s.level, transcript=None,
+                               extra={**(s.extra or {}), "parent": parent, "part": f"{i + 1}/{n}"}))
+    return out
 
 
 def normalize_segments(segs: Sequence[Segment], duration_s: float, *,

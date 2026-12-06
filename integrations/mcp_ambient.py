@@ -148,7 +148,8 @@ def manual() -> str:
 
 @mcp.tool()
 async def search_moments(query: str, collection: Optional[str] = None, video_ids: Optional[list[str]] = None,
-                         filter: Optional[dict] = None, k: int = 10, level: int = 0) -> str:
+                         filter: Optional[dict] = None, k: int = 10, level: int = 0,
+                         group_by: Optional[str] = None) -> str:
     """Search indexed videos for moments matching `query`. Returns moment ids
     (<video_id>@<start>-<end>) with captions, best first. `collection` is a name or
     id (default: "default"); `filter` is an exact match on video metadata."""
@@ -157,10 +158,11 @@ async def search_moments(query: str, collection: Optional[str] = None, video_ids
         loc = await _local()
         col = None if video_ids else (await loc.collection(collection))["id"]
         ms = await loc.search.search(SearchQuery(text=query, collection_id=col, video_ids=video_ids,
-                                                 meta_filter=filter, k=k, level=level, rerank=False))
+                                                 meta_filter=filter, k=k, level=level, rerank=False,
+                                                 group_by=(group_by,) if group_by else None))
         return _fmt_moments([m.to_dict() for m in ms], query)
     r = _remote()
-    body = {"query": query, "k": k, "level": level, "filter": filter, "rerank": False}
+    body = {"query": query, "k": k, "level": level, "filter": filter, "rerank": False, "group_by": group_by}
     if video_ids:
         body["video_ids"] = video_ids
     else:

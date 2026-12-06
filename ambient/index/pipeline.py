@@ -15,7 +15,8 @@ from ambient.config import settings
 from ambient.index import media
 from ambient.index.registry import (build_captioner, build_embedder, build_segmenter,
                                     build_transcriber)
-from ambient.index.segmenters import DEFAULT_INSTRUCTION, FixedSegmenter, normalize_segments
+from ambient.index.segmenters import (DEFAULT_INSTRUCTION, FixedSegmenter, normalize_segments,
+                                      split_long_segments)
 from ambient.index.transcriber import slice_transcript
 from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment
 
@@ -88,6 +89,8 @@ class IndexPipeline:
                 segmenter = FixedSegmenter(cfg.segment_seconds)
                 segs = normalize_segments(await segmenter.segment(video_id, duration_s=duration), duration)
             took("segment", t)
+            if cfg.segment_max_seconds:
+                segs = split_long_segments(segs, cfg.segment_max_seconds)
             # Segmenters may report where the time went (tempora_modal: queue vs remote job).
             for k, v in (getattr(segmenter, "timings", None) or {}).items():
                 tm[f"segment_{k}"] = round(v, 2)

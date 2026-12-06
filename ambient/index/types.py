@@ -129,6 +129,9 @@ class SearchQuery:
     k: int = 10
     level: int = 0
     rerank: Optional[bool] = None
+    # Collapse results that share these metadata values AND overlap in time (e.g.
+    # ("episode_index",) folds the cameras of one episode into one result).
+    group_by: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,7 @@ class IndexConfig:
     """The indexing recipe, resolved once per ingest and stored on the file row."""
     segmenter: str = "fixed"
     segment_seconds: float = 45.0
+    segment_max_seconds: Optional[float] = None
     segment_instruction: Optional[str] = None
     segment_thinking: bool = False
     segment_fields: tuple[str, ...] = ("label", "caption", "on_screen_text")

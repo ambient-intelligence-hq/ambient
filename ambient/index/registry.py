@@ -13,13 +13,13 @@ log = logging.getLogger(__name__)
 DEFAULT_COLLECTION = "default"
 
 # Collection-level keys a caller may set, and which of them an ingest may override.
-COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_instruction", "segment_thinking",
+COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
                          "segment_fields", "transcribe", "embedding_provider", "embedding_model",
                          "embedding_dimensions", "embedding_input", "embedding_frames_only",
                          "rerank_provider", "rerank_model")
 SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal")
 EMBEDDING_INPUTS = ("frames", "text")
-INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_instruction", "segment_thinking",
+INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
                         "segment_fields", "transcribe")
 
 
@@ -31,6 +31,7 @@ def default_index_settings() -> dict[str, Any]:
     return {
         "segmenter": settings.segmenter,
         "segment_seconds": settings.segment_seconds,
+        "segment_max_seconds": settings.segment_max_seconds,
         "segment_instruction": settings.segmenter_instruction,
         "segment_thinking": settings.segmenter_thinking,
         "segment_fields": ["label", "caption", "on_screen_text"],

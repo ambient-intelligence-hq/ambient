@@ -15,7 +15,6 @@ log = logging.getLogger(__name__)
 RRF_K = 60
 CANDIDATES = 50
 MERGE_GAP_S = 1.0
-MERGE_MAX_S = 120.0
 
 
 class SearchError(ValueError):
@@ -36,9 +35,12 @@ def rrf(rank_lists: dict[str, list[int]], k: int = RRF_K) -> list[tuple[int, flo
     return [(sid, s, ranks[sid]) for sid, s in sorted(scores.items(), key=lambda x: -x[1])]
 
 
-def merge_moments(moments: list[Moment], gap: float = MERGE_GAP_S, max_len: float = MERGE_MAX_S) -> list[Moment]:
+def merge_moments(moments: list[Moment], gap: float = MERGE_GAP_S, max_len: Optional[float] = None) -> list[Moment]:
     """Merge overlapping or touching hits from the same video into one span,
-    keeping the best score and that hit's label/caption (input is best first)."""
+    keeping the best score and that hit's label/caption (input is best first).
+    A merged moment never grows past ``max_len`` (SEARCH_MERGE_MAX_S), so results
+    stay close to segment length."""
+    max_len = settings.search_merge_max_s if max_len is None else max_len
     out: list[Moment] = []
     for m in moments:
         target = None
@@ -61,6 +63,25 @@ def merge_moments(moments: list[Moment], gap: float = MERGE_GAP_S, max_len: floa
         target.moment_id = format_moment_id(target.video_id, target.start, target.end)
         target.why.setdefault("merged", 1)
         target.why["merged"] += 1
+    return out
+
+
+def group_moments(moments: list[Moment], keys: tuple[str, ...]) -> list[Moment]:
+    """Collapse moments that share the ``keys`` metadata values and overlap in
+    time (input best first). The kept moment lists the others in ``why.also``,
+    e.g. the same step seen from another camera."""
+    out: list[Moment] = []
+    for m in moments:
+        gk = tuple(str(m.metadata.get(k)) for k in keys)
+        if any(v == "None" for v in gk):
+            out.append(m)
+            continue
+        dup = next((o for o in out if tuple(str(o.metadata.get(k)) for k in keys) == gk
+                    and m.start < o.end and m.end > o.start), None)
+        if dup is None:
+            out.append(m)
+        else:
+            dup.why.setdefault("also", []).append(m.moment_id)
     return out
 
 
@@ -122,7 +143,7 @@ class SearchService:
 
         bm25, vec = await asyncio.gather(self.index.search_bm25(q, CANDIDATES), vector_hits())
         fused = rrf({"bm25": [h.segment_id for h in bm25], **vec})
-        top = fused[: max(q.k * 4, 20)]
+        top = fused[: max(q.k * (8 if q.group_by else 4), 20)]
         segs = {s.id: s for s in await self.index.get_segments([sid for sid, _, _ in top])}
         moments: list[Moment] = []
         for sid, score, ranks in top:
@@ -131,6 +152,8 @@ class SearchService:
                 continue
             moments.append(self._moment(s, score, {f"{k}_rank": v for k, v in ranks.items()}))
         moments = merge_moments(moments)
+        if q.group_by:
+            moments = group_moments(moments, tuple(q.group_by))
 
         use_rerank = q.rerank if q.rerank is not None else bool(idx_settings.get("rerank_provider")
                                                                  or settings.rerank_provider)
