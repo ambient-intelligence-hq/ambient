@@ -1,0 +1,323 @@
+"""Unit tests for ambient.index (no network: fixed segmenter, a fake captioner,
+the hash embedder, SQLite). Postgres tests run when INDEX_TEST_PG_DSN is set."""
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from ambient.config import settings
+from ambient.index.segmenters import FixedSegmenter, normalize_segments
+from ambient.index.segmenters.vlm import VLMSegmenter, stitch
+from ambient.index.search import SearchService, merge_moments, rrf
+from ambient.index.store.base import query_terms
+from ambient.index.store.sqlite import SqliteSegmentIndex
+from ambient.index.transcriber import slice_transcript
+from ambient.index.types import (IndexConfig, Moment, SearchQuery, Segment, Word, format_moment_id,
+                                 parse_moment_id)
+
+HAVE_FFMPEG = shutil.which("ffmpeg") is not None
+
+
+def _make_video(path: str, seconds: int = 20) -> None:
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"testsrc=size=160x120:rate=10:duration={seconds}", "-pix_fmt", "yuv420p", path],
+                   check=True)
+
+
+class TestSegments(unittest.IsolatedAsyncioTestCase):
+    def test_normalize_overlaps_gaps_slivers(self):
+        segs = [Segment(5, 12, label="b"), Segment(0, 6, label="a"), Segment(12, 12.2, label="sliver"),
+                Segment(15, 40, label="c")]
+        out = normalize_segments(segs, 30)
+        self.assertEqual(out[0].start, 0)
+        self.assertEqual(out[-1].end, 30)
+        for a, b in zip(out, out[1:]):
+            self.assertAlmostEqual(a.end, b.start)
+        self.assertTrue(all(s.duration >= 0.5 for s in out))
+        self.assertEqual([s.label for s in out if s.label], ["a", "b", "c"])
+
+    def test_normalize_empty_and_zero_duration(self):
+        self.assertEqual(normalize_segments([], 0), [])
+        out = normalize_segments([], 10)
+        self.assertEqual([(s.start, s.end) for s in out], [(0, 10)])
+
+    async def test_fixed(self):
+        out = await FixedSegmenter(45).segment("v", duration_s=100)
+        self.assertEqual([(s.start, s.end) for s in out], [(0, 45), (45, 100)])  # 10 s tail folded
+        out = await FixedSegmenter(45).segment("v", duration_s=120)
+        self.assertEqual(len(out), 3)
+
+    def test_vlm_windows_and_stitch(self):
+        seg = VLMSegmenter(window_s=180, overlap_s=20)
+        self.assertEqual(seg.windows(100), [(0.0, 100)])
+        wins = seg.windows(400)
+        self.assertEqual(wins[0], (0.0, 180.0))
+        self.assertEqual(wins[-1][1], 400)
+        per = [[Segment(0, 100, label="pour"), Segment(100, 175, label="stir")],
+               [Segment(160, 200, label="stir"), Segment(200, 340, label="serve")],
+               [Segment(320, 400, label="serve")]]
+        out = stitch(wins[:3], per[:len(wins)])
+        labels = [s.label for s in out]
+        self.assertEqual(labels.count("stir"), 1)
+        self.assertEqual(labels.count("serve"), 1)
+
+    def test_slice_transcript(self):
+        segs = [Segment(0, 10), Segment(10, 20)]
+        words = [Word(1, 2, "hello"), Word(9.5, 10.8, "there"), Word(15, 16, "world")]
+        slice_transcript(words, segs)
+        self.assertEqual(segs[0].transcript, "hello")
+        self.assertEqual(segs[1].transcript, "there world")
+
+
+class TestTemporaModal(unittest.IsolatedAsyncioTestCase):
+    async def test_windows_offsets_and_captions(self):
+        from ambient.index.segmenters.tempora import TemporaModalSegmenter
+        seg = TemporaModalSegmenter(base_url="https://x.example", api_key="t")
+        calls = []
+
+        async def fake_chunk(path, instruction, task, fields):
+            calls.append((path, task, fields))
+            return [{"start": 0, "end": 100, "label": "Pick cup", "metadata": {"caption": "Left arm picks a cup."}},
+                    {"start": 100, "end": 180, "label": "Place cup", "metadata": {"caption": "It places it."}}]
+
+        with mock.patch.object(seg, "_chunk", fake_chunk), \
+             mock.patch("ambient.index.media.local_source", lambda vid: "/fake.mp4"), \
+             mock.patch.object(TemporaModalSegmenter, "_cut", staticmethod(lambda src, a, b, tmp: f"/cut{int(a)}.mp4")):
+            short = await seg.segment("v", duration_s=150, instruction="steps", fields=["caption"], task="Cups")
+            self.assertEqual(calls[0], ("/fake.mp4", "Cups", ["caption"]))
+            self.assertEqual(short[0].caption, "Left arm picks a cup.")
+            calls.clear()
+            long = await seg.segment("v", duration_s=340, instruction="steps", fields=["caption"])
+            self.assertEqual([c[0] for c in calls], ["/cut0.mp4", "/cut160.mp4"])
+            self.assertEqual(long[-1].end, 340.0)  # second window offset by its start (160 s)
+            self.assertEqual(seg.timings["calls"], 0)  # _chunk was mocked, so no remote calls counted
+
+
+class TestOpenAIEmbedderBatch(unittest.IsolatedAsyncioTestCase):
+    async def test_mixed_batch_wraps_strings(self):
+        """OpenRouter rejects batches mixing strings with multimodal items (400 invalid_union)."""
+        from ambient import Frame
+        from ambient.index.embedders.openai import OpenAICompatibleEmbedder
+        from ambient.index.types import MMDoc
+        emb = OpenAICompatibleEmbedder(model="google/gemini-embedding-2", base_url="https://x", api_key="k")
+        sent = {}
+
+        class Resp:
+            status = 200
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def json(self): return {"data": [{"index": i, "embedding": [1.0, 0.0]} for i in range(len(sent["input"]))]}
+
+        class Session:
+            def __init__(self, *a, **k): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            def post(self, url, json=None, headers=None):
+                sent.update(json); return Resp()
+
+        frame = Frame(frame_url="data:image/jpeg;base64,AAAA", frame_file_path="", timestamp=1.0, video_id="v", id="f")
+        with mock.patch("ambient.index.embedders.openai.aiohttp.ClientSession", Session):
+            await emb.embed_documents([MMDoc(text="cup", frames=[frame]), MMDoc(text="only text")])
+        self.assertTrue(all(isinstance(x, dict) for x in sent["input"]))
+        self.assertEqual(sent["input"][1], {"content": [{"type": "text", "text": "only text"}]})
+
+
+class TestSearchHelpers(unittest.TestCase):
+    def test_moment_ids(self):
+        mid = format_moment_id("vid_ab", 1.25, 30)
+        self.assertEqual(mid, "vid_ab@1.2-30.0")
+        self.assertEqual(parse_moment_id("vid_a@b@3-4.5"), ("vid_a@b", 3.0, 4.5))
+        with self.assertRaises(ValueError):
+            parse_moment_id("vid_ab")
+
+    def test_rrf(self):
+        fused = rrf({"bm25": [1, 2, 3], "joint": [3, 1]})
+        self.assertEqual(fused[0][0], 1)
+        self.assertEqual(fused[0][2], {"bm25": 1, "joint": 2})
+
+    def test_merge(self):
+        ms = [Moment("v@0-10", "v", 0, 10, 0.9, segment_ids=[1]), Moment("v@10-20", "v", 10, 20, 0.8, segment_ids=[2]),
+              Moment("v@20-30", "v", 20, 30, 0.1, segment_ids=[5]),
+              Moment("w@0-10", "w", 0, 10, 0.7, segment_ids=[3]), Moment("v@50-60", "v", 50, 60, 0.6, segment_ids=[4])]
+        out = merge_moments(ms)
+        self.assertEqual([m.moment_id for m in out], ["v@0.0-20.0", "v@20-30", "w@0-10", "v@50-60"])
+
+    def test_query_terms(self):
+        self.assertEqual(query_terms("Putting a strawberry into the black bin"),
+                         ["putting", "strawberry", "black", "bin"])
+
+
+class FakeCaptioner:
+    """Captions describe a known script, so search results are predictable."""
+    SCRIPT = {0: ("Pick strawberry", "The robot picks a red strawberry from the table."),
+              1: ("Drop in bin", "The robot drops the strawberry into a black bin."),
+              2: ("Return home", "Both arms return to the home position.")}
+
+    async def caption(self, video_id, segments, *, duration_s=None):
+        for i, s in enumerate(segments):
+            s.label, s.caption = self.SCRIPT.get(i, ("Idle", "Nothing happens."))
+        return segments
+
+    async def rollup(self, video_id, segments, duration_s, *, context=None):
+        return [Segment(0, duration_s, level=2, label="Strawberry sorting",
+                        caption="A robot sorts a strawberry into a bin.")]
+
+
+class MemFiles:
+    def __init__(self):
+        self.rows = {}
+
+    async def get(self, video_id):
+        return self.rows.get(video_id)
+
+    async def update(self, video_id, fields):
+        self.rows.setdefault(video_id, {}).update(fields)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
+class TestPipelineAndSearch(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old_folder = settings.video_folder
+        settings.video_folder = self.tmp
+        _make_video(os.path.join(self.tmp, "vid_a.mp4"), 30)
+        _make_video(os.path.join(self.tmp, "vid_b.mp4"), 30)
+        self.index = SqliteSegmentIndex(os.path.join(self.tmp, "idx.sqlite"))
+        await self.index.connect()
+        await self.index.put_collection({"id": "col_t", "name": "t", "index": {}})
+
+    async def asyncTearDown(self):
+        await self.index.close()
+        settings.video_folder = self._old_folder
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    async def _index(self, vid, meta):
+        from ambient.index import pipeline as pl
+        files = MemFiles()
+        cfg = IndexConfig(segmenter="fixed", segment_seconds=10, transcribe=False,
+                          embedding_provider="hash", embedding_model="hash", embedding_dimensions=64)
+        with mock.patch.object(pl, "build_captioner", lambda: FakeCaptioner()):
+            res = await pl.IndexPipeline(self.index, files).run(vid, cfg, collection_id="col_t", meta=meta)
+        return res, files
+
+    async def test_end_to_end(self):
+        res, files = await self._index("vid_a", {"episode_index": 1, "camera": "cam_high", "task": "sort"})
+        await self._index("vid_b", {"episode_index": 2, "camera": "cam_high", "task": "other"})
+        self.assertEqual(res["index_status"], "ready")
+        self.assertEqual(res["segments_count"], 3)
+        self.assertEqual(files.rows["vid_a"]["index_stages"]["embed"], "ready")
+        self.assertEqual(res["summary"], "A robot sorts a strawberry into a bin.")
+        tm = files.rows["vid_a"]["index_timings"]
+        for key in ("probe", "segment", "caption", "rollup", "persist", "embed_frames", "embed_api", "total"):
+            self.assertIn(key, tm)
+        self.assertIn("index_started_at", files.rows["vid_a"])
+
+        svc = SearchService(self.index)
+        with mock.patch("ambient.index.search.collection_index",
+                        lambda c: {"embedding_provider": "hash", "embedding_model": "hash",
+                                   "embedding_dimensions": 64}):
+            ms = await svc.search(SearchQuery(text="strawberry into the black bin", collection_id="col_t", k=5))
+            self.assertTrue(ms[0].start <= 10.0 and ms[0].end >= 20.0, ms[0].moment_id)
+            self.assertIn("bm25_rank", ms[0].why)
+            self.assertIn(ms[0].metadata["episode_index"], (1, 2))
+            only_b = await svc.search(SearchQuery(text="black bin", collection_id="col_t",
+                                                  meta_filter={"episode_index": 2}))
+            self.assertTrue(only_b and all(m.video_id == "vid_b" for m in only_b))
+            with self.assertRaises(ValueError):
+                await svc.search(SearchQuery(text="x", collection_id="col_t", meta_filter={"bad key;": 1}))
+
+        moment = await svc.get_moment(f"{ms[0].video_id}@10.0-20.0")
+        self.assertEqual(moment["label"], "Drop in bin")
+        self.assertIsNotNone(moment["prev_moment_id"])
+        videos = await self.index.list_videos("col_t")
+        self.assertEqual({v["video_id"] for v in videos}, {"vid_a", "vid_b"})
+        self.assertEqual(await self.index.embedding_models("col_t"), ["hash"])
+
+        # re-indexing replaces, never duplicates
+        await self._index("vid_a", {"episode_index": 1})
+        self.assertEqual(len(await self.index.list_segments("vid_a", level=0)), 3)
+
+
+class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
+    async def test_v3_local(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("pyarrow not installed")
+        from ambient.index.connectors import build_connector, video_id_for
+        root = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(root, "meta", "episodes", "chunk-000"))
+            info = {"codebase_version": "v3.0", "chunks_size": 1000,
+                    "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+                    "features": {"observation.images.cam_high": {"dtype": "video"},
+                                 "observation.images.cam_left_wrist": {"dtype": "video"},
+                                 "action": {"dtype": "float32"}}}
+            json.dump(info, open(os.path.join(root, "meta", "info.json"), "w"))
+            rows = []
+            for ep in (0, 1, 2):
+                row = {"episode_index": ep, "tasks": [f"task {ep % 2}"]}
+                for cam in ("cam_high", "cam_left_wrist"):
+                    k = f"observation.images.{cam}"
+                    row.update({f"videos/{k}/chunk_index": 0, f"videos/{k}/file_index": ep,
+                                f"videos/{k}/from_timestamp": 0.0, f"videos/{k}/to_timestamp": 5.0})
+                rows.append(row)
+                for cam in ("cam_high", "cam_left_wrist"):
+                    d = os.path.join(root, "videos", f"observation.images.{cam}", "chunk-000")
+                    os.makedirs(d, exist_ok=True)
+                    if ep != 2:  # episode 2 is not on disk: must be skipped
+                        open(os.path.join(d, f"file-{ep:03d}.mp4"), "wb").write(b"x")
+            pq.write_table(pa.Table.from_pylist(rows), os.path.join(root, "meta", "episodes", "chunk-000",
+                                                                    "file-000.parquet"))
+            conn = build_connector(f"file://{root}")
+            refs = [r async for r in conn.list(f"file://{root}", options={"cameras": ["cam_high"]})]
+            self.assertEqual([r.meta["episode_index"] for r in refs], [0, 1])
+            self.assertEqual(refs[0].meta["camera"], "cam_high")
+            self.assertEqual(refs[1].meta["task"], "task 1")
+            self.assertIsNone(refs[0].span)
+            self.assertNotEqual(video_id_for(refs[0]), video_id_for(refs[1]))
+            refs = [r async for r in conn.list(f"file://{root}", options={"episodes": [1]})]
+            self.assertEqual(len(refs), 2)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+@unittest.skipUnless(os.environ.get("INDEX_TEST_PG_DSN"), "set INDEX_TEST_PG_DSN to a pgvector database")
+class TestPostgresIndex(unittest.IsolatedAsyncioTestCase):
+    async def test_roundtrip(self):
+        from ambient.index.store.postgres import PostgresSegmentIndex
+        idx = PostgresSegmentIndex(os.environ["INDEX_TEST_PG_DSN"])
+        await idx.connect()
+        try:
+            await idx.put_collection({"id": "col_pg", "name": "pg-test", "index": {}})
+            self.assertEqual((await idx.get_collection("pg-test"))["id"], "col_pg")
+            segs = [Segment(0, 10, label="Pick strawberry", caption="robot picks a strawberry"),
+                    Segment(10, 20, label="Drop in bin", caption="drops it into a black bin")]
+            ids = await idx.replace_segments("vid_pg", "col_pg", segs, {"episode_index": 7})
+            await idx.put_embeddings(ids, "joint", "m", [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+            q = SearchQuery(text="black bin", collection_id="col_pg")
+            hits = await idx.search_bm25(q, 10)
+            self.assertEqual(hits[0].segment_id, ids[1])
+            vh = await idx.search_vector(q, [0.0, 0.9, 0.1], kind="joint", model="m", limit=5)
+            self.assertEqual(vh[0].segment_id, ids[1])
+            filtered = await idx.search_bm25(SearchQuery(text="bin", collection_id="col_pg",
+                                                         meta_filter={"episode_index": 8}), 10)
+            self.assertEqual(filtered, [])
+            vids = await idx.list_videos("col_pg")
+            self.assertEqual(vids[0]["metadata"]["episode_index"], 7)
+            ids2 = await idx.replace_segments("vid_pg", "col_pg", segs[:1], {})
+            self.assertEqual(len(await idx.list_segments("vid_pg")), 1)
+            self.assertNotIn(ids[0], ids2)
+        finally:
+            await idx.delete_video("vid_pg")
+            await idx.delete_collection("col_pg")
+            await idx.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -79,6 +79,68 @@ class Settings(BaseSettings):
     embedding_dimension: int = 1536
     embedding_client: str = "gemini"
 
+    # ---- Video index (ambient/index): segment -> caption -> embed -> search ----
+    # Pluggable like the LLM/agent settings. Each *_model / *_base_url / *_api_key
+    # left unset falls back to the LLM gateway (llm_*), except the embedder, which
+    # falls back to the embedding_service_* / embedding_client settings above.
+    index_enabled: bool = True
+    index_backend: str = "auto"                 # auto | postgres | sqlite
+    index_sqlite_path: str = os.path.expanduser("~/.local/share/ambient/index.sqlite")
+    # Segmentation: fixed | shots | vlm (Tempora-1 or any VLM returning chunks JSON)
+    segmenter: str = "fixed"
+    segment_seconds: float = 45.0
+    segmenter_model: str | None = None
+    segmenter_base_url: str | None = None
+    segmenter_api_key: str | None = None
+    segmenter_instruction: str | None = None    # None -> the built-in default
+    segmenter_thinking: bool = False
+    segmenter_input: str = "frames"             # frames | video (video_url clip)
+    segmenter_fps: float = 1.0
+    segmenter_window_s: float = 180.0
+    segmenter_overlap_s: float = 20.0
+    segmenter_max_dim: int = 448
+    segmenter_concurrency: int = 4              # tempora_modal: concurrent jobs per process
+    # Captioning (segments the segmenter did not caption) and roll-up summaries.
+    caption_model: str | None = None
+    caption_base_url: str | None = None
+    caption_api_key: str | None = None
+    caption_frames_per_segment: int = 8
+    caption_batch_size: int = 4
+    caption_max_dim: int = 512
+    caption_concurrency: int = 4
+    rollup_span_s: float = 300.0
+    # Transcription: auto (openai-compatible STT when the video has audio) | none
+    transcriber: str = "auto"
+    stt_model: str = "whisper-1"
+    stt_base_url: str | None = None             # None -> https://api.openai.com/v1
+    stt_api_key: str | None = None              # None -> openai_api_key
+    openai_api_key: str | None = None
+    # Embedding: openai (any OpenAI-compatible /embeddings, e.g. OpenRouter) |
+    # gemini (native embedContent) | local (sentence-transformers) | hash (tests)
+    embedding_provider: str | None = None       # None -> embedding_client
+    embedding_base_url: str | None = None       # None -> embedding_service_base_url
+    embedding_api_key: str | None = None        # None -> embedding_service_api_key
+    embedding_fps: float = 0.5
+    embedding_max_frames: int = 6
+    embedding_max_dim: int = 512
+    embedding_batch_size: int = 8
+    embedding_frames_only: bool = False
+    embedding_input: str = "frames"             # frames (caption + frames) | text (caption only)
+    embedding_models_file: str = os.path.join(os.path.dirname(__file__), "artifacts", "embedding_models.json")
+    # Reranking (None = off): http (Cohere-style /rerank) | llm | none
+    rerank_provider: str | None = None
+    rerank_model: str | None = None
+    rerank_base_url: str | None = None
+    rerank_api_key: str | None = None
+    rerank_top_n: int = 30
+    index_concurrency: int = 2                  # videos indexed at once per worker
+    # Import cost estimates (rough; prices per million tokens unless noted)
+    estimate_image_tokens: int = 258
+    estimate_llm_usd_per_mtok: float = 0.30
+    estimate_llm_out_usd_per_mtok: float = 1.20
+    estimate_embed_image_usd_per_mtok: float = 0.45
+    estimate_stt_usd_per_min: float = 0.006
+
     # Local video storage when running from source. The Docker image and installer
     # set VIDEO_FOLDER=/data/videos. Override with VIDEO_FOLDER.
     video_folder: str = os.path.expanduser("~/.local/share/ambient/videos")

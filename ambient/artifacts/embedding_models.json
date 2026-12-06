@@ -1,0 +1,13 @@
+{
+  "_comment": "Capabilities of embedding models the index knows. Keys match by exact name, then by substring (longest first). Unknown models are treated as text-only.",
+  "google/gemini-embedding-2": {"dims": 3072, "modalities": ["text", "image", "video", "audio"], "interleaved": true, "max_tokens": 8192, "max_frames": 6, "max_video_s": 120},
+  "google/gemini-embedding-2-preview": {"dims": 3072, "modalities": ["text", "image", "video", "audio"], "interleaved": true, "max_tokens": 8192, "max_frames": 6, "max_video_s": 120},
+  "gemini-embedding-2": {"dims": 3072, "modalities": ["text", "image", "video", "audio"], "interleaved": true, "max_tokens": 8192, "max_frames": 6, "max_video_s": 120},
+  "gemini-embedding-001": {"dims": 3072, "modalities": ["text"], "interleaved": false, "max_tokens": 2048},
+  "embeddinggemma-2": {"dims": 768, "modalities": ["text", "image", "video", "audio"], "interleaved": true, "max_tokens": 8192, "max_frames": 32},
+  "embeddinggemma": {"dims": 768, "modalities": ["text"], "interleaved": false, "max_tokens": 2048, "query_prompt": "task: search result | query: ", "document_prompt": "title: none | text: "},
+  "text-embedding-3-small": {"dims": 1536, "modalities": ["text"], "interleaved": false, "max_tokens": 8191},
+  "text-embedding-3-large": {"dims": 3072, "modalities": ["text"], "interleaved": false, "max_tokens": 8191},
+  "qwen3-vl-embedding": {"dims": 2048, "modalities": ["text", "image", "video"], "interleaved": true, "max_tokens": 8192, "max_frames": 32},
+  "hash": {"dims": 64, "modalities": ["text", "image"], "interleaved": true, "max_tokens": 100000, "max_frames": 8}
+}

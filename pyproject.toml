@@ -50,6 +50,10 @@ bench = [
     "pymilvus[milvus-lite]>=2.6.10",
     "sqlite-vec>=0.1.7",
 ]
+index = [
+    "huggingface-hub>=0.30",
+    "pyarrow>=16",
+]
 
 [build-system]
 requires = ["hatchling"]

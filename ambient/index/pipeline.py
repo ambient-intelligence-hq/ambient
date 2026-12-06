@@ -1,0 +1,202 @@
+"""IndexPipeline: segment -> (caption | transcribe) -> rollup -> embed -> persist.
+
+Each stage reports through a ``FileStatusSink`` so a failed stage can be
+retried on its own; the server backs the sink with ``Store.update_file`` and
+local mode with the SQLite index's ``videos`` table.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any, Optional, Protocol, Sequence
+
+from ambient.config import settings
+from ambient.index import media
+from ambient.index.registry import (build_captioner, build_embedder, build_segmenter,
+                                    build_transcriber)
+from ambient.index.segmenters import DEFAULT_INSTRUCTION, FixedSegmenter, normalize_segments
+from ambient.index.transcriber import slice_transcript
+from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment
+
+log = logging.getLogger(__name__)
+
+
+class FileStatusSink(Protocol):
+    async def get(self, video_id: str) -> Optional[dict]: ...
+    async def update(self, video_id: str, fields: dict[str, Any]) -> None: ...
+
+
+class IndexPipeline:
+    def __init__(self, index, files: FileStatusSink) -> None:
+        self.index = index
+        self.files = files
+
+    async def _stage(self, video_id: str, stage: str, status: str, error: Optional[str] = None) -> None:
+        rec = await self.files.get(video_id) or {}
+        stages = dict(rec.get("index_stages") or {})
+        stages[stage] = status
+        fields: dict[str, Any] = {"index_stages": stages}
+        if status == "failed":
+            fields["index_error"] = f"{stage}: {error}"
+        await self.files.update(video_id, fields)
+
+    async def run(self, video_id: str, cfg: IndexConfig, *, collection_id: Optional[str],
+                  meta: Optional[dict] = None, duration_s: Optional[float] = None,
+                  context: Optional[str] = None) -> dict:
+        """Index one video end to end. Returns a summary dict. Raises on failure
+        (after recording which stage failed)."""
+        t0 = time.monotonic()
+        tm: dict[str, float] = {}  # per-stage wall seconds (index_timings on the file row)
+
+        def took(key: str, since: float) -> None:
+            tm[key] = round(time.monotonic() - since, 2)
+
+        # index_started_at - the file's created_at = time spent waiting in the ingest queue.
+        await self.files.update(video_id, {"index_status": "processing", "index_error": None,
+                                           "index_config": cfg.to_dict(), "index_stages": {},
+                                           "index_started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        t = time.monotonic()
+        duration = duration_s or await media.probe_duration(video_id)
+        if not duration_s:
+            took("probe", t)
+        if not duration:
+            await self._stage(video_id, "segment", "failed", "could not read the video duration")
+            await self.files.update(video_id, {"index_status": "failed"})
+            raise RuntimeError(f"no duration for {video_id}")
+
+        stage = "segment"
+        try:
+            # 1. segment (falls back to fixed windows if the configured segmenter fails)
+            await self._stage(video_id, stage, "processing")
+            t = time.monotonic()
+            segmenter = build_segmenter(cfg)
+            fallback = None
+            try:
+                raw = await segmenter.segment(video_id, duration_s=duration,
+                                              instruction=cfg.segment_instruction or DEFAULT_INSTRUCTION,
+                                              fields=cfg.segment_fields, thinking=cfg.segment_thinking,
+                                              task=(meta or {}).get("task"))
+                segs = normalize_segments(raw, duration)
+                if not segs:
+                    raise RuntimeError("segmenter returned no segments")
+            except Exception as exc:  # noqa: BLE001
+                if isinstance(segmenter, FixedSegmenter):
+                    raise
+                log.warning("segmenter %s failed for %s (%s); falling back to fixed", cfg.segmenter, video_id, exc)
+                fallback = f"{cfg.segmenter} failed: {str(exc)[:300]}"
+                segmenter = FixedSegmenter(cfg.segment_seconds)
+                segs = normalize_segments(await segmenter.segment(video_id, duration_s=duration), duration)
+            took("segment", t)
+            # Segmenters may report where the time went (tempora_modal: queue vs remote job).
+            for k, v in (getattr(segmenter, "timings", None) or {}).items():
+                tm[f"segment_{k}"] = round(v, 2)
+            await self._stage(video_id, stage, "ready")
+            if fallback:
+                await self.files.update(video_id, {"index_segmenter_fallback": fallback})
+
+            # 2. caption and transcribe concurrently
+            stage = "caption"
+            await self._stage(video_id, "caption", "processing")
+            await self._stage(video_id, "transcribe", "processing")
+            captioner = build_captioner()
+            transcriber = build_transcriber(cfg.transcribe)
+            skip_caption = getattr(segmenter, "provides_captions", False) and all(s.caption for s in segs)
+
+            async def do_caption():
+                if not skip_caption:
+                    tc = time.monotonic()
+                    await captioner.caption(video_id, segs, duration_s=duration)
+                    took("caption", tc)
+
+            async def do_transcribe():
+                tt = time.monotonic()
+                try:
+                    return await transcriber.transcribe(video_id)
+                except Exception as exc:  # noqa: BLE001 - speech is optional
+                    log.warning("transcription failed for %s: %s", video_id, exc)
+                    await self._stage(video_id, "transcribe", "failed", str(exc)[:300])
+                    return None
+                finally:
+                    took("transcribe", tt)
+
+            _, words = await asyncio.gather(do_caption(), do_transcribe())
+            await self._stage(video_id, "caption", "skipped" if skip_caption else "ready")
+            if words is not None:
+                slice_transcript(words, segs)
+                await self._stage(video_id, "transcribe", "ready" if words else "skipped")
+
+            # 3. roll-ups (level 1 spans + level 2 whole-video summary)
+            stage = "rollup"
+            await self._stage(video_id, stage, "processing")
+            t = time.monotonic()
+            rollups = await captioner.rollup(video_id, segs, duration, context=context)
+            took("rollup", t)
+            all_segs = segs + rollups
+            summary = next((s.caption for s in rollups if s.level == 2), None)
+            await self._stage(video_id, stage, "ready")
+
+            # 4. persist + embed
+            stage = "embed"
+            await self._stage(video_id, stage, "processing")
+            t = time.monotonic()
+            ids = await self.index.replace_segments(video_id, collection_id, all_segs, meta or {})
+            took("persist", t)
+            await self._embed(video_id, cfg, all_segs, ids, duration, tm)
+            await self._stage(video_id, stage, "ready")
+        except Exception as exc:
+            await self._stage(video_id, stage, "failed", str(exc)[:500])
+            tm["total"] = round(time.monotonic() - t0, 2)
+            await self.files.update(video_id, {"index_status": "failed", "index_timings": tm})
+            raise
+
+        elapsed = round(time.monotonic() - t0, 1)
+        tm["total"] = elapsed
+        result = {"index_status": "ready", "segments_count": len(segs), "summary": summary,
+                  "duration": duration, "index_seconds": elapsed, "index_timings": tm}
+        if summary:
+            # The roll-up summary replaces the old get_video_description output.
+            result.update({"description": summary, "description_status": "ready"})
+        await self.files.update(video_id, result)
+        log.info("indexed %s: %d segments in %.1fs %s", video_id, len(segs), elapsed, tm)
+        return result
+
+    async def _embed(self, video_id: str, cfg: IndexConfig, segs: Sequence[Segment], ids: Sequence[int],
+                     duration: float, tm: Optional[dict] = None) -> None:
+        tm = tm if tm is not None else {}
+        emb = build_embedder(cfg.embedding_provider, cfg.embedding_model, cfg.embedding_dimensions)
+        info = emb.info
+        n_frames = min(settings.embedding_max_frames, info.max_frames or settings.embedding_max_frames)
+        docs: list[MMDoc] = []
+        frames_only: list[MMDoc] = []
+        sem = asyncio.Semaphore(4)
+
+        async def doc_for(s: Segment) -> tuple[MMDoc, Optional[MMDoc]]:
+            text = " ".join(p for p in [s.label or "", s.caption or ""] if p).strip()
+            frames = None
+            if info.takes_images and s.level == 0 and cfg.embedding_input != "text":
+                n = max(1, min(n_frames, int(s.duration * settings.embedding_fps) + 1))
+                async with sem:
+                    frames = await media.sample_frames(video_id, s.start, s.end, n,
+                                                       max_dim=settings.embedding_max_dim, duration=duration)
+            joint = MMDoc(text=text or None, frames=frames)
+            fo = MMDoc(frames=frames) if (cfg.embedding_frames_only and frames) else None
+            return joint, fo
+
+        t = time.monotonic()
+        pairs = await asyncio.gather(*(doc_for(s) for s in segs))
+        tm["embed_frames"] = round(time.monotonic() - t, 2)
+        docs = [p[0] for p in pairs]
+        t = time.monotonic()
+        vectors = await emb.embed_documents(docs)
+        tm["embed_api"] = round(time.monotonic() - t, 2)
+        t = time.monotonic()
+        await self.index.put_embeddings(ids, "joint", info.model, vectors)
+        tm["embed_store"] = round(time.monotonic() - t, 2)
+        fo_pairs = [(sid, p[1]) for sid, p in zip(ids, pairs) if p[1] is not None]
+        if fo_pairs:
+            fo_vecs = await emb.embed_documents([d for _, d in fo_pairs])
+            await self.index.put_embeddings([sid for sid, _ in fo_pairs], "frames", info.model, fo_vecs)
+
+
+__all__ = ["IndexPipeline", "FileStatusSink", "STAGES"]

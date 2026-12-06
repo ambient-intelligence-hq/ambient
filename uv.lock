@@ -137,6 +137,10 @@ bench = [
 e2b = [
     { name = "e2b" },
 ]
+index = [
+    { name = "huggingface-hub" },
+    { name = "pyarrow" },
+]
 youtube = [
     { name = "yt-dlp", extra = ["default"] },
 ]
@@ -166,7 +170,9 @@ requires-dist = [
     { name = "e2b", marker = "extra == 'e2b'", specifier = ">=2.25.1" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "huggingface-hub", marker = "extra == 'index'", specifier = ">=0.30" },
     { name = "pillow", specifier = ">=10" },
+    { name = "pyarrow", marker = "extra == 'index'", specifier = ">=16" },
     { name = "pydantic", specifier = ">=2.12.5" },
     { name = "pydantic-settings", specifier = ">=2.13.1" },
     { name = "pymilvus", extras = ["milvus-lite"], marker = "extra == 'bench'", specifier = ">=2.6.10" },
@@ -184,7 +190,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.32" },
     { name = "yt-dlp", extras = ["default"], marker = "extra == 'youtube'" },
 ]
-provides-extras = ["youtube", "accel", "e2b", "bench"]
+provides-extras = ["youtube", "accel", "e2b", "bench", "index"]
 
 [package.metadata.requires-dev]
 demo = [

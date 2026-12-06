@@ -1,0 +1,332 @@
+"""Connectors: list a source URI into ``SourceRef`` rows and open each one.
+
+Schemes:
+  file:///abs/dir, /abs/path      local files or folders (glob)
+  s3://bucket/prefix, r2://, gs://  object-store prefixes (downloaded on open)
+  hf://datasets/org/name          Hugging Face datasets (plain mp4 or LeRobot)
+  lerobot:///abs/root             a local LeRobot dataset root (also auto-detected
+                                  for file:// roots that contain meta/info.json)
+
+LeRobot sources yield one ref per (episode, camera) with ``episode_index``,
+``camera``, ``task`` and ``dataset`` as metadata; ``options`` can filter by
+``episodes``, ``cameras`` and ``tasks``.
+"""
+from __future__ import annotations
+
+import asyncio
+import fnmatch
+import glob as globlib
+import hashlib
+import json
+import logging
+import os
+import shutil
+import subprocess
+from collections import Counter
+from typing import AsyncIterator, Optional
+from urllib.parse import unquote, urlparse
+
+from ambient.config import settings
+from ambient.index.types import SourceHandle, SourceRef
+
+log = logging.getLogger(__name__)
+VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi")
+
+
+def video_id_for(ref: SourceRef, collection_id: Optional[str] = None) -> str:
+    """Stable id per (collection, source, span): a video belongs to one collection,
+    so importing the same source into another collection makes a separate video
+    indexed with that collection's recipe."""
+    key = ref.uri + (f"#{ref.span[0]:.3f}-{ref.span[1]:.3f}" if ref.span else "")
+    if collection_id and collection_id != "default":
+        key = f"{collection_id}|{key}"
+    return "vid_" + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+class Connector:
+    schemes: tuple[str, ...] = ()
+
+    def list(self, uri: str, *, glob: Optional[str] = None, limit: Optional[int] = None,
+             options: Optional[dict] = None) -> AsyncIterator[SourceRef]:  # pragma: no cover
+        raise NotImplementedError
+
+    async def open(self, ref: SourceRef) -> SourceHandle:  # pragma: no cover
+        raise NotImplementedError
+
+
+def _local_path(uri: str) -> str:
+    if uri.startswith(("file://", "lerobot://")):
+        return unquote(urlparse(uri).path)
+    return os.path.expanduser(uri)
+
+
+class FileConnector(Connector):
+    schemes = ("file", "")
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        path = _local_path(uri)
+        if os.path.isdir(os.path.join(path, "meta")) and os.path.exists(os.path.join(path, "meta", "info.json")):
+            async for ref in LeRobotConnector().list(f"lerobot://{path}", glob=glob, limit=limit, options=options):
+                yield ref
+            return
+        if os.path.isfile(path):
+            files = [path]
+        else:
+            pattern = glob or "**/*"
+            files = sorted(p for p in globlib.glob(os.path.join(path, pattern), recursive=True)
+                           if p.lower().endswith(VIDEO_EXTS) and os.path.isfile(p))
+        for n, p in enumerate(files):
+            if limit and n >= limit:
+                break
+            st = os.stat(p)
+            yield SourceRef(uri=f"file://{os.path.abspath(p)}", source_type="file",
+                            etag=f"{st.st_size}-{int(st.st_mtime)}", size_bytes=st.st_size,
+                            filename=os.path.basename(p),
+                            meta={"path": os.path.relpath(p, path) if os.path.isdir(path) else os.path.basename(p)})
+
+    async def open(self, ref):
+        return SourceHandle(local_path=_local_path(ref.uri), span=ref.span)
+
+
+class ObjectStoreConnector(Connector):
+    """s3:// (AWS or S3-compatible via S3_ENDPOINT), r2:// (S3_ENDPOINT), gs:// (S3 interop)."""
+    schemes = ("s3", "r2", "gs")
+
+    def _client(self, scheme: str):
+        import boto3
+        endpoint = settings.s3_endpoint
+        if scheme == "gs":
+            endpoint = "https://storage.googleapis.com"
+        return boto3.client("s3", endpoint_url=endpoint, aws_access_key_id=settings.aws_access_key_id,
+                            aws_secret_access_key=settings.aws_secret_access_key)
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        u = urlparse(uri)
+        bucket, prefix = u.netloc, u.path.lstrip("/")
+        client = self._client(u.scheme)
+
+        def _list() -> list[dict]:
+            out, token = [], None
+            while True:
+                kw = {"Bucket": bucket, "Prefix": prefix, **({"ContinuationToken": token} if token else {})}
+                page = client.list_objects_v2(**kw)
+                for obj in page.get("Contents", []):
+                    key = obj["Key"]
+                    if not key.lower().endswith(VIDEO_EXTS):
+                        continue
+                    if glob and not fnmatch.fnmatch(key[len(prefix):].lstrip("/"), glob):
+                        continue
+                    out.append(obj)
+                    if limit and len(out) >= limit:
+                        return out
+                if not page.get("IsTruncated"):
+                    return out
+                token = page.get("NextContinuationToken")
+
+        for obj in await asyncio.to_thread(_list):
+            key = obj["Key"]
+            yield SourceRef(uri=f"{u.scheme}://{bucket}/{key}", source_type=u.scheme,
+                            etag=str(obj.get("ETag", "")).strip('"'), size_bytes=obj.get("Size"),
+                            filename=os.path.basename(key), meta={"path": key})
+
+    async def open(self, ref):
+        u = urlparse(ref.uri)
+        dest = os.path.join(settings.video_folder, "_imports", hashlib.sha1(ref.uri.encode()).hexdigest()[:16]
+                            + os.path.splitext(u.path)[1])
+        if not os.path.exists(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            client = self._client(u.scheme)
+            await asyncio.to_thread(client.download_file, u.netloc, u.path.lstrip("/"), dest + ".part")
+            os.replace(dest + ".part", dest)
+        return SourceHandle(local_path=dest, span=ref.span)
+
+
+class LeRobotConnector(Connector):
+    """LeRobot v2.1 / v3.0 datasets, local (lerobot:///root) or on the Hub (hf://datasets/org/name)."""
+    schemes = ("lerobot",)
+
+    def __init__(self, repo_id: Optional[str] = None, revision: Optional[str] = None) -> None:
+        self.repo_id = repo_id
+        self.revision = revision
+
+    def _fetch(self, root: Optional[str], rel: str) -> str:
+        if root:
+            return os.path.join(root, rel)
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download(self.repo_id, rel, repo_type="dataset", revision=self.revision)
+
+    def _episodes(self, root: Optional[str], info: dict) -> list[dict]:
+        version = str(info.get("codebase_version", "v2.1"))
+        if version.startswith("v3"):
+            import pyarrow.parquet as pq
+            if root:
+                files = sorted(globlib.glob(os.path.join(root, "meta", "episodes", "*", "*.parquet")))
+            else:
+                from huggingface_hub import list_repo_files
+                rels = sorted(f for f in list_repo_files(self.repo_id, repo_type="dataset", revision=self.revision)
+                              if f.startswith("meta/episodes/") and f.endswith(".parquet"))
+                files = [self._fetch(None, r) for r in rels]
+            rows: list[dict] = []
+            for f in files:
+                tbl = pq.read_table(f, columns=None)
+                keep = [c for c in tbl.column_names if not c.startswith("stats/")]
+                rows.extend(tbl.select(keep).to_pylist())
+            return rows
+        rows = []
+        with open(self._fetch(root, "meta/episodes.jsonl")) as fh:
+            for line in fh:
+                if line.strip():
+                    rows.append(json.loads(line))
+        return rows
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        root = None if self.repo_id else _local_path(uri)
+        options = options or {}
+        with open(self._fetch(root, "meta/info.json")) as fh:
+            info = json.load(fh)
+        version = str(info.get("codebase_version", "v2.1"))
+        video_keys = [k for k, v in (info.get("features") or {}).items() if (v or {}).get("dtype") == "video"]
+        want_cams = options.get("cameras")
+        if want_cams:
+            video_keys = [k for k in video_keys if k in want_cams or k.split(".")[-1] in want_cams]
+        want_eps = set(int(e) for e in options.get("episodes") or [])
+        want_tasks = set(options.get("tasks") or [])
+        tmpl = info.get("video_path") or "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+        chunks_size = int(info.get("chunks_size") or 1000)
+        episodes = await asyncio.to_thread(self._episodes, root, info)
+        dataset = self.repo_id or os.path.basename(os.path.normpath(root or ""))
+        # v3 packs several episodes into one mp4 per camera; such episodes are spans.
+        shared = Counter((k, ep.get(f"videos/{k}/chunk_index"), ep.get(f"videos/{k}/file_index"))
+                         for ep in episodes for k in video_keys) if version.startswith("v3") else Counter()
+        n = 0
+        for ep in sorted(episodes, key=lambda e: int(e["episode_index"])):
+            idx = int(ep["episode_index"])
+            if want_eps and idx not in want_eps:
+                continue
+            tasks = ep.get("tasks") or []
+            task = tasks[0] if isinstance(tasks, list) and tasks else (tasks if isinstance(tasks, str) else None)
+            if want_tasks and task not in want_tasks:
+                continue
+            for key in video_keys:
+                if version.startswith("v3"):
+                    rel = tmpl.format(video_key=key, chunk_index=int(ep.get(f"videos/{key}/chunk_index", 0)),
+                                      file_index=int(ep.get(f"videos/{key}/file_index", 0)))
+                    t0 = float(ep.get(f"videos/{key}/from_timestamp") or 0.0)
+                    t1 = ep.get(f"videos/{key}/to_timestamp")
+                    packed = shared[(key, ep.get(f"videos/{key}/chunk_index"),
+                                     ep.get(f"videos/{key}/file_index"))] > 1
+                else:
+                    rel = tmpl.format(video_key=key, episode_index=idx, episode_chunk=idx // chunks_size)
+                    t0, t1, packed = 0.0, None, False
+                if root and not os.path.exists(os.path.join(root, rel)):
+                    continue  # partial local copy: only index what is on disk
+                span = (t0, float(t1)) if ((t0 > 0 or packed) and t1 is not None) else None
+                base = f"hf://datasets/{self.repo_id}" if self.repo_id else f"lerobot://{root}"
+                yield SourceRef(uri=f"{base}/{rel}", source_type="hf" if self.repo_id else "lerobot",
+                                duration_s=(float(t1) - t0) if t1 is not None else None, span=span,
+                                filename=f"episode_{idx:06d}_{key.split('.')[-1]}.mp4",
+                                meta={"dataset": dataset, "episode_index": idx, "camera": key.split(".")[-1],
+                                      **({"task": task} if task else {})})
+                n += 1
+                if limit and n >= limit:
+                    return
+
+    async def open(self, ref):
+        if ref.uri.startswith("hf://"):
+            rel = ref.uri.split(f"hf://datasets/{self.repo_id}/", 1)[1]
+            path = await asyncio.to_thread(self._fetch, None, rel)
+        else:
+            path = _local_path(ref.uri)
+        return SourceHandle(local_path=path, span=ref.span)
+
+
+class HFConnector(Connector):
+    schemes = ("hf",)
+
+    @staticmethod
+    def _repo(uri: str) -> tuple[str, str, Optional[str]]:
+        rest = uri[len("hf://"):]
+        if rest.startswith("datasets/"):
+            rest = rest[len("datasets/"):]
+        parts = rest.split("/")
+        repo, sub = "/".join(parts[:2]), "/".join(parts[2:])
+        revision = None
+        if "@" in repo:
+            repo, revision = repo.split("@", 1)
+        return repo, sub, revision
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        from huggingface_hub import list_repo_files
+        repo, sub, revision = self._repo(uri)
+        files = await asyncio.to_thread(list_repo_files, repo, repo_type="dataset", revision=revision)
+        if "meta/info.json" in files and not sub:
+            async for ref in LeRobotConnector(repo, revision).list(uri, glob=glob, limit=limit, options=options):
+                yield ref
+            return
+        n = 0
+        for f in sorted(files):
+            if not f.lower().endswith(VIDEO_EXTS) or (sub and not f.startswith(sub)):
+                continue
+            if glob and not fnmatch.fnmatch(f, glob):
+                continue
+            yield SourceRef(uri=f"hf://datasets/{repo}/{f}", source_type="hf", filename=os.path.basename(f),
+                            meta={"dataset": repo, "path": f})
+            n += 1
+            if limit and n >= limit:
+                return
+
+    async def open(self, ref):
+        repo, sub, revision = self._repo(ref.uri)
+        if ref.meta.get("episode_index") is not None:
+            return await LeRobotConnector(repo, revision).open(ref)
+        from huggingface_hub import hf_hub_download
+        path = await asyncio.to_thread(hf_hub_download, repo, sub, repo_type="dataset", revision=revision)
+        return SourceHandle(local_path=path, span=ref.span)
+
+
+def build_connector(uri: str) -> Connector:
+    scheme = urlparse(uri).scheme.lower() if "://" in uri else ""
+    if scheme in ("", "file"):
+        return FileConnector()
+    if scheme in ("s3", "r2", "gs"):
+        return ObjectStoreConnector()
+    if scheme == "hf":
+        return HFConnector()
+    if scheme == "lerobot":
+        return LeRobotConnector()
+    raise ValueError(f"unsupported source URI scheme {scheme!r} (file, s3, r2, gs, hf, lerobot)")
+
+
+async def materialize(handle: SourceHandle, video_id: str) -> str:
+    """Make the source readable as ``VIDEO_FOLDER/<video_id>.<ext>``: a symlink to
+    a local file, or an ffmpeg cut for a span of a packed file (LeRobot v3)."""
+    os.makedirs(settings.video_folder, exist_ok=True)
+    src = handle.local_path
+    if not src or not os.path.exists(src):
+        raise FileNotFoundError(f"source not found: {src}")
+    ext = os.path.splitext(src)[1].lower() or ".mp4"
+    dest = os.path.join(settings.video_folder, f"{video_id}{ext}")
+    if os.path.exists(dest) or os.path.islink(dest):
+        if os.path.exists(dest):
+            return dest
+        os.remove(dest)
+    if handle.span:
+        start, end = handle.span
+        def _cut():
+            r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", f"{start:.3f}",
+                                "-to", f"{end:.3f}", "-i", src, "-c", "copy", "-movflags", "+faststart",
+                                dest], capture_output=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"cutting span failed: {r.stderr[:200]!r}")
+        await asyncio.to_thread(_cut)
+        return dest
+    try:
+        os.symlink(os.path.abspath(src), dest)
+    except OSError:
+        await asyncio.to_thread(shutil.copyfile, src, dest)
+    return dest
+
+
+__all__ = ["Connector", "FileConnector", "ObjectStoreConnector", "LeRobotConnector", "HFConnector",
+           "build_connector", "materialize", "video_id_for", "VIDEO_EXTS"]
+

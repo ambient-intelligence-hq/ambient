@@ -1,0 +1,190 @@
+"""Factories for every pluggable piece, keyed by provider name, plus the
+resolution of an ingest's ``IndexConfig`` (override -> collection -> settings)."""
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+from ambient.config import settings
+from ambient.index.types import IndexConfig
+
+log = logging.getLogger(__name__)
+
+DEFAULT_COLLECTION = "default"
+
+# Collection-level keys a caller may set, and which of them an ingest may override.
+COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_instruction", "segment_thinking",
+                         "segment_fields", "transcribe", "embedding_provider", "embedding_model",
+                         "embedding_dimensions", "embedding_input", "embedding_frames_only",
+                         "rerank_provider", "rerank_model")
+SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal")
+EMBEDDING_INPUTS = ("frames", "text")
+INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_instruction", "segment_thinking",
+                        "segment_fields", "transcribe")
+
+
+def embedding_provider() -> str:
+    return (settings.embedding_provider or settings.embedding_client or "openai").lower()
+
+
+def default_index_settings() -> dict[str, Any]:
+    return {
+        "segmenter": settings.segmenter,
+        "segment_seconds": settings.segment_seconds,
+        "segment_instruction": settings.segmenter_instruction,
+        "segment_thinking": settings.segmenter_thinking,
+        "segment_fields": ["label", "caption", "on_screen_text"],
+        "transcribe": settings.transcriber != "none",
+        "embedding_provider": embedding_provider(),
+        "embedding_model": settings.embedding_model,
+        "embedding_dimensions": settings.embedding_dimension or None,
+        "embedding_input": settings.embedding_input,
+        "embedding_frames_only": settings.embedding_frames_only,
+        "rerank_provider": settings.rerank_provider,
+        "rerank_model": settings.rerank_model,
+    }
+
+
+def collection_index(collection: Optional[dict]) -> dict[str, Any]:
+    merged = default_index_settings()
+    for k, v in ((collection or {}).get("index") or {}).items():
+        if k in COLLECTION_INDEX_KEYS and v is not None:
+            merged[k] = v
+    return merged
+
+
+def resolve_index_config(collection: Optional[dict], override: Optional[dict] = None) -> IndexConfig:
+    merged = collection_index(collection)
+    for k, v in (override or {}).items():
+        if k in INGEST_OVERRIDE_KEYS and v is not None:
+            merged[k] = v
+    return IndexConfig.from_dict(merged)
+
+
+# ------------------------------------------------------------------ builders
+def build_segmenter(cfg: IndexConfig):
+    from ambient.index.segmenters import FixedSegmenter, ShotSegmenter, VLMSegmenter
+    name = (cfg.segmenter or "fixed").lower()
+    if name == "fixed":
+        return FixedSegmenter(cfg.segment_seconds)
+    if name == "shots":
+        return ShotSegmenter(max_s=cfg.segment_seconds)
+    if name in ("vlm", "tempora"):
+        return VLMSegmenter(model=settings.segmenter_model, base_url=settings.segmenter_base_url,
+                            api_key=settings.segmenter_api_key, input=settings.segmenter_input,
+                            fps=settings.segmenter_fps, window_s=settings.segmenter_window_s,
+                            overlap_s=settings.segmenter_overlap_s, max_dim=settings.segmenter_max_dim)
+    if name == "tempora_modal":
+        from ambient.index.segmenters.tempora import TemporaModalSegmenter
+        return TemporaModalSegmenter(base_url=settings.segmenter_base_url or "", api_key=settings.segmenter_api_key,
+                                     window_s=settings.segmenter_window_s, overlap_s=settings.segmenter_overlap_s,
+                                     concurrency=settings.segmenter_concurrency)
+    raise ValueError(f"unknown segmenter {cfg.segmenter!r} (fixed | shots | vlm | tempora_modal)")
+
+
+def build_captioner():
+    from ambient.index.captioner import LLMCaptioner
+    return LLMCaptioner(model=settings.caption_model, base_url=settings.caption_base_url,
+                        api_key=settings.caption_api_key,
+                        frames_per_segment=settings.caption_frames_per_segment,
+                        batch_size=settings.caption_batch_size, max_dim=settings.caption_max_dim,
+                        concurrency=settings.caption_concurrency, span_s=settings.rollup_span_s)
+
+
+def build_transcriber(enabled: bool = True):
+    from ambient.index.transcriber import NoTranscriber, OpenAITranscriber
+    if not enabled or settings.transcriber == "none":
+        return NoTranscriber()
+    key = settings.stt_api_key or settings.openai_api_key
+    return OpenAITranscriber(model=settings.stt_model, base_url=settings.stt_base_url, api_key=key)
+
+
+_EMBEDDERS: dict[tuple, Any] = {}
+
+
+def build_embedder(provider: Optional[str] = None, model: Optional[str] = None,
+                   dimensions: Optional[int] = None):
+    provider = (provider or embedding_provider()).lower()
+    model = model or settings.embedding_model
+    key = (provider, model, dimensions)
+    if key in _EMBEDDERS:
+        return _EMBEDDERS[key]
+    base = settings.embedding_base_url or settings.embedding_service_base_url
+    api_key = settings.embedding_api_key or settings.embedding_service_api_key
+    if provider in ("openai", "openrouter", "vllm", "tei"):
+        from ambient.index.embedders.openai import OpenAICompatibleEmbedder
+        emb = OpenAICompatibleEmbedder(model=model, base_url=base, api_key=api_key, dimensions=dimensions,
+                                       batch_size=settings.embedding_batch_size)
+    elif provider in ("gemini", "google"):
+        from ambient.index.embedders.gemini import GeminiEmbedder
+        emb = GeminiEmbedder(model=model, api_key=api_key, base_url=base, dimensions=dimensions,
+                             batch_size=settings.embedding_batch_size)
+    elif provider == "local":
+        from ambient.index.embedders.local import LocalEmbedder
+        emb = LocalEmbedder(model=model, dimensions=dimensions, batch_size=settings.embedding_batch_size)
+    elif provider == "hash":
+        from ambient.index.embedders.hash import HashEmbedder
+        emb = HashEmbedder(dimensions=dimensions)
+    else:
+        raise ValueError(f"unknown embedding provider {provider!r} (openai | gemini | local | hash)")
+    _EMBEDDERS[key] = emb
+    return emb
+
+
+def embedder_for(index_settings: dict[str, Any]):
+    return build_embedder(index_settings.get("embedding_provider"), index_settings.get("embedding_model"),
+                          index_settings.get("embedding_dimensions"))
+
+
+def build_reranker(provider: Optional[str] = None, model: Optional[str] = None):
+    provider = (provider or settings.rerank_provider or "").lower()
+    if provider in ("", "none", "off"):
+        return None
+    from ambient.index.rerankers import HTTPReranker, LLMReranker
+    if provider in ("http", "cohere", "jina", "voyage", "tei", "vllm"):
+        return HTTPReranker(model=model or settings.rerank_model or "", base_url=settings.rerank_base_url or "",
+                            api_key=settings.rerank_api_key)
+    if provider == "llm":
+        return LLMReranker(model=model or settings.rerank_model, base_url=settings.rerank_base_url,
+                           api_key=settings.rerank_api_key)
+    raise ValueError(f"unknown rerank provider {provider!r} (http | llm | none)")
+
+
+async def build_index(backend: Optional[str] = None):
+    """The SegmentIndex: Postgres (pgvector) on the server, SQLite locally.
+    ``auto`` uses Postgres when the vector extension can be enabled, else SQLite."""
+    backend = (backend or settings.index_backend or "auto").lower()
+    if backend in ("postgres", "auto"):
+        from ambient.index.store.postgres import PostgresSegmentIndex
+        idx = PostgresSegmentIndex(settings.database_url)
+        try:
+            await idx.connect()
+            log.info("index backend: postgres (keyword search: %s)", idx.bm25)
+            return idx
+        except Exception as exc:  # noqa: BLE001
+            await idx.close()
+            if backend == "postgres":
+                raise
+            log.warning("index: Postgres unavailable for the index (%s); falling back to SQLite at %s",
+                        str(exc).splitlines()[0][:200], settings.index_sqlite_path)
+    from ambient.index.store.sqlite import SqliteSegmentIndex
+    idx = SqliteSegmentIndex(settings.index_sqlite_path)
+    await idx.connect()
+    log.info("index backend: sqlite (%s)", settings.index_sqlite_path)
+    return idx
+
+
+async def ensure_default_collection(index) -> dict:
+    from ambient.index.store.base import now
+    rec = await index.get_collection(DEFAULT_COLLECTION)
+    if rec is None:
+        ts = now()
+        rec = await index.put_collection({"id": DEFAULT_COLLECTION, "name": DEFAULT_COLLECTION, "index": {},
+                                          "created_at": ts, "updated_at": ts})
+    return rec
+
+
+async def resolve_collection(index, id_or_name: Optional[str]) -> Optional[dict]:
+    if not id_or_name:
+        return await ensure_default_collection(index)
+    return await index.get_collection(id_or_name)
