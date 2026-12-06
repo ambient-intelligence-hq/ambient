@@ -1,0 +1,2806 @@
+{
+ "dataset": "lerobot/FineART",
+ "episodes": 120,
+ "queries": [
+  {
+   "id": "q01",
+   "kind": "search",
+   "query": "inserting a USB cable into a charger adapter",
+   "probes": "precise insertion, small objects",
+   "rule": "insert.*usb.*adapter",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 34518,
+      "start": 118.9000015258789,
+      "end": 156.89999389648438,
+      "label": "Insert the left white USB cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34518,
+      "start": 156.89999389648438,
+      "end": 160.6999969482422,
+      "label": "Insert the left white USB cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34518,
+      "start": 160.6999969482422,
+      "end": 182.89999389648438,
+      "label": "Insert the white USB cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34518,
+      "start": 182.89999389648438,
+      "end": 197.1999969482422,
+      "label": "Insert the white USB cable into the charger adapter"
+     },
+     {
+      "episode_index": 34553,
+      "start": 5.199999809265137,
+      "end": 67.9000015258789,
+      "label": "Insert the white USB cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34592,
+      "start": 3.700000047683716,
+      "end": 46.900001525878906,
+      "label": "Insert the USB cable into the charger adapter"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q02",
+   "kind": "search",
+   "query": "stacking one bowl on top of another",
+   "probes": "common pick-and-place action",
+   "rule": "stack.*bowl",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 32778,
+      "start": 2.5,
+      "end": 7.5,
+      "label": "Stack the white bowl on the transparent green bowl"
+     },
+     {
+      "episode_index": 32778,
+      "start": 7.5,
+      "end": 12.300000190734863,
+      "label": "Stack the blue bowl on the white bowl"
+     },
+     {
+      "episode_index": 32778,
+      "start": 12.300000190734863,
+      "end": 17.5,
+      "label": "Stack the green bowl on the blue bowl"
+     },
+     {
+      "episode_index": 32778,
+      "start": 17.5,
+      "end": 22.700000762939453,
+      "label": "Stack the transparent red bowl on the green bowl"
+     },
+     {
+      "episode_index": 32778,
+      "start": 27.5,
+      "end": 30.899999618530273,
+      "label": "Adjust the stacked bowls"
+     },
+     {
+      "episode_index": 32792,
+      "start": 2.5,
+      "end": 9.600000381469727,
+      "label": "Stack the orange bowl on top of the red bowl"
+     },
+     {
+      "episode_index": 32792,
+      "start": 9.600000381469727,
+      "end": 16.700000762939453,
+      "label": "Stack the green bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 32792,
+      "start": 16.700000762939453,
+      "end": 20.399999618530273,
+      "label": "Stack the blue bowl on top of the green bowl"
+     },
+     {
+      "episode_index": 32792,
+      "start": 20.399999618530273,
+      "end": 25.5,
+      "label": "Stack the pink bowl on top of the blue bowl"
+     },
+     {
+      "episode_index": 32803,
+      "start": 2.9000000953674316,
+      "end": 12.199999809265137,
+      "label": "Stack the orange bowl on the yellow bowl"
+     },
+     {
+      "episode_index": 32803,
+      "start": 12.199999809265137,
+      "end": 20.399999618530273,
+      "label": "Stack the blue bowl on the orange bowl"
+     },
+     {
+      "episode_index": 32803,
+      "start": 20.399999618530273,
+      "end": 27.600000381469727,
+      "label": "Stack the white bowl on the blue bowl"
+     },
+     {
+      "episode_index": 32803,
+      "start": 27.600000381469727,
+      "end": 33.099998474121094,
+      "label": "Stack the red bowl on the white bowl"
+     },
+     {
+      "episode_index": 32803,
+      "start": 33.099998474121094,
+      "end": 38.20000076293945,
+      "label": "Move the blue cup to the left of the stacked bowls"
+     },
+     {
+      "episode_index": 32834,
+      "start": 0.0,
+      "end": 8.100000381469727,
+      "label": "Stack the orange bowl on top of the green bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 8.100000381469727,
+      "end": 14.399999618530273,
+      "label": "Stack the blue bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 14.399999618530273,
+      "end": 21.100000381469727,
+      "label": "Stack the violet bowl on top of the blue bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 21.100000381469727,
+      "end": 26.899999618530273,
+      "label": "Stack the pink bowl on top of the purple bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 26.899999618530273,
+      "end": 31.0,
+      "label": "Adjust the stacked bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 31.0,
+      "end": 34.20000076293945,
+      "label": "Adjust the green cup beside the stacked bowls"
+     },
+     {
+      "episode_index": 32924,
+      "start": 1.2999999523162842,
+      "end": 12.399999618530273,
+      "label": "Stack the light blue bowl on top of the light green bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 12.399999618530273,
+      "end": 18.700000762939453,
+      "label": "Stack the orange bowl on top of the light blue bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 18.700000762939453,
+      "end": 23.399999618530273,
+      "label": "Stack the dark green bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 23.399999618530273,
+      "end": 27.399999618530273,
+      "label": "Stack the light pink bowl on top of the dark green bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 27.399999618530273,
+      "end": 32.20000076293945,
+      "label": "Stack the white bowl on top of the light pink bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 32.20000076293945,
+      "end": 35.79999923706055,
+      "label": "Stack the blue bowl on top of the white bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 35.79999923706055,
+      "end": 40.400001525878906,
+      "label": "Stack the pink bowl on top of the blue bowl"
+     },
+     {
+      "episode_index": 32924,
+      "start": 40.400001525878906,
+      "end": 43.900001525878906,
+      "label": "Stack the orange bowl on top of the pink bowl"
+     },
+     {
+      "episode_index": 32946,
+      "start": 2.0999999046325684,
+      "end": 9.899999618530273,
+      "label": "Stack the large orange bowl on top of the extra large red bowl"
+     },
+     {
+      "episode_index": 32946,
+      "start": 9.899999618530273,
+      "end": 15.300000190734863,
+      "label": "Stack the medium green bowl on top of the large orange bowl"
+     },
+     {
+      "episode_index": 32946,
+      "start": 15.300000190734863,
+      "end": 24.399999618530273,
+      "label": "Stack the small blue bowl on top of the medium green bowl"
+     },
+     {
+      "episode_index": 32946,
+      "start": 24.399999618530273,
+      "end": 31.5,
+      "label": "Stack the extra small pink bowl on top of the small blue bowl"
+     },
+     {
+      "episode_index": 32961,
+      "start": 2.299999952316284,
+      "end": 11.800000190734863,
+      "label": "Stack the light orange bowl on the white bowl"
+     },
+     {
+      "episode_index": 32961,
+      "start": 11.800000190734863,
+      "end": 20.200000762939453,
+      "label": "Stack the grey bowl on the light orange bowl"
+     },
+     {
+      "episode_index": 32961,
+      "start": 20.200000762939453,
+      "end": 26.399999618530273,
+      "label": "Stack the blue bowl on the grey bowl"
+     },
+     {
+      "episode_index": 32961,
+      "start": 26.399999618530273,
+      "end": 32.599998474121094,
+      "label": "Stack the light blue bowl on the blue bowl"
+     },
+     {
+      "episode_index": 33033,
+      "start": 1.899999976158142,
+      "end": 11.100000381469727,
+      "label": "Stack the orange bowl on top of the red bowl"
+     },
+     {
+      "episode_index": 33033,
+      "start": 11.100000381469727,
+      "end": 16.0,
+      "label": "Stack the green bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 33033,
+      "start": 16.0,
+      "end": 21.5,
+      "label": "Stack the blue bowl on top of the green bowl"
+     },
+     {
+      "episode_index": 33033,
+      "start": 21.5,
+      "end": 28.100000381469727,
+      "label": "Stack the pink bowl on top of the blue bowl"
+     },
+     {
+      "episode_index": 33093,
+      "start": 1.399999976158142,
+      "end": 7.599999904632568,
+      "label": "Stack the orange bowl on top of the red bowl"
+     },
+     {
+      "episode_index": 33093,
+      "start": 7.599999904632568,
+      "end": 10.0,
+      "label": "Stack the green bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 33093,
+      "start": 10.0,
+      "end": 14.199999809265137,
+      "label": "Stack the blue bowl on top of the green bowl"
+     },
+     {
+      "episode_index": 33093,
+      "start": 14.199999809265137,
+      "end": 18.600000381469727,
+      "label": "Stack the pink bowl on top of the blue bowl"
+     },
+     {
+      "episode_index": 33181,
+      "start": 3.0999999046325684,
+      "end": 10.600000381469727,
+      "label": "Stack the orange bowl on top of the red bowl"
+     },
+     {
+      "episode_index": 33181,
+      "start": 10.600000381469727,
+      "end": 17.899999618530273,
+      "label": "Stack the green bowl on top of the orange bowl"
+     },
+     {
+      "episode_index": 33181,
+      "start": 17.899999618530273,
+      "end": 21.299999237060547,
+      "label": "Stack the blue bowl on top of the green bowl"
+     },
+     {
+      "episode_index": 33181,
+      "start": 21.299999237060547,
+      "end": 27.200000762939453,
+      "label": "Stack the pink bowl on top of the blue bowl"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q03",
+   "kind": "search",
+   "query": "hanging a wrench on the peg board",
+   "probes": "tool use; distinguishing one tool among several",
+   "rule": "hang.*wrench",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 32640,
+      "start": 190.1999969482422,
+      "end": 194.1999969482422,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 194.1999969482422,
+      "end": 206.89999389648438,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 206.89999389648438,
+      "end": 219.8000030517578,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 219.8000030517578,
+      "end": 235.5,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 235.5,
+      "end": 239.1999969482422,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 239.1999969482422,
+      "end": 249.3000030517578,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 249.3000030517578,
+      "end": 255.10000610351562,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 277.5,
+      "end": 291.6000061035156,
+      "label": "Hang the wrench on the peg board"
+     },
+     {
+      "episode_index": 32662,
+      "start": 78.69999694824219,
+      "end": 85.5999984741211,
+      "label": "Hang the wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 85.5999984741211,
+      "end": 107.9000015258789,
+      "label": "Hang the wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 107.9000015258789,
+      "end": 123.5,
+      "label": "Hang the bottom wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 123.5,
+      "end": 145.1999969482422,
+      "label": "Hang the left wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 145.1999969482422,
+      "end": 158.8000030517578,
+      "label": "Hang the left wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 211.60000610351562,
+      "end": 233.39999389648438,
+      "label": "Hang the wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32662,
+      "start": 233.39999389648438,
+      "end": 245.6999969482422,
+      "label": "Hang the wrench onto the pegboard"
+     },
+     {
+      "episode_index": 32676,
+      "start": 40.599998474121094,
+      "end": 75.4000015258789,
+      "label": "Hang the silver wrench on the black peg board"
+     },
+     {
+      "episode_index": 32676,
+      "start": 75.4000015258789,
+      "end": 87.9000015258789,
+      "label": "Hang the silver wrench on the black peg board"
+     },
+     {
+      "episode_index": 32676,
+      "start": 87.9000015258789,
+      "end": 100.30000305175781,
+      "label": "Hang the silver wrench on the black peg board"
+     },
+     {
+      "episode_index": 32694,
+      "start": 32.725624084472656,
+      "end": 49.31253433227539,
+      "label": "Hang the red T-handle Allen wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 49.31253433227539,
+      "end": 60.050846099853516,
+      "label": "Hang the red T-handle Allen wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 60.050846099853516,
+      "end": 69.11739349365234,
+      "label": "Hang the red T-handle Allen wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 69.11739349365234,
+      "end": 93.7564468383789,
+      "label": "Hang the red T-handle Allen wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 93.7564468383789,
+      "end": 108.36936950683594,
+      "label": "Hang the red T-handle Allen wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 108.36936950683594,
+      "end": 123.5154800415039,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 123.5154800415039,
+      "end": 142.92816162109375,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 142.92816162109375,
+      "end": 155.30108642578125,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 155.30108642578125,
+      "end": 173.39999389648438,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 173.39999389648438,
+      "end": 183.35374450683594,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 183.35374450683594,
+      "end": 201.08624267578125,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32694,
+      "start": 201.08624267578125,
+      "end": 229.88526916503906,
+      "label": "Hang the wrench into the pegboard"
+     },
+     {
+      "episode_index": 32701,
+      "start": 50.45421600341797,
+      "end": 72.5,
+      "label": "Hang the allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32701,
+      "start": 72.5,
+      "end": 83.50175476074219,
+      "label": "Hang the allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 34.29999923706055,
+      "end": 37.5,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 37.5,
+      "end": 49.70000076293945,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 49.70000076293945,
+      "end": 56.70000076293945,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 56.70000076293945,
+      "end": 70.19999694824219,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 70.19999694824219,
+      "end": 74.69999694824219,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 74.69999694824219,
+      "end": 89.0,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 89.0,
+      "end": 110.19999694824219,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 110.19999694824219,
+      "end": 124.19999694824219,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 124.19999694824219,
+      "end": 140.3000030517578,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 140.3000030517578,
+      "end": 149.39999389648438,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 149.39999389648438,
+      "end": 160.39999389648438,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 160.39999389648438,
+      "end": 181.8000030517578,
+      "label": "Hang the silver wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 181.8000030517578,
+      "end": 194.10000610351562,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 194.10000610351562,
+      "end": 208.8000030517578,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 208.8000030517578,
+      "end": 218.6999969482422,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 222.60000610351562,
+      "end": 229.39999389648438,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 229.39999389648438,
+      "end": 243.0,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32705,
+      "start": 243.0,
+      "end": 255.8000030517578,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32710,
+      "start": 75.0999984741211,
+      "end": 86.5,
+      "label": "Hang the middle right wrench onto the peg board"
+     },
+     {
+      "episode_index": 32710,
+      "start": 86.5,
+      "end": 108.69999694824219,
+      "label": "Hang the bottom left wrench onto the peg board"
+     },
+     {
+      "episode_index": 32710,
+      "start": 108.69999694824219,
+      "end": 126.80000305175781,
+      "label": "Hang the top wrench onto the peg board"
+     },
+     {
+      "episode_index": 32710,
+      "start": 126.80000305175781,
+      "end": 140.0,
+      "label": "Hang the wrench onto the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 226.5,
+      "end": 245.3000030517578,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 245.3000030517578,
+      "end": 258.6000061035156,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 258.6000061035156,
+      "end": 264.70001220703125,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 264.70001220703125,
+      "end": 277.20001220703125,
+      "label": "Hang the red allen wrench on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 277.20001220703125,
+      "end": 290.8999938964844,
+      "label": "Hang the red allen wrench on the peg board"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q04",
+   "kind": "search",
+   "query": "closing a zip bag",
+   "probes": "short deformable-object action",
+   "rule": "close.*zip",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 21285,
+      "start": 100.0999984741211,
+      "end": 109.9000015258789,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21285,
+      "start": 109.9000015258789,
+      "end": 301.0,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21297,
+      "start": 91.9000015258789,
+      "end": 101.4000015258789,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21297,
+      "start": 202.0,
+      "end": 209.6999969482422,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21297,
+      "start": 209.6999969482422,
+      "end": 219.1999969482422,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21312,
+      "start": 112.9000015258789,
+      "end": 128.39999389648438,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21312,
+      "start": 128.39999389648438,
+      "end": 142.39999389648438,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21330,
+      "start": 144.8000030517578,
+      "end": 159.10000610351562,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21330,
+      "start": 159.10000610351562,
+      "end": 168.10000610351562,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21334,
+      "start": 148.60000610351562,
+      "end": 159.10000610351562,
+      "label": "Close the transparent zip lock bag"
+     },
+     {
+      "episode_index": 21334,
+      "start": 159.10000610351562,
+      "end": 170.8000030517578,
+      "label": "Close the transparent zip lock bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 166.39999389648438,
+      "end": 180.89999389648438,
+      "label": "Close the left transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 355.6000061035156,
+      "end": 362.0,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 362.0,
+      "end": 364.8999938964844,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 364.8999938964844,
+      "end": 375.3999938964844,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 375.3999938964844,
+      "end": 378.6000061035156,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 378.6000061035156,
+      "end": 394.6000061035156,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 394.6000061035156,
+      "end": 398.1000061035156,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21344,
+      "start": 398.1000061035156,
+      "end": 434.29998779296875,
+      "label": "Close the transparent zip bag"
+     },
+     {
+      "episode_index": 21358,
+      "start": 120.5,
+      "end": 125.30000305175781,
+      "label": "Close the transparent ziplock bag"
+     },
+     {
+      "episode_index": 21374,
+      "start": 358.29998779296875,
+      "end": 385.3999938964844,
+      "label": "Close the transparent zip bag with the pink bandage"
+     },
+     {
+      "episode_index": 21374,
+      "start": 457.70001220703125,
+      "end": 485.3999938964844,
+      "label": "Close the transparent zip bag"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q05",
+   "kind": "search",
+   "query": "putting a strawberry into a blue bin",
+   "probes": "fine-grained attributes: object and container colour",
+   "rule": "strawberry.*blue bin",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 2921,
+      "start": 20.299999237060547,
+      "end": 33.5,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 48.79999923706055,
+      "end": 62.599998474121094,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 85.5,
+      "end": 99.0999984741211,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 99.0999984741211,
+      "end": 111.0999984741211,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 167.8000030517578,
+      "end": 173.6999969482422,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 173.6999969482422,
+      "end": 184.0,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 184.0,
+      "end": 193.6999969482422,
+      "label": "Put the red strawberry into the blue bin"
+     },
+     {
+      "episode_index": 2921,
+      "start": 193.6999969482422,
+      "end": 206.10000610351562,
+      "label": "Put the red strawberry into the blue bin"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q06",
+   "kind": "search",
+   "query": "the robot returns both arms to the home position",
+   "probes": "episode phase rather than an object; one answer per episode",
+   "rule": "return to home",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 522,
+      "start": 87.0,
+      "end": 99.0,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 530,
+      "start": 55.79999923706055,
+      "end": 69.2,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 533,
+      "start": 122.69999694824219,
+      "end": 128.033,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 563,
+      "start": 134.1999969482422,
+      "end": 142.267,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 628,
+      "start": 80.0999984741211,
+      "end": 88.8,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 685,
+      "start": 74.80000305175781,
+      "end": 86.4,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 691,
+      "start": 63.099998474121094,
+      "end": 68.833,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 693,
+      "start": 86.0,
+      "end": 95.533,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 712,
+      "start": 59.79999923706055,
+      "end": 69.733,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 733,
+      "start": 117.5,
+      "end": 131.133,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1312,
+      "start": 348.6000061035156,
+      "end": 359.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1325,
+      "start": 251.5,
+      "end": 259.567,
+      "label": "Return to home position"
+     },
+     {
+      "episode_index": 1333,
+      "start": 258.1000061035156,
+      "end": 268.367,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1340,
+      "start": 294.3999938964844,
+      "end": 303.067,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1348,
+      "start": 225.60000610351562,
+      "end": 234.8,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1362,
+      "start": 128.8000030517578,
+      "end": 134.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1367,
+      "start": 310.8999938964844,
+      "end": 321.033,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1371,
+      "start": 145.60000610351562,
+      "end": 149.933,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1377,
+      "start": 268.5,
+      "end": 272.6,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 1394,
+      "start": 221.8000030517578,
+      "end": 232.667,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 2921,
+      "start": 206.10000610351562,
+      "end": 215.1,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 2922,
+      "start": 151.6999969482422,
+      "end": 161.0,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 2925,
+      "start": 128.1999969482422,
+      "end": 136.067,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 2967,
+      "start": 103.69999694824219,
+      "end": 111.633,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3012,
+      "start": 189.5,
+      "end": 203.067,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3054,
+      "start": 144.89999389648438,
+      "end": 155.6,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3059,
+      "start": 69.5999984741211,
+      "end": 82.267,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3061,
+      "start": 88.80000305175781,
+      "end": 98.633,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3072,
+      "start": 79.30000305175781,
+      "end": 92.633,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3131,
+      "start": 127.9000015258789,
+      "end": 140.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3397,
+      "start": 234.8000030517578,
+      "end": 244.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3401,
+      "start": 205.8000030517578,
+      "end": 218.7,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3403,
+      "start": 110.80000305175781,
+      "end": 118.833,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3413,
+      "start": 309.79998779296875,
+      "end": 329.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3441,
+      "start": 289.5,
+      "end": 298.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3445,
+      "start": 256.70001220703125,
+      "end": 265.933,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3474,
+      "start": 160.60000610351562,
+      "end": 175.3,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3505,
+      "start": 106.9000015258789,
+      "end": 113.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3511,
+      "start": 139.10000610351562,
+      "end": 147.533,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 3514,
+      "start": 237.0,
+      "end": 242.333,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11472,
+      "start": 26.399999618530273,
+      "end": 43.333,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11488,
+      "start": 76.69999694824219,
+      "end": 86.533,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11505,
+      "start": 28.100000381469727,
+      "end": 34.433,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11556,
+      "start": 41.0,
+      "end": 47.8,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11565,
+      "start": 58.20000076293945,
+      "end": 67.967,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11660,
+      "start": 52.099998474121094,
+      "end": 61.1,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11726,
+      "start": 40.79999923706055,
+      "end": 48.2,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11733,
+      "start": 67.5,
+      "end": 79.8,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11766,
+      "start": 86.0999984741211,
+      "end": 99.2,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 11868,
+      "start": 60.29999923706055,
+      "end": 65.433,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13173,
+      "start": 86.0999984741211,
+      "end": 91.567,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13178,
+      "start": 66.0999984741211,
+      "end": 74.4,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13181,
+      "start": 88.30000305175781,
+      "end": 96.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13186,
+      "start": 139.8000030517578,
+      "end": 148.367,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13218,
+      "start": 126.4000015258789,
+      "end": 138.2,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13271,
+      "start": 91.0999984741211,
+      "end": 97.4,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13275,
+      "start": 157.10000610351562,
+      "end": 170.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13293,
+      "start": 160.3000030517578,
+      "end": 170.367,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13314,
+      "start": 84.9000015258789,
+      "end": 96.233,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 13397,
+      "start": 110.0,
+      "end": 120.267,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18183,
+      "start": 198.1999969482422,
+      "end": 206.1,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18188,
+      "start": 194.3000030517578,
+      "end": 604.133,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18189,
+      "start": 192.6999969482422,
+      "end": 198.233,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18219,
+      "start": 105.30000305175781,
+      "end": 112.967,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18222,
+      "start": 241.6999969482422,
+      "end": 745.4,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18227,
+      "start": 128.6999969482422,
+      "end": 140.067,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18232,
+      "start": 189.6999969482422,
+      "end": 590.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18241,
+      "start": 246.0,
+      "end": 252.3,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 18258,
+      "start": 204.0,
+      "end": 212.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21285,
+      "start": 483.3999938964844,
+      "end": 486.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21291,
+      "start": 353.1000061035156,
+      "end": 357.7,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21297,
+      "start": 222.60000610351562,
+      "end": 237.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21312,
+      "start": 147.39999389648438,
+      "end": 153.967,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21319,
+      "start": 772.7000122070312,
+      "end": 781.833,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21330,
+      "start": 192.1999969482422,
+      "end": 199.567,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21334,
+      "start": 216.3000030517578,
+      "end": 222.5,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21344,
+      "start": 441.20001220703125,
+      "end": 445.533,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21358,
+      "start": 129.1999969482422,
+      "end": 135.367,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21374,
+      "start": 498.70001220703125,
+      "end": 506.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21542,
+      "start": 168.1999969482422,
+      "end": 176.133,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21551,
+      "start": 122.69999694824219,
+      "end": 132.567,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21573,
+      "start": 113.80000305175781,
+      "end": 119.533,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21616,
+      "start": 189.1999969482422,
+      "end": 197.3,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21623,
+      "start": 131.60000610351562,
+      "end": 139.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21644,
+      "start": 122.9000015258789,
+      "end": 133.367,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21662,
+      "start": 172.0,
+      "end": 180.033,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21680,
+      "start": 179.1999969482422,
+      "end": 187.867,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21685,
+      "start": 216.39999389648438,
+      "end": 227.033,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 21710,
+      "start": 133.6999969482422,
+      "end": 148.333,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32640,
+      "start": 528.2999877929688,
+      "end": 536.7,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32662,
+      "start": 367.6000061035156,
+      "end": 378.333,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32676,
+      "start": 194.0,
+      "end": 201.567,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32694,
+      "start": 229.88526916503906,
+      "end": 239.933,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32701,
+      "start": 266.1000061035156,
+      "end": 273.233,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32705,
+      "start": 255.8000030517578,
+      "end": 265.933,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32710,
+      "start": 332.79998779296875,
+      "end": 343.767,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32714,
+      "start": 298.79998779296875,
+      "end": 310.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32716,
+      "start": 256.1000061035156,
+      "end": 263.733,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32721,
+      "start": 290.8999938964844,
+      "end": 299.0,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32778,
+      "start": 30.899999618530273,
+      "end": 41.2,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32792,
+      "start": 25.5,
+      "end": 32.633,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32803,
+      "start": 38.20000076293945,
+      "end": 46.767,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32834,
+      "start": 34.20000076293945,
+      "end": 37.7,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32924,
+      "start": 43.900001525878906,
+      "end": 51.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32946,
+      "start": 31.5,
+      "end": 37.933,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 32961,
+      "start": 32.599998474121094,
+      "end": 39.767,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 33033,
+      "start": 28.100000381469727,
+      "end": 36.633,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 33093,
+      "start": 18.600000381469727,
+      "end": 28.333,
+      "label": "Return to home Position"
+     },
+     {
+      "episode_index": 33181,
+      "start": 27.200000762939453,
+      "end": 37.133,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34518,
+      "start": 227.10000610351562,
+      "end": 232.3,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34524,
+      "start": 234.6999969482422,
+      "end": 245.7,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34553,
+      "start": 99.69999694824219,
+      "end": 108.1,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34566,
+      "start": 225.10000610351562,
+      "end": 229.433,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34569,
+      "start": 147.39999389648438,
+      "end": 157.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34586,
+      "start": 250.8000030517578,
+      "end": 258.267,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34592,
+      "start": 73.9000015258789,
+      "end": 83.467,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34605,
+      "start": 210.89999389648438,
+      "end": 224.167,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34609,
+      "start": 316.3999938964844,
+      "end": 325.9,
+      "label": "Return to Home Position"
+     },
+     {
+      "episode_index": 34623,
+      "start": 141.5,
+      "end": 148.1,
+      "label": "Return to Home Position"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q07",
+   "kind": "search",
+   "query": "the robot adjusts or repositions an object it already placed",
+   "probes": "corrections, the closest label to a retry",
+   "rule": "^adjust",
+   "ground_truth": {
+    "spans": [
+     {
+      "episode_index": 693,
+      "start": 62.900001525878906,
+      "end": 69.80000305175781,
+      "label": "Adjust the right black candle holder on the shelf"
+     },
+     {
+      "episode_index": 1377,
+      "start": 81.80000305175781,
+      "end": 84.5,
+      "label": "Adjust the yellow bin on the table"
+     },
+     {
+      "episode_index": 1377,
+      "start": 90.9000015258789,
+      "end": 94.9000015258789,
+      "label": "Adjust the yellow bin on the table"
+     },
+     {
+      "episode_index": 2922,
+      "start": 122.80000305175781,
+      "end": 125.4000015258789,
+      "label": "Adjust the transparent bin on the table"
+     },
+     {
+      "episode_index": 3059,
+      "start": 64.5999984741211,
+      "end": 69.5999984741211,
+      "label": "Adjust the blue bin on the table"
+     },
+     {
+      "episode_index": 3403,
+      "start": 71.4000015258789,
+      "end": 74.0,
+      "label": "Adjust the yellow bin"
+     },
+     {
+      "episode_index": 3413,
+      "start": 137.1999969482422,
+      "end": 141.89999389648438,
+      "label": "Adjust the middle transparent bin"
+     },
+     {
+      "episode_index": 3514,
+      "start": 228.0,
+      "end": 233.3000030517578,
+      "label": "Adjust the yellow forks in the yellow bin"
+     },
+     {
+      "episode_index": 3514,
+      "start": 233.3000030517578,
+      "end": 237.0,
+      "label": "Adjust the white forks in the transparent bin"
+     },
+     {
+      "episode_index": 11488,
+      "start": 57.900001525878906,
+      "end": 76.69999694824219,
+      "label": "Adjust the orange spoon and fork"
+     },
+     {
+      "episode_index": 11660,
+      "start": 48.900001525878906,
+      "end": 52.099998474121094,
+      "label": "Adjust the orange fork on the black serving tray"
+     },
+     {
+      "episode_index": 11733,
+      "start": 53.099998474121094,
+      "end": 56.599998474121094,
+      "label": "Adjust the black plate"
+     },
+     {
+      "episode_index": 11733,
+      "start": 56.599998474121094,
+      "end": 59.79999923706055,
+      "label": "Adjust the orange cup"
+     },
+     {
+      "episode_index": 11733,
+      "start": 59.79999923706055,
+      "end": 63.099998474121094,
+      "label": "Adjust the black plate"
+     },
+     {
+      "episode_index": 11733,
+      "start": 63.099998474121094,
+      "end": 67.5,
+      "label": "Adjust the green tray"
+     },
+     {
+      "episode_index": 11766,
+      "start": 13.0,
+      "end": 25.100000381469727,
+      "label": "Adjust the serving tray"
+     },
+     {
+      "episode_index": 11766,
+      "start": 31.5,
+      "end": 33.70000076293945,
+      "label": "Adjust the serving tray"
+     },
+     {
+      "episode_index": 11766,
+      "start": 78.30000305175781,
+      "end": 86.0999984741211,
+      "label": "Adjust the plate on the serving tray"
+     },
+     {
+      "episode_index": 13275,
+      "start": 153.89999389648438,
+      "end": 157.10000610351562,
+      "label": "Adjust the transparent vase"
+     },
+     {
+      "episode_index": 18188,
+      "start": 17.899999618530273,
+      "end": 25.600000381469727,
+      "label": "Adjust the cable wires"
+     },
+     {
+      "episode_index": 21285,
+      "start": 405.20001220703125,
+      "end": 428.79998779296875,
+      "label": "Adjust the transparent zip bag in the transparent tupperware"
+     },
+     {
+      "episode_index": 21297,
+      "start": 105.5999984741211,
+      "end": 110.80000305175781,
+      "label": "Adjust the transparent bin on the table"
+     },
+     {
+      "episode_index": 21312,
+      "start": 52.0,
+      "end": 58.5,
+      "label": "Adjust the orange bandage"
+     },
+     {
+      "episode_index": 21344,
+      "start": 183.8000030517578,
+      "end": 185.39999389648438,
+      "label": "Adjust the orange bin"
+     },
+     {
+      "episode_index": 21710,
+      "start": 50.599998474121094,
+      "end": 81.19999694824219,
+      "label": "Adjust the lamp"
+     },
+     {
+      "episode_index": 32640,
+      "start": 126.5,
+      "end": 133.10000610351562,
+      "label": "Adjust the peg board"
+     },
+     {
+      "episode_index": 32640,
+      "start": 291.6000061035156,
+      "end": 298.6000061035156,
+      "label": "Adjust the peg board"
+     },
+     {
+      "episode_index": 32676,
+      "start": 187.1999969482422,
+      "end": 194.0,
+      "label": "Adjust the black pegboard on the table"
+     },
+     {
+      "episode_index": 32701,
+      "start": 83.50175476074219,
+      "end": 87.19999694824219,
+      "label": "Adjust the peg board"
+     },
+     {
+      "episode_index": 32701,
+      "start": 87.19999694824219,
+      "end": 93.19999694824219,
+      "label": "Adjust the ratchet wrench on the table"
+     },
+     {
+      "episode_index": 32705,
+      "start": 218.6999969482422,
+      "end": 222.60000610351562,
+      "label": "Adjust the red allen wrenches on the table"
+     },
+     {
+      "episode_index": 32710,
+      "start": 3.5,
+      "end": 11.699999809265137,
+      "label": "Adjust the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 7.300000190734863,
+      "end": 19.299999237060547,
+      "label": "Adjust the binder clip on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 110.9000015258789,
+      "end": 112.4000015258789,
+      "label": "Adjust the black pen in the left black bin on the peg board"
+     },
+     {
+      "episode_index": 32721,
+      "start": 219.3000030517578,
+      "end": 226.5,
+      "label": "Adjust the red allen wrenches"
+     },
+     {
+      "episode_index": 32778,
+      "start": 27.5,
+      "end": 30.899999618530273,
+      "label": "Adjust the stacked bowls"
+     },
+     {
+      "episode_index": 32834,
+      "start": 26.899999618530273,
+      "end": 31.0,
+      "label": "Adjust the stacked bowl"
+     },
+     {
+      "episode_index": 32834,
+      "start": 31.0,
+      "end": 34.20000076293945,
+      "label": "Adjust the green cup beside the stacked bowls"
+     },
+     {
+      "episode_index": 34518,
+      "start": 221.5,
+      "end": 227.10000610351562,
+      "label": "Adjust the black outlet"
+     },
+     {
+      "episode_index": 34586,
+      "start": 212.60000610351562,
+      "end": 215.89999389648438,
+      "label": "Adjust the purple charger cable"
+     }
+    ]
+   }
+  },
+  {
+   "id": "q08",
+   "kind": "counts",
+   "query": "Which tasks are in this collection, and how many episodes of each?",
+   "probes": "metadata passthrough and aggregation across the whole collection",
+   "ground_truth": {
+    "counts": {
+     "Pick & Place candle stick holders": 10,
+     "Fold microfiber towels": 10,
+     "Pick and placing Produce into tupperware": 10,
+     "Sort silverware by color (type)": 10,
+     "Pick and place plate/cup/fork/spoon on tray": 10,
+     "Sort flowers into vase by color": 10,
+     "Ziptie cables": 10,
+     "Roll bandage": 10,
+     "Screw lightbulb": 10,
+     "Hang tools onto peg board": 10,
+     "Place and stack bowls onto a shelf": 10,
+     "Insert USB": 10
+    }
+   }
+  },
+  {
+   "id": "q09",
+   "kind": "segments",
+   "query": "List the steps of this episode in order, with start and end times.",
+   "probes": "segmentation and captioning end to end, per episode",
+   "ground_truth": {
+    "episodes": {
+     "522": [
+      {
+       "start": 1.899999976158142,
+       "end": 12.0,
+       "label": "Put the top gold candle holder on the shelf"
+      },
+      {
+       "start": 12.0,
+       "end": 31.200000762939453,
+       "label": "Put the left black candle holder on the shelf"
+      },
+      {
+       "start": 31.200000762939453,
+       "end": 42.599998474121094,
+       "label": "Put the top pink glass candle holder on the shelf"
+      },
+      {
+       "start": 42.599998474121094,
+       "end": 52.0,
+       "label": "Put the left gold candle holder on the shelf"
+      },
+      {
+       "start": 52.0,
+       "end": 61.400001525878906,
+       "label": "Put the gold candle holder on the shelf"
+      },
+      {
+       "start": 61.400001525878906,
+       "end": 73.80000305175781,
+       "label": "Put the black candle holder on the shelf"
+      },
+      {
+       "start": 73.80000305175781,
+       "end": 87.0,
+       "label": "Put the pink glass candle holder on the shelf"
+      },
+      {
+       "start": 87.0,
+       "end": 99.0,
+       "label": "Return to Home Position"
+      }
+     ],
+     "1312": [
+      {
+       "start": 2.700000047683716,
+       "end": 17.700000762939453,
+       "label": "Fold the green towel"
+      },
+      {
+       "start": 17.700000762939453,
+       "end": 47.0,
+       "label": "Fold the green towel"
+      },
+      {
+       "start": 47.0,
+       "end": 64.0999984741211,
+       "label": "Put the green towel into the bin"
+      },
+      {
+       "start": 64.0999984741211,
+       "end": 105.19999694824219,
+       "label": "Fold the orange towel"
+      },
+      {
+       "start": 105.19999694824219,
+       "end": 121.0,
+       "label": "Fold the orange towel"
+      },
+      {
+       "start": 121.0,
+       "end": 129.8000030517578,
+       "label": "Put the orange towel into the bin"
+      },
+      {
+       "start": 129.8000030517578,
+       "end": 186.10000610351562,
+       "label": "Fold the right yellow towel"
+      },
+      {
+       "start": 186.10000610351562,
+       "end": 194.6999969482422,
+       "label": "Put the yellow towel into the bin"
+      },
+      {
+       "start": 194.6999969482422,
+       "end": 209.3000030517578,
+       "label": "Fold the yellow towel"
+      },
+      {
+       "start": 209.3000030517578,
+       "end": 274.6000061035156,
+       "label": "Fold the yellow towel"
+      },
+      {
+       "start": 274.6000061035156,
+       "end": 283.6000061035156,
+       "label": "Put the yellow towel into the red bin"
+      },
+      {
+       "start": 283.6000061035156,
+       "end": 334.3999938964844,
+       "label": "Fold the blue towel"
+      },
+      {
+       "start": 334.3999938964844,
+       "end": 348.6000061035156,
+       "label": "Put the blue towel into the bin"
+      },
+      {
+       "start": 348.6000061035156,
+       "end": 359.467,
+       "label": "Return to Home Position"
+      }
+     ],
+     "2921": [
+      {
+       "start": 2.9000000953674316,
+       "end": 20.299999237060547,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 20.299999237060547,
+       "end": 33.5,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 33.5,
+       "end": 48.79999923706055,
+       "label": "Put the red cherry into the blue bin"
+      },
+      {
+       "start": 48.79999923706055,
+       "end": 62.599998474121094,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 62.599998474121094,
+       "end": 74.30000305175781,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 74.30000305175781,
+       "end": 85.5,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 85.5,
+       "end": 99.0999984741211,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 99.0999984741211,
+       "end": 111.0999984741211,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 111.0999984741211,
+       "end": 123.30000305175781,
+       "label": "Put the red cherry into the blue bin"
+      },
+      {
+       "start": 123.30000305175781,
+       "end": 139.5,
+       "label": "Put the black cherry into the blue bin"
+      },
+      {
+       "start": 139.5,
+       "end": 151.39999389648438,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 151.39999389648438,
+       "end": 155.8000030517578,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 155.8000030517578,
+       "end": 167.8000030517578,
+       "label": "Put the pink peach into the blue bin"
+      },
+      {
+       "start": 167.8000030517578,
+       "end": 173.6999969482422,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 173.6999969482422,
+       "end": 184.0,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 184.0,
+       "end": 193.6999969482422,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 193.6999969482422,
+       "end": 206.10000610351562,
+       "label": "Put the red strawberry into the blue bin"
+      },
+      {
+       "start": 206.10000610351562,
+       "end": 215.1,
+       "label": "Return to Home Position"
+      }
+     ],
+     "3397": [
+      {
+       "start": 1.7000000476837158,
+       "end": 15.800000190734863,
+       "label": "Put the white fork into the transparent bin"
+      },
+      {
+       "start": 15.800000190734863,
+       "end": 27.899999618530273,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 27.899999618530273,
+       "end": 44.29999923706055,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 44.29999923706055,
+       "end": 62.400001525878906,
+       "label": "Put the white fork into the transparent bin"
+      },
+      {
+       "start": 62.400001525878906,
+       "end": 77.19999694824219,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 77.19999694824219,
+       "end": 90.69999694824219,
+       "label": "Put the white fork into the transparent bin"
+      },
+      {
+       "start": 90.69999694824219,
+       "end": 103.4000015258789,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 103.4000015258789,
+       "end": 116.0,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 116.0,
+       "end": 126.0,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 126.0,
+       "end": 144.1999969482422,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 144.1999969482422,
+       "end": 158.5,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 158.5,
+       "end": 176.39999389648438,
+       "label": "Put the orange fork into the yellow bin"
+      },
+      {
+       "start": 176.39999389648438,
+       "end": 193.1999969482422,
+       "label": "Put the white fork into the transparent bin"
+      },
+      {
+       "start": 193.1999969482422,
+       "end": 206.6999969482422,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 206.6999969482422,
+       "end": 220.60000610351562,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 220.60000610351562,
+       "end": 234.8000030517578,
+       "label": "Put the black fork into the pink bin"
+      },
+      {
+       "start": 234.8000030517578,
+       "end": 244.9,
+       "label": "Return to Home Position"
+      }
+     ],
+     "11472": [
+      {
+       "start": 3.200000047683716,
+       "end": 8.199999809265137,
+       "label": "Put the brown cup on the orange serving tray"
+      },
+      {
+       "start": 8.199999809265137,
+       "end": 17.200000762939453,
+       "label": "Put the black plate on the orange serving tray to the bottom right of the brown cup"
+      },
+      {
+       "start": 17.200000762939453,
+       "end": 22.600000381469727,
+       "label": "Put the pink fork on the orange serving tray to the left of the black plate"
+      },
+      {
+       "start": 22.600000381469727,
+       "end": 26.399999618530273,
+       "label": "Put the black spoon on the orange serving tray to the left of the pink fork"
+      },
+      {
+       "start": 26.399999618530273,
+       "end": 43.333,
+       "label": "Return to Home Position"
+      }
+     ],
+     "13173": [
+      {
+       "start": 2.0999999046325684,
+       "end": 8.300000190734863,
+       "label": "Put the top blue flowers into the blue vase"
+      },
+      {
+       "start": 8.300000190734863,
+       "end": 18.0,
+       "label": "Put the blue flowers into the blue vase"
+      },
+      {
+       "start": 18.0,
+       "end": 27.799999237060547,
+       "label": "Put the bottom black flower into the blue vase"
+      },
+      {
+       "start": 27.799999237060547,
+       "end": 33.599998474121094,
+       "label": "Put the black flower into the blue vase"
+      },
+      {
+       "start": 33.599998474121094,
+       "end": 46.79999923706055,
+       "label": "Put the black flower into the blue vase"
+      },
+      {
+       "start": 46.79999923706055,
+       "end": 53.70000076293945,
+       "label": "Put the bottom right yellow flower into the transparent vase"
+      },
+      {
+       "start": 53.70000076293945,
+       "end": 61.0,
+       "label": "Put the yellow flower into the transparent vase"
+      },
+      {
+       "start": 61.0,
+       "end": 69.4000015258789,
+       "label": "Put the top right red flower into the transparent vase"
+      },
+      {
+       "start": 69.4000015258789,
+       "end": 86.0999984741211,
+       "label": "Put the red flower into the transparent vase"
+      },
+      {
+       "start": 86.0999984741211,
+       "end": 91.567,
+       "label": "Return to Home Position"
+      }
+     ],
+     "18183": [
+      {
+       "start": 3.299999952316284,
+       "end": 45.400001525878906,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 45.400001525878906,
+       "end": 47.099998474121094,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 47.099998474121094,
+       "end": 52.79999923706055,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 52.79999923706055,
+       "end": 102.4000015258789,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 102.4000015258789,
+       "end": 106.19999694824219,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 106.19999694824219,
+       "end": 111.5999984741211,
+       "label": "Wrap the cable wires with the black zip tie"
+      },
+      {
+       "start": 111.5999984741211,
+       "end": 123.30000305175781,
+       "label": "Put the zip tied cable wires into the black cable duct"
+      },
+      {
+       "start": 123.30000305175781,
+       "end": 126.5,
+       "label": "Put the zip tied cable wires into the black cable duct"
+      },
+      {
+       "start": 126.5,
+       "end": 137.3000030517578,
+       "label": "Put the zip tied cable wires into the black cable duct"
+      },
+      {
+       "start": 137.3000030517578,
+       "end": 198.1999969482422,
+       "label": "Close the black cable duct with the cable duct cover"
+      },
+      {
+       "start": 198.1999969482422,
+       "end": 206.1,
+       "label": "Return to Home Position"
+      }
+     ],
+     "21285": [
+      {
+       "start": 5.400000095367432,
+       "end": 80.30000305175781,
+       "label": "Roll the green bandage"
+      },
+      {
+       "start": 80.30000305175781,
+       "end": 100.0999984741211,
+       "label": "Put the green bandage into the transparent zip bag"
+      },
+      {
+       "start": 100.0999984741211,
+       "end": 109.9000015258789,
+       "label": "Close the transparent zip bag"
+      },
+      {
+       "start": 109.9000015258789,
+       "end": 301.0,
+       "label": "Close the transparent zip bag"
+      },
+      {
+       "start": 301.0,
+       "end": 308.0,
+       "label": "Put the transparent zip bag into the transparent tupperware"
+      },
+      {
+       "start": 308.0,
+       "end": 330.8999938964844,
+       "label": "Close the transparent tupperware"
+      },
+      {
+       "start": 330.8999938964844,
+       "end": 342.79998779296875,
+       "label": "Close the transparent tupperware"
+      },
+      {
+       "start": 342.79998779296875,
+       "end": 405.20001220703125,
+       "label": "Close the transparent tupperware"
+      },
+      {
+       "start": 405.20001220703125,
+       "end": 428.79998779296875,
+       "label": "Adjust the transparent zip bag in the transparent tupperware"
+      },
+      {
+       "start": 428.79998779296875,
+       "end": 443.29998779296875,
+       "label": "Close the tupperware"
+      },
+      {
+       "start": 443.29998779296875,
+       "end": 483.3999938964844,
+       "label": "Close the tupperware"
+      },
+      {
+       "start": 483.3999938964844,
+       "end": 486.167,
+       "label": "Return to Home Position"
+      }
+     ],
+     "21542": [
+      {
+       "start": 1.899999976158142,
+       "end": 63.20000076293945,
+       "label": "Insert the lightbulb into the lamp"
+      },
+      {
+       "start": 63.20000076293945,
+       "end": 72.5,
+       "label": "Insert the lightbulb into the lamp"
+      },
+      {
+       "start": 72.5,
+       "end": 122.5,
+       "label": "Insert the lightbulb into the lamp"
+      },
+      {
+       "start": 122.5,
+       "end": 168.1999969482422,
+       "label": "Remove the lightbulb from the lamp"
+      },
+      {
+       "start": 168.1999969482422,
+       "end": 176.133,
+       "label": "Return to Home Position"
+      }
+     ],
+     "32640": [
+      {
+       "start": 3.0999999046325684,
+       "end": 10.300000190734863,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 10.300000190734863,
+       "end": 14.5,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 14.5,
+       "end": 18.5,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 18.5,
+       "end": 22.299999237060547,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 22.299999237060547,
+       "end": 27.5,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 27.5,
+       "end": 29.899999618530273,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 29.899999618530273,
+       "end": 34.29999923706055,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 34.29999923706055,
+       "end": 38.29999923706055,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 38.29999923706055,
+       "end": 59.79999923706055,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 59.79999923706055,
+       "end": 63.70000076293945,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 63.70000076293945,
+       "end": 67.0999984741211,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 67.0999984741211,
+       "end": 73.41309356689453,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 73.41309356689453,
+       "end": 76.69999694824219,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 76.69999694824219,
+       "end": 80.0,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 80.0,
+       "end": 85.69999694824219,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 85.69999694824219,
+       "end": 91.5999984741211,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 91.5999984741211,
+       "end": 95.906494140625,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 95.906494140625,
+       "end": 99.0999984741211,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 99.0999984741211,
+       "end": 101.5,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 101.5,
+       "end": 121.80000305175781,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 121.80000305175781,
+       "end": 126.5,
+       "label": "Put the socket into the black bin on the peg board"
+      },
+      {
+       "start": 126.5,
+       "end": 133.10000610351562,
+       "label": "Adjust the peg board"
+      },
+      {
+       "start": 133.10000610351562,
+       "end": 163.89999389648438,
+       "label": "Hang the green screwdriver on the peg board"
+      },
+      {
+       "start": 163.89999389648438,
+       "end": 190.1999969482422,
+       "label": "Hang the red screwdriver on the peg board"
+      },
+      {
+       "start": 190.1999969482422,
+       "end": 194.1999969482422,
+       "label": "Hang the red allen wrench on the peg board"
+      },
+      {
+       "start": 194.1999969482422,
+       "end": 206.89999389648438,
+       "label": "Hang the red allen wrench on the peg board"
+      },
+      {
+       "start": 206.89999389648438,
+       "end": 219.8000030517578,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 219.8000030517578,
+       "end": 235.5,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 235.5,
+       "end": 239.1999969482422,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 239.1999969482422,
+       "end": 249.3000030517578,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 249.3000030517578,
+       "end": 255.10000610351562,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 255.10000610351562,
+       "end": 277.5,
+       "label": "Hang the safety glasses on the peg board"
+      },
+      {
+       "start": 277.5,
+       "end": 291.6000061035156,
+       "label": "Hang the wrench on the peg board"
+      },
+      {
+       "start": 291.6000061035156,
+       "end": 298.6000061035156,
+       "label": "Adjust the peg board"
+      },
+      {
+       "start": 298.6000061035156,
+       "end": 303.6000061035156,
+       "label": "Hang the measuring tape on peg board"
+      },
+      {
+       "start": 303.6000061035156,
+       "end": 355.8999938964844,
+       "label": "Hang the plier on the peg board"
+      },
+      {
+       "start": 355.8999938964844,
+       "end": 369.29998779296875,
+       "label": "Remove the plier from the peg board"
+      },
+      {
+       "start": 369.29998779296875,
+       "end": 382.6000061035156,
+       "label": "Hang the peg board hook on the peg board"
+      },
+      {
+       "start": 382.6000061035156,
+       "end": 392.1000061035156,
+       "label": "Hang the scissors on the peg board"
+      },
+      {
+       "start": 392.1000061035156,
+       "end": 428.29998779296875,
+       "label": "Hang the scissors on the peg board"
+      },
+      {
+       "start": 428.29998779296875,
+       "end": 435.20001220703125,
+       "label": "Hang the plier on the peg board"
+      },
+      {
+       "start": 435.20001220703125,
+       "end": 493.0,
+       "label": "Hang the plier on the peg board"
+      },
+      {
+       "start": 493.0,
+       "end": 495.5,
+       "label": "Hang the plier on the peg board"
+      },
+      {
+       "start": 495.5,
+       "end": 528.2999877929688,
+       "label": "Hang the plier on the peg board"
+      },
+      {
+       "start": 528.2999877929688,
+       "end": 536.7,
+       "label": "Return to Home Position"
+      }
+     ],
+     "32778": [
+      {
+       "start": 2.5,
+       "end": 7.5,
+       "label": "Stack the white bowl on the transparent green bowl"
+      },
+      {
+       "start": 7.5,
+       "end": 12.300000190734863,
+       "label": "Stack the blue bowl on the white bowl"
+      },
+      {
+       "start": 12.300000190734863,
+       "end": 17.5,
+       "label": "Stack the green bowl on the blue bowl"
+      },
+      {
+       "start": 17.5,
+       "end": 22.700000762939453,
+       "label": "Stack the transparent red bowl on the green bowl"
+      },
+      {
+       "start": 22.700000762939453,
+       "end": 27.5,
+       "label": "Move the orange cup to the middle of the table"
+      },
+      {
+       "start": 27.5,
+       "end": 30.899999618530273,
+       "label": "Adjust the stacked bowls"
+      },
+      {
+       "start": 30.899999618530273,
+       "end": 41.2,
+       "label": "Return to Home Position"
+      }
+     ],
+     "34518": [
+      {
+       "start": 6.900000095367432,
+       "end": 47.099998474121094,
+       "label": "Insert the light blue USB cable into the right white outlet"
+      },
+      {
+       "start": 47.099998474121094,
+       "end": 67.5,
+       "label": "Insert the light blue USB cable into the right white outlet"
+      },
+      {
+       "start": 67.5,
+       "end": 99.69999694824219,
+       "label": "Insert the left black USB cable into the left white outlet"
+      },
+      {
+       "start": 99.69999694824219,
+       "end": 103.0,
+       "label": "Insert the left black USB cable into the left white outlet"
+      },
+      {
+       "start": 103.0,
+       "end": 118.9000015258789,
+       "label": "Insert the black USB cable into the right white outlet"
+      },
+      {
+       "start": 118.9000015258789,
+       "end": 156.89999389648438,
+       "label": "Insert the left white USB cable into the white charger adapter"
+      },
+      {
+       "start": 156.89999389648438,
+       "end": 160.6999969482422,
+       "label": "Insert the left white USB cable into the white charger adapter"
+      },
+      {
+       "start": 160.6999969482422,
+       "end": 182.89999389648438,
+       "label": "Insert the white USB cable into the white charger adapter"
+      },
+      {
+       "start": 182.89999389648438,
+       "end": 197.1999969482422,
+       "label": "Insert the white USB cable into the charger adapter"
+      },
+      {
+       "start": 197.1999969482422,
+       "end": 209.10000610351562,
+       "label": "Insert the white charger adapter into the black outlet"
+      },
+      {
+       "start": 209.10000610351562,
+       "end": 221.5,
+       "label": "Insert the white charger adapter into the black outlet"
+      },
+      {
+       "start": 221.5,
+       "end": 227.10000610351562,
+       "label": "Adjust the black outlet"
+      },
+      {
+       "start": 227.10000610351562,
+       "end": 232.3,
+       "label": "Return to Home Position"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "q10",
+   "kind": "episode_set",
+   "query": "In the 'Roll bandage' task, in which episodes does the robot open the zip bag itself, rather than start with it already open?",
+   "probes": "search plus inspection across episodes, then a set answer",
+   "scope": {
+    "task": "Roll bandage",
+    "episodes": [
+     21285,
+     21291,
+     21297,
+     21312,
+     21319,
+     21330,
+     21334,
+     21344,
+     21358,
+     21374
+    ]
+   },
+   "ground_truth": {
+    "episodes": [
+     21312,
+     21319,
+     21334,
+     21344,
+     21374
+    ]
+   }
+  }
+ ]
+}
