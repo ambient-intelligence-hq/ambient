@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "index-viewer",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "--no-project", "--with", "fastapi", "--with", "uvicorn", "--with", "httpx",
+                      "python", "evals/fineart/viewer.py", "--api", "http://127.0.0.1:8097", "--port", "8098"],
+      "port": 8098
+    }
+  ]
+}
