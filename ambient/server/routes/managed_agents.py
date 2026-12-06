@@ -272,8 +272,19 @@ def _file_metadata(rec: dict, *, include_description: bool = False) -> dict:
         "source_status": rec.get("source_status"),
         # Background ingestion state (None for inprocess/no-R2 uploads).
         "description_status": rec.get("description_status"),
+        # Video index (see docs/video-index-api.md).
+        "collection_id": rec.get("collection_id"),
+        "metadata": rec.get("metadata") or {},
+        "duration": rec.get("duration"),
+        "index_status": rec.get("index_status"),
+        "index_stages": rec.get("index_stages") or {},
+        "index_error": rec.get("index_error"),
+        "segments_count": rec.get("segments_count"),
     }
     if include_description:
+        meta["summary"] = rec.get("summary")
+        meta["index_config"] = rec.get("index_config")
+        meta["index_timings"] = rec.get("index_timings")
         meta["description"] = rec.get("description")
         meta["description_error"] = rec.get("description_error")
         meta["source_error"] = rec.get("source_error")
@@ -294,11 +305,26 @@ async def upload_file(request: Request) -> dict:
     # Content-addressed video_id: if the same bytes were ingested before, reuse
     # that row (and its ready/in-flight description) instead of re-writing the
     # file, re-uploading to R2, resetting status, or re-enqueueing ingestion.
-    existing = await request.app.state.store.get_file(content_video_id(data))
+    index_fields = await _index_fields_from_request(request, {k: form.get(k) for k in ("collection_id", "metadata", "index")})
+    video_id = content_video_id(data)
+    col = index_fields.get("collection_id")
+    if col and col != "default":
+        # A video belongs to one collection: the same bytes in another collection
+        # are a separate video, indexed with that collection's recipe.
+        import hashlib
+        video_id = "vid_" + hashlib.sha256(f"{col}|{video_id}".encode()).hexdigest()[:16]
+    existing = await request.app.state.store.get_file(video_id)
     if existing is not None:
         log.info("Reusing existing file %s for duplicate upload", existing["video_id"])
+        new_meta = index_fields.get("metadata")
+        if (new_meta and new_meta != existing.get("metadata")) or existing.get("index_status") == "failed":
+            # Same bytes, new metadata or a failed index: re-index with what was sent now.
+            existing = await request.app.state.store.update_file(video_id, lambda r: {**r, **index_fields})
+            await request.app.state.ingest.enqueue(video_id, job="index")
         return _file_metadata(existing)
-    meta = store_video(data, upload.filename, upload.content_type)
+    scoped = {"video_id": video_id} if video_id != content_video_id(data) else {}
+    meta = store_video(data, upload.filename, upload.content_type, **scoped)
+    meta.update(index_fields)
     # Kick off background description ingestion. With the e2b backend the
     # ephemeral ingest sandbox fetches the source from S3/R2, so it needs the R2
     # copy. With the host backend the worker describes the local file directly
@@ -318,11 +344,30 @@ async def upload_file(request: Request) -> dict:
     if ingest:
         log.info(f"Enqueuing video {meta['video_id']} for description ingestion")
         await request.app.state.ingest.enqueue(meta["video_id"])
+    if meta.get("index_status") == "pending":
+        await request.app.state.ingest.enqueue(meta["video_id"], job="index")
     return _file_metadata(meta)
 
 
 @router.post("/files/import")
 async def import_file(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    uri = body.get("uri")
+    if isinstance(uri, str) and uri.strip() and not uri.startswith(("http://", "https://")):
+        # Any connector URI (file://, s3://, hf://, lerobot://): a one-source bulk import.
+        runner = getattr(request.app.state, "imports", None)
+        if runner is None:
+            raise bad_request("the video index is disabled; only YouTube URLs can be imported")
+        try:
+            rec = await runner.start({k: body.get(k) for k in ("uri", "collection_id", "metadata", "index",
+                                                                "options", "glob", "limit", "dry_run",
+                                                                "max_cost_usd")})
+        except LookupError:
+            raise not_found("collection", str(body.get("collection_id")))
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        return await runner.view(rec)
+    if isinstance(uri, str) and uri.strip() and not body.get("url"):
+        body = {**body, "url": uri}
     if not settings.youtube_import_enabled:
         raise bad_request("YouTube URL imports are disabled")
     raw_source_type = body.get("source_type") or "youtube"
@@ -368,9 +413,7 @@ async def import_file(request: Request, body: dict[str, Any] = Body(...)) -> dic
         rec = await request.app.state.store.get_file(meta["video_id"])
         return _file_metadata(rec or meta)
 
-    metadata = body.get("metadata") or {}
-    if metadata and isinstance(metadata, dict):
-        meta["metadata"] = metadata
+    meta.update(await _index_fields_from_request(request, body))
     await request.app.state.store.put_file(meta)
     log.info("Enqueuing YouTube import %s for source preparation", meta["video_id"])
     await request.app.state.ingest.enqueue(meta["video_id"])
@@ -386,9 +429,49 @@ async def get_file(file_id: str, request: Request) -> dict:
 
 
 @router.get("/files")
-async def list_files(request: Request) -> dict:
-    recs = await request.app.state.store.list_files()
+async def list_files(request: Request, collection_id: Optional[str] = Query(None),
+                     index_status: Optional[str] = Query(None),
+                     limit: int = Query(1000, ge=1, le=100000)) -> dict:
+    store = request.app.state.store
+    if collection_id or index_status:
+        recs = await store.find_files(collection_id=collection_id, index_status=index_status, limit=limit)
+    else:
+        recs = await store.list_files(limit)
     return {"data": [_file_metadata(r) for r in recs], "has_more": False}
+
+
+async def _index_fields_from_request(request: Request, fields: dict) -> dict:
+    """collection_id / metadata / index overrides for a new file, validated.
+    Form fields arrive as strings, so metadata and index may be JSON text."""
+    index = getattr(request.app.state, "index", None)
+    if index is None:
+        md = fields.get("metadata")
+        return {"metadata": md} if isinstance(md, dict) and md else {}
+    from ambient.index.registry import INGEST_OVERRIDE_KEYS, resolve_collection
+
+    def _obj(name: str):
+        v = fields.get(name)
+        if v in (None, ""):
+            return None
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except json.JSONDecodeError:
+                raise bad_request(f"{name} must be a JSON object")
+        if not isinstance(v, dict):
+            raise bad_request(f"{name} must be an object")
+        return v
+
+    metadata, override = _obj("metadata") or {}, _obj("index") or {}
+    bad = [k for k in override if k not in INGEST_OVERRIDE_KEYS]
+    if bad:
+        raise bad_request(f"index overrides not allowed per file: {', '.join(bad)}",
+                          {"allowed": list(INGEST_OVERRIDE_KEYS)})
+    collection = await resolve_collection(index, fields.get("collection_id") or None)
+    if collection is None:
+        raise not_found("collection", str(fields.get("collection_id")))
+    return {"collection_id": collection["id"], "metadata": metadata, "index_override": override or None,
+            "index_status": "pending", "index_attempts": 0, "index_stages": {}, "index_error": None}
 
 
 @router.delete("/files/{file_id}")

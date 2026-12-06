@@ -129,13 +129,15 @@ def _pick_extension(filename: str | None, mime_type: str | None) -> str:
     return ".mp4"
 
 
-def store_video(data: bytes, filename: str | None, mime_type: str | None) -> dict:
+def store_video(data: bytes, filename: str | None, mime_type: str | None,
+                video_id: str | None = None) -> dict:
     """Persist an uploaded video locally (for the tools) and to R2 (durability).
 
     Returns a metadata dict: video_id, filename, mime_type, size_bytes,
     local_path, r2_key (None if the R2 upload was skipped/failed), created_at.
+    `video_id` defaults to the content hash (see `content_video_id`).
     """
-    video_id = content_video_id(data)
+    video_id = video_id or content_video_id(data)
     ext = _pick_extension(filename, mime_type)
     os.makedirs(VIDEO_FOLDER, exist_ok=True)
     local_path = os.path.join(VIDEO_FOLDER, f"{video_id}{ext}")

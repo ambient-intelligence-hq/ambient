@@ -26,7 +26,9 @@ services:
       - ambient_videos:/data
 
   postgres:
-    image: postgres:16
+    # postgres:16 plus pgvector, for the video index (ambient/index). Same major
+    # version, so an existing postgres:16 data volume keeps working.
+    image: pgvector/pgvector:pg16
     # The default max_wal_size of 1 GB can fill a small disk (docs/self-hosting.md).
     command:
       - postgres

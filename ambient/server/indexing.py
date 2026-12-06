@@ -1,0 +1,252 @@
+"""Server glue for ``ambient.index``: the file-status sink over ``Store``, the
+per-video index job run by ``IngestWorker``, bulk imports and cost estimates."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import statistics
+from typing import Any, Optional
+
+from ambient.config import settings
+from ambient.index import media
+from ambient.index.connectors import build_connector, materialize, video_id_for
+from ambient.index.pipeline import IndexPipeline
+from ambient.index.registry import resolve_collection, resolve_index_config
+from ambient.index.store.base import new_id, now
+from ambient.index.types import IndexConfig
+from ambient.server.store import Store
+
+log = logging.getLogger(__name__)
+
+
+class StoreFileSink:
+    def __init__(self, store: Store) -> None:
+        self.store = store
+
+    async def get(self, video_id: str) -> Optional[dict]:
+        return await self.store.get_file(video_id)
+
+    async def update(self, video_id: str, fields: dict[str, Any]) -> None:
+        def mut(rec: dict) -> dict:
+            out = {**rec, **fields}
+            # The roll-up summary fills the description only when none exists yet,
+            # so sessions already relying on a generated description keep it.
+            if "description" in fields and rec.get("description_status") == "ready" and rec.get("description"):
+                out["description"] = rec["description"]
+                out["description_status"] = "ready"
+            return out
+        await self.store.update_file(video_id, mut)
+
+
+async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int, stale_seconds: int,
+                        is_stale) -> Optional[str]:
+    """Claim and index one video. Returns "retry" when it should be re-enqueued."""
+    claimed = {"ok": False}
+
+    def claim(rec: dict) -> dict:
+        status = rec.get("index_status")
+        attempts = int(rec.get("index_attempts") or 0)
+        if status in ("ready", "skipped"):
+            return rec
+        if attempts >= max_attempts:
+            rec["index_status"] = "failed"
+            return rec
+        if status == "processing" and not is_stale(rec.get("updated_at"), stale_seconds):
+            return rec
+        rec["index_status"] = "processing"
+        rec["index_attempts"] = attempts + 1
+        claimed["ok"] = True
+        return rec
+
+    try:
+        rec = await store.update_file(video_id, claim)
+    except KeyError:
+        return None
+    if not claimed["ok"]:
+        return None
+
+    collection = await resolve_collection(index, rec.get("collection_id"))
+    cfg = IndexConfig.from_dict(rec["index_config"]) if rec.get("index_config_pinned") else \
+        resolve_index_config(collection, rec.get("index_override"))
+    box = None
+    try:
+        use_host = media.local_source(video_id) is not None or settings.sandbox_backend != "e2b"
+        token = None
+        if not use_host:
+            from ambient.sandboxes.e2b.media_sandbox import E2BMediaSandbox
+            from ambient.tools.video_backend import current_media_box
+            box = E2BMediaSandbox()
+            await asyncio.to_thread(box.create, template=settings.e2b_template)
+            token = current_media_box.set(box)
+        try:
+            pipeline = IndexPipeline(index, StoreFileSink(store))
+            context = None
+            if rec.get("metadata"):
+                context = ", ".join(f"{k}: {v}" for k, v in rec["metadata"].items())
+            await pipeline.run(video_id, cfg, collection_id=(collection or {}).get("id"),
+                               meta=rec.get("metadata") or {}, duration_s=rec.get("duration"),
+                               context=context)
+        finally:
+            if token is not None:
+                from ambient.tools.video_backend import current_media_box
+                current_media_box.reset(token)
+        return None
+    except Exception as exc:  # noqa: BLE001 - recorded on the row
+        log.exception("index job failed for %s", video_id)
+        cur = await store.get_file(video_id) or {}
+        attempts = int(cur.get("index_attempts") or 0)
+        terminal = attempts >= max_attempts
+        await store.update_file(video_id, lambda r: {**r, "index_status": "failed" if terminal else "pending",
+                                                     "index_error": str(exc)[:1000]})
+        return None if terminal else "retry"
+    finally:
+        if box is not None:
+            try:
+                await asyncio.to_thread(box.kill)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ------------------------------------------------------------------ imports
+def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, Any]:
+    """Rough cost of indexing these videos with ``cfg``. Uses token counts and the
+    per-million-token prices in settings; local models cost zero."""
+    known = [d for d in durations if d]
+    med = statistics.median(known) if known else 120.0
+    total_s = sum(d or med for d in durations)
+    minutes = total_s / 60.0
+    img_tok = settings.estimate_image_tokens
+    n_seg = total_s / max(1.0, cfg.segment_seconds if cfg.segmenter == "fixed" else 10.0)
+    seg_cost = 0.0
+    if cfg.segmenter == "vlm":
+        frames = total_s * settings.segmenter_fps
+        seg_cost = frames * img_tok * settings.estimate_llm_usd_per_mtok / 1e6
+    # Segmenters that caption (vlm, tempora_modal) skip the captioner; only the
+    # text-only roll-up remains (~1 call per video, counted per segment below).
+    captioned = cfg.segmenter in ("vlm", "tempora_modal")
+    cap_frames = 0 if captioned else n_seg * settings.caption_frames_per_segment
+    cap_cost = (cap_frames * img_tok + n_seg * 150) * settings.estimate_llm_usd_per_mtok / 1e6
+    cap_cost += (0 if captioned else n_seg * 120) * settings.estimate_llm_out_usd_per_mtok / 1e6
+    emb_frames = 0 if cfg.embedding_provider in ("local", "hash") else n_seg * settings.embedding_max_frames
+    emb_cost = emb_frames * img_tok * settings.estimate_embed_image_usd_per_mtok / 1e6
+    stt_cost = minutes * settings.estimate_stt_usd_per_min if cfg.transcribe else 0.0
+    br = {"segment": round(seg_cost, 3), "caption": round(cap_cost, 3), "transcribe": round(stt_cost, 3),
+          "embed": round(emb_cost, 3)}
+    return {"duration_s": round(total_s, 1), "cost_usd": round(sum(br.values()), 3), "breakdown": br,
+            "assumptions": (f"duration known for {len(known)} of {len(durations)} files; the rest use the "
+                            f"median ({med:.0f}s). ~{img_tok} tokens per image; transcription is charged "
+                            f"per minute even when a video has no audio."
+                            + (" Tempora GPU time on Modal is not included." if cfg.segmenter == "tempora_modal"
+                               else ""))}
+
+
+class ImportRunner:
+    """Runs bulk imports in the API process: list -> materialize -> file row -> enqueue."""
+
+    def __init__(self, store: Store, index, ingest) -> None:
+        self.store, self.index, self.ingest = store, index, ingest
+        self.tasks: dict[str, asyncio.Task] = {}
+
+    async def start(self, body: dict[str, Any]) -> dict:
+        uri = body["uri"]
+        collection = await resolve_collection(self.index, body.get("collection_id"))
+        if collection is None:
+            raise LookupError(f"collection {body.get('collection_id')!r} not found")
+        cfg = resolve_index_config(collection, body.get("index"))
+        connector = build_connector(uri)
+        refs = []
+        async for ref in connector.list(uri, glob=body.get("glob"), limit=body.get("limit"),
+                                        options=body.get("options")):
+            refs.append(ref)
+        durations = [r.duration_s for r in refs]
+        if any(d is None for d in durations):
+            for i, r in enumerate(refs):
+                if r.duration_s is None and r.uri.startswith(("file://", "lerobot://")):
+                    durations[i] = await asyncio.to_thread(media._ffprobe_duration, r.uri.split("://", 1)[1])
+        est = estimate(durations, cfg)
+        rec = {"type": "import", "id": new_id("imp"), "uri": uri, "collection_id": collection["id"],
+               "status": "estimated" if body.get("dry_run") else "running",
+               "options": {k: body.get(k) for k in ("glob", "limit", "options", "index", "metadata") if body.get(k)},
+               "counts": {"listed": len(refs), "skipped_duplicate": 0, "queued": 0, "failed_to_queue": 0},
+               "estimate": est, "errors": [], "created_at": now(), "updated_at": now()}
+        max_cost = body.get("max_cost_usd")
+        if not body.get("dry_run") and max_cost is not None and est["cost_usd"] > float(max_cost):
+            rec["status"] = "refused"
+            rec["errors"].append({"uri": uri, "message": f"estimate ${est['cost_usd']} exceeds max_cost_usd "
+                                                         f"${float(max_cost)}"})
+            await self.index.put_import(rec)
+            return rec
+        await self.index.put_import(rec)
+        if not body.get("dry_run"):
+            self.tasks[rec["id"]] = asyncio.create_task(
+                self._queue_all(rec["id"], connector, refs, collection, body), name=f"import-{rec['id']}")
+        return rec
+
+    async def _queue_all(self, import_id: str, connector, refs, collection: dict, body: dict) -> None:
+        override = body.get("index") or {}
+        extra_meta = body.get("metadata") or {}
+        counts = {"skipped_duplicate": 0, "queued": 0, "failed_to_queue": 0}
+        errors: list[dict] = []
+        for n, ref in enumerate(refs):
+            rec = await self.index.get_import(import_id)
+            if rec and rec.get("status") == "cancelled":
+                break
+            vid = video_id_for(ref, collection["id"])
+            try:
+                existing = await self.store.get_file(vid)
+                if (existing and existing.get("index_status") == "ready" and existing.get("etag") == ref.etag
+                        and existing.get("collection_id") == collection["id"] and not override):
+                    counts["skipped_duplicate"] += 1
+                    continue
+                handle = await connector.open(ref)
+                local = await materialize(handle, vid)
+                duration = ref.duration_s or await asyncio.to_thread(media._ffprobe_duration, local)
+                meta = {**ref.meta, **extra_meta}
+                file_rec = {
+                    "video_id": vid, "filename": ref.filename or os.path.basename(local),
+                    "mime_type": "video/mp4", "size_bytes": os.path.getsize(local) if os.path.exists(local) else None,
+                    "local_path": local, "r2_key": None, "source_type": ref.source_type, "source_uri": ref.uri,
+                    "source_status": "ready", "etag": ref.etag, "duration": duration,
+                    "collection_id": collection["id"], "metadata": meta, "import_id": import_id,
+                    "index_status": "pending", "index_override": override or None, "index_attempts": 0,
+                    "index_stages": {}, "index_error": None,
+                    "created_at": (existing or {}).get("created_at") or now(),
+                }
+                if existing:
+                    await self.index.delete_video(vid)
+                await self.store.put_file(file_rec)
+                await self.ingest.enqueue(vid, job="index")
+                counts["queued"] += 1
+            except Exception as exc:  # noqa: BLE001
+                counts["failed_to_queue"] += 1
+                if len(errors) < 20:
+                    errors.append({"uri": ref.uri, "message": str(exc)[:300]})
+                log.warning("import %s: could not queue %s: %s", import_id, ref.uri, exc)
+            if n % 10 == 0:
+                await self._save_counts(import_id, counts, errors)
+        await self._save_counts(import_id, counts, errors, done=True)
+
+    async def _save_counts(self, import_id: str, counts: dict, errors: list, done: bool = False) -> None:
+        rec = await self.index.get_import(import_id)
+        if rec is None:
+            return
+        rec["counts"].update(counts)
+        rec["errors"] = errors
+        rec["queueing_done"] = done
+        rec["updated_at"] = now()
+        await self.index.put_import(rec)
+
+    async def view(self, rec: dict) -> dict:
+        """Import record with live per-file progress folded in."""
+        by_status = await self.store.count_files_by_status("import_id", rec["id"])
+        counts = dict(rec.get("counts") or {})
+        counts["indexed"] = by_status.get("ready", 0)
+        counts["failed"] = by_status.get("failed", 0)
+        counts["indexing"] = by_status.get("processing", 0) + by_status.get("pending", 0)
+        out = {**rec, "counts": counts}
+        if rec.get("status") == "running" and rec.get("queueing_done") and counts["indexing"] == 0:
+            out["status"] = "completed" if counts["queued"] or counts["skipped_duplicate"] else "failed"
+            if out["status"] != rec["status"]:
+                await self.index.put_import({**rec, "status": out["status"], "updated_at": now()})
+        return out

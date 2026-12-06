@@ -325,6 +325,27 @@ class Store:
     async def list_files(self, limit: int = 1000) -> list[dict[str, Any]]:
         return await self._list_records("files", limit)
 
+    async def find_files(self, *, limit: int = 1000, **equals: Any) -> list[dict[str, Any]]:
+        """Files whose payload has each given top-level key equal to the value
+        (compared as text), newest first. e.g. find_files(collection_id="default")."""
+        where, args = [], []
+        for key, value in equals.items():
+            if value is None:
+                continue
+            args.append(str(value))
+            where.append(f"payload_json->>'{key}' = ${len(args)}")
+        args.append(limit)
+        sql = (f"SELECT payload_json FROM files {'WHERE ' + ' AND '.join(where) if where else ''} "
+               f"ORDER BY created_at DESC LIMIT ${len(args)}")
+        return [json.loads(r["payload_json"]) for r in await self._pool.fetch(sql, *args)]
+
+    async def count_files_by_status(self, key: str, value: str) -> dict[str, int]:
+        """{index_status: count} over files whose payload `key` equals `value`."""
+        rows = await self._pool.fetch(
+            f"SELECT coalesce(payload_json->>'index_status', 'none') AS s, count(*) AS n FROM files "
+            f"WHERE payload_json->>'{key}' = $1 GROUP BY 1", value)
+        return {r["s"]: int(r["n"]) for r in rows}
+
     async def delete_file(self, file_id: str) -> Optional[dict[str, Any]]:
         async with self._pool.acquire() as conn:
             async with conn.transaction():

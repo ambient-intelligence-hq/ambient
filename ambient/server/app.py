@@ -2,9 +2,10 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from ambient.config import settings
 from ambient.server.broker import Broker
 from ambient.server.ingest import IngestWorker
-from ambient.server.routes import  health, managed_agents
+from ambient.server.routes import health, index as index_routes, managed_agents
 from ambient.server.routes.managed_agents import seed_defaults
 from ambient.server.store import Store
 import logging
@@ -25,9 +26,23 @@ async def _lifespan(app: FastAPI):
     await seed_defaults(store)
     broker = Broker()
     await broker.connect()
-    # Background video-description ingestion (Redis stream consumer + sweeper).
-    ingest = IngestWorker(store=store)
+    # The video index (segments + vectors): Postgres with pgvector, else SQLite.
+    index = search = None
+    if settings.index_enabled:
+        from ambient.index.registry import build_index, ensure_default_collection
+        from ambient.index.search import SearchService
+        index = await build_index()
+        await ensure_default_collection(index)
+        search = SearchService(index)
+        from ambient.index.runtime import set_runtime
+        set_runtime(index, search)
+    # Background ingestion (Redis stream consumer): descriptions + index jobs.
+    ingest = IngestWorker(store=store, index=index)
     await ingest.start()
+    from ambient.server.indexing import ImportRunner
+    app.state.index = index
+    app.state.search = search
+    app.state.imports = ImportRunner(store, index, ingest) if index is not None else None
     app.state.store = store
     app.state.broker = broker
     app.state.ingest = ingest
@@ -41,6 +56,8 @@ async def _lifespan(app: FastAPI):
         for runner in list(app.state.runners.values()):
             await runner.terminate()
         await ingest.stop()
+        if index is not None:
+            await index.close()
         await broker.close()
         await store.close()
 
@@ -49,5 +66,7 @@ app = FastAPI(title="Ambient Agent API", version="0.1.0", lifespan=_lifespan)
 app.include_router(health.router)
 # Anthropic Managed Agents protocol (the Anthropic SDK talks to these routes).
 app.include_router(managed_agents.router)
+# Video index: collections, imports, search, moments.
+app.include_router(index_routes.router)
 # No same-origin UI is served here: the Studio console (ambient/studio/console) is
 # the single UI and deploys separately, talking to these /v1 routes over the API.

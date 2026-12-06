@@ -1,0 +1,312 @@
+"""Video index REST API: collections, imports, search, moments.
+
+See docs/video-index-api.md. Moment ids contain '@', so they travel as query
+or body values, never as path segments.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Optional
+
+from fastapi import APIRouter, Body, Depends, Query, Request
+
+from ambient.index import media
+from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
+                                    collection_index, resolve_collection)
+from ambient.index.search import SearchError
+from ambient.index.store.base import new_id, now
+from ambient.index.types import SearchQuery, parse_moment_id
+from ambient.server.auth import require_api_key
+from ambient.server.errors import APIError, bad_request, conflict, not_found
+
+log = logging.getLogger(__name__)
+router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
+
+_PINNED = ("segmenter", "segment_seconds", "embedding_provider", "embedding_model", "embedding_dimensions")
+
+
+def _index(request: Request):
+    idx = getattr(request.app.state, "index", None)
+    if idx is None:
+        raise APIError(503, "index_disabled", "the video index is disabled (INDEX_ENABLED=false)")
+    return idx
+
+
+def _clean_index(body_index: Any) -> dict:
+    if body_index is None:
+        return {}
+    if not isinstance(body_index, dict):
+        raise bad_request("index must be an object")
+    unknown = [k for k in body_index if k not in COLLECTION_INDEX_KEYS]
+    if unknown:
+        raise bad_request(f"unknown index settings: {', '.join(unknown)}",
+                          {"allowed": list(COLLECTION_INDEX_KEYS)})
+    seg = body_index.get("segmenter")
+    if seg is not None and seg not in SEGMENTERS:
+        raise bad_request(f"index.segmenter must be one of {', '.join(SEGMENTERS)}")
+    ei = body_index.get("embedding_input")
+    if ei is not None and ei not in EMBEDDING_INPUTS:
+        raise bad_request(f"index.embedding_input must be one of {', '.join(EMBEDDING_INPUTS)} "
+                          "(video input is not supported yet)")
+    return {k: v for k, v in body_index.items()}
+
+
+async def _collection_view(request: Request, rec: dict) -> dict:
+    store = request.app.state.store
+    by_status = await store.count_files_by_status("collection_id", rec["id"])
+    videos = await _index(request).list_videos(rec["id"])
+    return {
+        "type": "collection", "id": rec["id"], "name": rec.get("name"),
+        "index": collection_index(rec),
+        "counts": {"files": sum(by_status.values()), "indexed": by_status.get("ready", 0),
+                   "failed": by_status.get("failed", 0),
+                   "pending": by_status.get("pending", 0) + by_status.get("processing", 0),
+                   "duration_s": round(sum(v.get("duration_s") or 0 for v in videos), 1)},
+        "created_at": rec.get("created_at"), "updated_at": rec.get("updated_at"),
+    }
+
+
+# ------------------------------------------------------------- collections
+@router.post("/collections", status_code=201)
+async def create_collection(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    idx = _index(request)
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise bad_request("name is required")
+    if await idx.get_collection(name):
+        raise conflict(f"a collection named {name!r} already exists")
+    ts = now()
+    rec = {"id": new_id("col"), "name": name, "index": _clean_index(body.get("index")),
+           "has_credentials": bool(body.get("credentials")), "created_at": ts, "updated_at": ts}
+    await idx.put_collection(rec)
+    return await _collection_view(request, rec)
+
+
+@router.get("/collections")
+async def list_collections(request: Request) -> dict:
+    idx = _index(request)
+    return {"data": [await _collection_view(request, c) for c in await idx.list_collections()], "has_more": False}
+
+
+async def _get_collection_or_404(request: Request, collection_id: str) -> dict:
+    rec = await _index(request).get_collection(collection_id)
+    if rec is None:
+        raise not_found("collection", collection_id)
+    return rec
+
+
+@router.get("/collections/{collection_id}")
+async def get_collection(collection_id: str, request: Request) -> dict:
+    return await _collection_view(request, await _get_collection_or_404(request, collection_id))
+
+
+@router.patch("/collections/{collection_id}")
+async def update_collection(collection_id: str, request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    idx = _index(request)
+    rec = await _get_collection_or_404(request, collection_id)
+    new_index = {**(rec.get("index") or {}), **_clean_index(body.get("index"))}
+    before, after = collection_index(rec), collection_index({**rec, "index": new_index})
+    changed = [k for k in _PINNED if before.get(k) != after.get(k)]
+    files = await request.app.state.store.find_files(collection_id=rec["id"])
+    if changed and files and not body.get("reindex"):
+        raise conflict(f"changing {', '.join(changed)} needs a re-index of {len(files)} files; "
+                       "send \"reindex\": true", {"changed": changed})
+    if body.get("name"):
+        rec["name"] = body["name"].strip()
+    rec["index"] = new_index
+    rec["updated_at"] = now()
+    await idx.put_collection(rec)
+    if changed and files and body.get("reindex"):
+        await _reindex(request, rec, None)
+    return await _collection_view(request, rec)
+
+
+@router.delete("/collections/{collection_id}")
+async def delete_collection(collection_id: str, request: Request,
+                            delete_files: bool = Query(False)) -> dict:
+    idx = _index(request)
+    rec = await _get_collection_or_404(request, collection_id)
+    if rec["id"] == DEFAULT_COLLECTION:
+        raise bad_request("the default collection cannot be deleted")
+    store = request.app.state.store
+    files = await store.find_files(collection_id=rec["id"], limit=100000)
+    await idx.delete_collection(rec["id"])
+    for f in files:
+        if delete_files:
+            await store.delete_file(f["video_id"])
+        else:
+            await store.update_file(f["video_id"], lambda r: {**r, "collection_id": DEFAULT_COLLECTION,
+                                                               "index_status": "pending", "index_attempts": 0})
+            await request.app.state.ingest.enqueue(f["video_id"], job="index")
+    return {"type": "collection_deleted", "id": rec["id"], "files": len(files),
+            "files_deleted": bool(delete_files)}
+
+
+async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -> dict:
+    store, ingest = request.app.state.store, request.app.state.ingest
+    files = await store.find_files(collection_id=rec["id"], limit=100000)
+    if file_ids:
+        files = [f for f in files if f["video_id"] in set(file_ids)]
+    for f in files:
+        await store.update_file(f["video_id"], lambda r: {**r, "index_status": "pending", "index_attempts": 0,
+                                                           "index_error": None, "index_stages": {}})
+        await ingest.enqueue(f["video_id"], job="index")
+    return {"type": "reindex", "collection_id": rec["id"], "queued": len(files)}
+
+
+@router.post("/collections/{collection_id}/reindex")
+async def reindex_collection(collection_id: str, request: Request,
+                             body: Optional[dict[str, Any]] = Body(None)) -> dict:
+    rec = await _get_collection_or_404(request, collection_id)
+    return await _reindex(request, rec, (body or {}).get("file_ids"))
+
+
+@router.get("/collections/{collection_id}/videos")
+async def collection_videos(collection_id: str, request: Request) -> dict:
+    rec = await _get_collection_or_404(request, collection_id)
+    store = request.app.state.store
+    files = await store.find_files(collection_id=rec["id"], limit=100000)
+    return {"data": [{"video_id": f["video_id"], "filename": f.get("filename"), "duration_s": f.get("duration"),
+                      "metadata": f.get("metadata") or {}, "index_status": f.get("index_status"),
+                      "segments_count": f.get("segments_count")} for f in files], "has_more": False}
+
+
+# ------------------------------------------------------------------ imports
+@router.post("/imports", status_code=201)
+async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    runner = request.app.state.imports
+    if runner is None:
+        raise APIError(503, "index_disabled", "the video index is disabled")
+    if not isinstance(body.get("uri"), str) or not body["uri"].strip():
+        raise bad_request("uri is required (file://, s3://, r2://, gs://, hf://, lerobot://)")
+    if body.get("index") is not None:
+        bad = [k for k in body["index"] if k.startswith("embedding_")]
+        if bad:
+            raise bad_request("the embedding model is set per collection, not per import", {"keys": bad})
+        _clean_index(body["index"])
+    if body.get("metadata") is not None and not isinstance(body["metadata"], dict):
+        raise bad_request("metadata must be an object")
+    try:
+        rec = await runner.start(body)
+    except LookupError:
+        raise not_found("collection", str(body.get("collection_id")))
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    return await runner.view(rec)
+
+
+@router.get("/imports")
+async def list_imports(request: Request) -> dict:
+    runner = request.app.state.imports
+    recs = await _index(request).list_imports()
+    return {"data": [await runner.view(r) for r in recs], "has_more": False}
+
+
+@router.get("/imports/{import_id}")
+async def get_import(import_id: str, request: Request) -> dict:
+    rec = await _index(request).get_import(import_id)
+    if rec is None:
+        raise not_found("import", import_id)
+    return await request.app.state.imports.view(rec)
+
+
+@router.post("/imports/{import_id}/cancel")
+async def cancel_import(import_id: str, request: Request) -> dict:
+    idx = _index(request)
+    rec = await idx.get_import(import_id)
+    if rec is None:
+        raise not_found("import", import_id)
+    if rec.get("status") in ("running", "estimated"):
+        rec["status"] = "cancelled"
+        rec["updated_at"] = now()
+        await idx.put_import(rec)
+    return await request.app.state.imports.view(rec)
+
+
+# ------------------------------------------------------------------- search
+def _search_error(exc: SearchError) -> APIError:
+    status = 404 if exc.code == "not_found" else 409 if exc.code == "index_not_ready" else 400
+    return APIError(status, exc.code, str(exc))
+
+
+@router.post("/search")
+async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    service = request.app.state.search
+    if service is None:
+        raise APIError(503, "index_disabled", "the video index is disabled")
+    text = body.get("query")
+    if not isinstance(text, str) or not text.strip():
+        raise bad_request("query is required")
+    video_ids = body.get("video_ids")
+    time_range = body.get("time_range")
+    if time_range is not None and (not video_ids or len(video_ids) != 1):
+        raise bad_request("time_range needs exactly one video in video_ids")
+    try:
+        k = max(1, min(100, int(body.get("k") or 10)))
+        level = int(body.get("level") or 0)
+    except (TypeError, ValueError):
+        raise bad_request("k and level must be integers")
+    store = request.app.state.store
+    collection_id = body.get("collection_id")
+    pending = 0
+    if collection_id:
+        col = await _index(request).get_collection(collection_id)
+        if col is None:
+            raise not_found("collection", collection_id)
+        collection_id = col["id"]
+        by = await store.count_files_by_status("collection_id", collection_id)
+        pending = by.get("pending", 0) + by.get("processing", 0)
+    elif video_ids and len(video_ids) == 1:
+        rec = await store.get_file(video_ids[0])
+        if rec is not None and rec.get("index_status") not in ("ready", None):
+            raise APIError(409, "index_not_ready", f"video {video_ids[0]} is {rec.get('index_status')}")
+    q = SearchQuery(text=text, collection_id=collection_id, video_ids=video_ids,
+                    time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
+                    k=k, level=level, rerank=body.get("rerank"))
+    try:
+        moments = await service.search(q)
+    except SearchError as exc:
+        raise _search_error(exc)
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    return {"data": [m.to_dict() for m in moments], "has_more": False, "pending_files": pending}
+
+
+# ------------------------------------------------------------------ moments
+@router.get("/moments")
+async def get_moment(request: Request, id: str = Query(...)) -> dict:
+    try:
+        return await request.app.state.search.get_moment(id)
+    except SearchError as exc:
+        raise _search_error(exc)
+    except ValueError as exc:
+        raise bad_request(str(exc))
+
+
+@router.get("/moments/frames")
+async def moment_frames(request: Request, id: str = Query(...), n: int = Query(8, ge=1, le=32),
+                        max_dim: int = Query(768, ge=64, le=1536)) -> dict:
+    try:
+        video_id, start, end = parse_moment_id(id)
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    rec = await request.app.state.store.get_file(video_id)
+    frames = await media.sample_frames(video_id, start, end, n, max_dim=max_dim,
+                                       duration=(rec or {}).get("duration"))
+    return {"moment_id": id, "frames": [{"t": f.timestamp, "url": f.frame_url} for f in frames]}
+
+
+@router.get("/files/{file_id}/segments")
+async def file_segments(file_id: str, request: Request, level: Optional[int] = Query(None),
+                        start: Optional[float] = Query(None), end: Optional[float] = Query(None)) -> dict:
+    segs = await _index(request).list_segments(file_id, level=level, start=start, end=end)
+    return {"data": [{**s.to_dict(), "moment_id": f"{s.video_id}@{s.start:.1f}-{s.end:.1f}"} for s in segs],
+            "has_more": False}
+
+
+@router.get("/files/{file_id}/transcript")
+async def file_transcript(file_id: str, request: Request, start: Optional[float] = Query(None),
+                          end: Optional[float] = Query(None)) -> dict:
+    segs = await _index(request).list_segments(file_id, level=0, start=start, end=end)
+    return {"video_id": file_id, "segments": [{"start": s.start, "end": s.end, "text": s.transcript}
+                                              for s in segs if s.transcript]}
