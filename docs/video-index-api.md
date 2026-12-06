@@ -1,0 +1,248 @@
+# Video index: end-user API (agreed 2026-12-06)
+
+Companion to `video-index-plan.md` and `video-index-interfaces.md`. Two
+surfaces, one set of concepts: the REST API under `/v1`, and the MCP tools,
+which are the same operations whether the MCP runs against the server (B) or
+fully locally (C).
+
+## Conventions (unchanged from today's `/v1`)
+
+- Bearer auth via `require_api_key`.
+- Lists return `{"data": [...], "has_more": bool}`; add `?limit=` and `?after=<id>`.
+- Errors are `{"error": {"code", "message", "details"}}` (`errors.py`).
+- Ids: `col_…` collections, `imp_…` imports. A file id is still the
+  content-addressed `video_id`.
+- Times are float seconds. A moment id is `"{video_id}@{start}-{end}"`; because
+  it contains `@`, it is passed as a query or body value, never as a path
+  segment.
+
+## Resources
+
+### Collection
+
+```json
+{
+  "type": "collection",
+  "id": "col_01J…",
+  "name": "kitchen-robots",
+  "index": {
+    "segmenter": "fixed",              // fixed | shots | vlm
+    "segment_instruction": null,       // null = server default
+    "segment_thinking": false,
+    "transcribe": true,
+    "embedding_provider": "local",
+    "embedding_model": "google/embeddinggemma-2",
+    "embedding_dimensions": null,
+    "rerank_provider": null,
+    "rerank_model": null
+  },
+  "counts": {"files": 132, "indexed": 130, "failed": 2, "duration_s": 41234.5},
+  "created_at": "…", "updated_at": "…"
+}
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/collections` | Body: `name`, optional `index` (omitted fields take server defaults), optional `credentials` (write-only, never returned). |
+| `GET` | `/v1/collections` | |
+| `GET` | `/v1/collections/{id}` | |
+| `PATCH` | `/v1/collections/{id}` | `name`, `index`. Changing the segmenter or embedding model returns `409` unless `"reindex": true`, which starts a background re-index. |
+| `DELETE` | `/v1/collections/{id}` | Deletes segments and vectors. Files are kept and moved to `default` unless `?delete_files=true`. |
+| `POST` | `/v1/collections/{id}/reindex` | Body: optional `stages` (for example `["embed"]`), optional `file_ids`. Returns an import-style job. |
+
+A `default` collection always exists.
+
+### File (extended)
+
+`POST /v1/files` (multipart) and `POST /v1/files/import` (single video) keep
+working. Both accept three new optional fields:
+
+- `collection_id` (default: the `default` collection)
+- `index`: per-ingest overrides, any subset of the collection's `index` object
+  except the embedding model, which is pinned per collection
+- `metadata`: a flat object of strings and numbers, copied to every segment
+  and filterable in search
+
+`POST /v1/files/import` also accepts `uri` for any connector scheme, as a
+synonym for today's `url` + `source_type`.
+
+The file object gains:
+
+```json
+{
+  "collection_id": "col_01J…",
+  "metadata": {"camera": "wrist"},
+  "index_status": "ready",             // pending | processing | ready | failed | skipped
+  "index_stages": {"segment": "ready", "caption": "ready", "transcribe": "ready",
+                   "rollup": "ready", "embed": "ready"},
+  "index_error": null,
+  "segments_count": 58,
+  "summary": "…"                       // only with ?include=summary; replaces description
+}
+```
+
+`description_status` stays on the object as an alias of the `rollup` stage for
+one release, so existing clients and Studio keep working.
+
+`GET /v1/files` gains `?collection_id=` and `?index_status=`.
+
+### Import (bulk)
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/v1/imports` | Start, or estimate with `"dry_run": true`. |
+| `GET` | `/v1/imports/{id}` | Progress. |
+| `GET` | `/v1/imports` | |
+| `POST` | `/v1/imports/{id}/cancel` | Stops queueing; videos already indexing finish. |
+
+Request:
+
+```json
+{
+  "uri": "hf://datasets/org/name",     // s3:// gs:// r2:// hf:// mcap:// file:// https://
+  "collection_id": "col_01J…",
+  "glob": "**/*.mp4",
+  "limit": 500,
+  "index": {"segment_instruction": "Split at each manipulation step."},
+  "metadata": {"batch": "2026-12"},
+  "max_cost_usd": 25.0,                // refuse to start if the estimate is higher
+  "dry_run": false
+}
+```
+
+Response:
+
+```json
+{
+  "type": "import",
+  "id": "imp_01J…",
+  "status": "running",                 // estimated | running | completed | failed | cancelled
+  "uri": "hf://datasets/org/name",
+  "collection_id": "col_01J…",
+  "counts": {"listed": 500, "skipped_duplicate": 12, "queued": 300, "indexed": 180, "failed": 8},
+  "estimate": {
+    "duration_s": 182340.0,
+    "cost_usd": 14.20,
+    "breakdown": {"segment": 2.0, "caption": 9.1, "transcribe": 0.0, "embed": 3.1},
+    "assumptions": "duration known for 462 of 500 files; the rest use the median"
+  },
+  "errors": [{"uri": "…", "message": "…"}]     // first 20
+}
+```
+
+With `dry_run: true` the status is `estimated` and nothing is queued. The
+estimate uses the per-minute rates of the configured providers; local models
+are costed at zero.
+
+### Search
+
+`POST /v1/search`
+
+```json
+{
+  "query": "robot drops the cup",
+  "collection_id": "col_01J…",         // or video_ids; at least one is required
+  "video_ids": null,
+  "time_range": null,                  // [start, end], only with a single video
+  "filter": {"camera": "wrist"},       // exact match on segment metadata
+  "k": 10,
+  "level": 0,                          // 0 events, 1 ~5 min spans, 2 whole videos
+  "rerank": null,                      // null = default (on for REST when a reranker is configured)
+  "include": ["transcript"]            // optional extras: transcript, thumbnail_url
+}
+```
+
+```json
+{
+  "data": [
+    {
+      "type": "moment",
+      "moment_id": "vid_ab12@312.0-357.0",
+      "video_id": "vid_ab12",
+      "start": 312.0, "end": 357.0,
+      "score": 0.0325,
+      "label": "Cup slips from gripper",
+      "caption": "The left arm lifts a red cup, which slips and falls onto the counter.",
+      "transcript_snippet": null,
+      "metadata": {"camera": "wrist", "episode": 41},
+      "why": {"bm25_rank": 4, "joint_rank": 1, "rerank_score": null}
+    }
+  ],
+  "has_more": false,
+  "usage": {"embedding_tokens": 9, "rerank_units": 0, "cost_usd": 0.0}
+}
+```
+
+Errors worth naming: `400 mixed_embedding_models` when `video_ids` span
+collections with different embedding models; `409 index_not_ready` when a
+single named video has not finished indexing (a collection search simply
+skips unfinished videos and reports `"pending_files": n`).
+
+### Moment
+
+| Method | Path | Returns |
+|---|---|---|
+| `GET` | `/v1/moments?id=<moment_id>` | The moment with full caption and transcript, the segments it covers, and its neighbours (`prev_moment_id`, `next_moment_id`). |
+| `GET` | `/v1/moments/frames?id=<moment_id>&n=8&max_dim=768` | `{"frames": [{"t": 314.2, "url": "…"}]}`; `url` is presigned, or a data URL when `inline_clips` is on. |
+| `GET` | `/v1/files/{id}/segments?level=0&start=&end=` | The stored segments of one video, for browsing and debugging. |
+| `GET` | `/v1/files/{id}/transcript?start=&end=` | Transcript text for a range. |
+
+There is deliberately no REST "inspect" endpoint that runs a VLM over a
+moment. Asking a question about pixels is what a session is for (below); the
+MCP `inspect_moment` tool wraps a one-turn session in server mode.
+
+### Sessions (extended)
+
+`POST /v1/sessions` takes `resources`, which today holds one
+`{"type": "file", "file_id": …}`. It now also accepts:
+
+- several file resources, or
+- `{"type": "collection", "collection_id": …}`
+
+With more than one video in scope the agent gets `search_moments`, and every
+pixel tool (`search_clip`, `focus_clip`, `grab_frames`) takes a `video_id`
+argument. Citations in answers are moment ids. Single-file sessions behave
+exactly as they do today.
+
+## MCP tools
+
+One server, `integrations/mcp_ambient.py`. `--server URL` proxies to the REST
+API above; `--local` runs the same functions in-process on a SQLite index.
+Tool names, arguments and return shapes are identical in both modes.
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `search_moments` | `query`, `collection?`, `video_ids?`, `filter?`, `k=10`, `level=0` | A compact text list: one line per moment with id, label, caption, plus the top transcript snippet. No rerank by default. |
+| `inspect_moment` | `moment_id`, `question` | The VLM's answer about that window, with timestamps. Server mode: a one-turn session. Local mode: calls `focus_clip` directly. |
+| `get_frames` | `moment_id`, `n=6` | MCP image content, each frame labelled with its timestamp. |
+| `get_transcript` | `moment_id` or `video_id` + `start` + `end` | Transcript text with timestamps. |
+| `ingest_video` | `uri_or_path`, `collection?`, `segment_instruction?`, `segment_thinking?`, `metadata?`, `dry_run=false` | The file or import id and status. With `dry_run`, the cost estimate. Reports progress through MCP notifications. |
+| `get_index_status` | `id` (file or import) | Stage statuses and counts. |
+| `list_collections` | | Names, ids, counts. |
+| `list_videos` | `collection?` | Ids, filenames, durations, index status. |
+| `analyze_video` | `question`, `video_id?`, `video_path?`, `collection?`, `session_id?` | Unchanged one-shot delegate to the Ambient agent; now also accepts a collection. |
+
+Resource `ambient://manual`: a short guide for the calling agent. Search
+first, inspect the top candidates before making claims, cite moment ids,
+and estimate before ingesting anything large.
+
+`collection` in MCP tools accepts a name or an id, since agents work from
+names.
+
+## Agreed decisions
+
+All seven were agreed as written; the alternatives are kept for context.
+
+1. **No REST inspect endpoint;** pixel questions go through sessions (MCP
+   `inspect_moment` wraps one). The alternative is a stateless
+   `POST /v1/moments/inspect`.
+2. **`search` requires a scope** (`collection_id` or `video_ids`). The
+   alternative is searching everything when neither is given, which breaks as
+   soon as collections use different embedding models.
+3. **Embedding model is collection-level only,** not overridable per ingest.
+4. **`description_status` kept as an alias for one release,** then removed.
+5. **`max_cost_usd` on imports** is a hard refusal at start, based on the
+   estimate. It is not a running meter that stops mid-import.
+6. **MCP `search_moments` returns compact text,** not JSON, to save the calling
+   agent's context. A `format="json"` argument could be added.
+7. **Deleting a collection keeps its files** by default.
