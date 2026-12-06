@@ -55,7 +55,8 @@ def score_search(pred: dict, gt: dict) -> dict:
     gt_eps = {s["episode_index"] for s in spans}
     return {
         "precision@10": sum(hits) / min(K, len(spans)) if spans else 0.0,   # capped when fewer than 10 correct spans exist
-        "recall@10": len(found) / min(K, len(spans)) if spans else 0.0,   # capped: 10 results can find at most 10 spans
+        # One result can cover several labelled spans, so recall is the share of all spans found.
+        "recall@10": len(found) / len(spans) if spans else 0.0,
         "mrr": 1 / first if first else 0.0,
         "episode_recall@10": len({m["episode_index"] for m, h in zip(moments, hits) if h}) / min(K, len(gt_eps)) if gt_eps else 0.0,
         "returned": len(moments),

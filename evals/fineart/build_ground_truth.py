@@ -26,7 +26,7 @@ for _e in EPISODES:
 # --- Search queries: the answer is a set of labelled spans -------------------
 SEARCH = [
     # id, query text, regex over the subtask label, optional task restriction, what it probes
-    ("q01", "inserting a USB cable into a charger adapter", r"insert.*usb.*adapter", None,
+    ("q01", "inserting a USB cable into a charger adapter", r"insert.*(usb|charger) cable.*charger adapter", None,
      "precise insertion, small objects"),
     ("q02", "stacking one bowl on top of another", r"stack.*bowl", None,
      "common pick-and-place action"),

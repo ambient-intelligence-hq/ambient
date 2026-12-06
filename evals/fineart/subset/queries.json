@@ -7,7 +7,7 @@
    "kind": "search",
    "query": "inserting a USB cable into a charger adapter",
    "probes": "precise insertion, small objects",
-   "rule": "insert.*usb.*adapter",
+   "rule": "insert.*(usb|charger) cable.*charger adapter",
    "ground_truth": {
     "spans": [
      {
@@ -35,16 +35,88 @@
       "label": "Insert the white USB cable into the charger adapter"
      },
      {
+      "episode_index": 34524,
+      "start": 145.89999389648438,
+      "end": 205.6999969482422,
+      "label": "Insert the purple charger cable into the black charger adapter"
+     },
+     {
       "episode_index": 34553,
       "start": 5.199999809265137,
       "end": 67.9000015258789,
       "label": "Insert the white USB cable into the white charger adapter"
      },
      {
+      "episode_index": 34566,
+      "start": 5.400000095367432,
+      "end": 44.400001525878906,
+      "label": "Insert the bottom black charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34566,
+      "start": 44.400001525878906,
+      "end": 49.599998474121094,
+      "label": "Insert the bottom black charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34569,
+      "start": 99.80000305175781,
+      "end": 118.69999694824219,
+      "label": "Insert the black charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34586,
+      "start": 87.4000015258789,
+      "end": 116.0,
+      "label": "Insert the left black charger cable into the purple charger adapter"
+     },
+     {
       "episode_index": 34592,
       "start": 3.700000047683716,
       "end": 46.900001525878906,
       "label": "Insert the USB cable into the charger adapter"
+     },
+     {
+      "episode_index": 34605,
+      "start": 83.69999694824219,
+      "end": 103.5999984741211,
+      "label": "Insert the blue charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34605,
+      "start": 103.5999984741211,
+      "end": 109.0,
+      "label": "Insert the blue charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34609,
+      "start": 114.9000015258789,
+      "end": 154.6999969482422,
+      "label": "Insert the white charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34609,
+      "start": 154.6999969482422,
+      "end": 186.10000610351562,
+      "label": "Insert the black charger cable into the pink charger adapter"
+     },
+     {
+      "episode_index": 34609,
+      "start": 186.10000610351562,
+      "end": 250.39999389648438,
+      "label": "Insert the black charger cable into the pink charger adapter"
+     },
+     {
+      "episode_index": 34623,
+      "start": 2.9000000953674316,
+      "end": 35.5,
+      "label": "Insert the white charger cable into the white charger adapter"
+     },
+     {
+      "episode_index": 34623,
+      "start": 35.5,
+      "end": 110.69999694824219,
+      "label": "Insert the white charger cable into the white charger adapter"
      }
     ]
    }
