@@ -60,7 +60,12 @@ def _normalize_tool_result(raw: Any) -> dict[str, Any]:
 class ToolDispatcher:
     """Dispatches agent tools by name, caching the video description per video_id."""
 
-    def __init__(self, video_id: Optional[str] = None) -> None:
+    def __init__(self, video_id: Optional[str] = None, *, collection_id: Optional[str] = None,
+                 allowed_video_ids: Optional[list[str]] = None) -> None:
+        # Multi-video sessions (a collection, or several files): the model names the
+        # video on each call, restricted to these ids; index tools get the scope.
+        self.collection_id = collection_id
+        self.allowed_video_ids: Optional[set[str]] = set(allowed_video_ids) if allowed_video_ids else None
         # The per-session E2B media box, set by the runner for the "e2b" backend.
         # None for "inprocess".
         self.media_box: Optional[object] = None
@@ -84,6 +89,10 @@ class ToolDispatcher:
         from ambient.tools import TOOL_REGISTRY  # lazy: keep import cost off boot path
 
         func = TOOL_REGISTRY.get(name)
+        multi = self.collection_id is not None or self.allowed_video_ids is not None
+        if func is None and multi:
+            from ambient.tools.index_tools import INDEX_TOOL_REGISTRY
+            func = INDEX_TOOL_REGISTRY.get(name)
         if func is None:
             yield ToolEvent(
                 type="failed",
@@ -113,7 +122,25 @@ class ToolDispatcher:
             # model-supplied value only when we have no session id (older callers).
             if self.session_video_id and "video_id" in func_args:
                 tool_input["video_id"] = self.session_video_id
+            elif multi and "video_id" in func_args and tool_input.get("video_id"):
+                # Models often pass a moment id; keep only the video part.
+                vid = str(tool_input["video_id"]).split("@", 1)[0].strip()
+                if self.allowed_video_ids is not None and vid not in self.allowed_video_ids:
+                    raise ValueError(f"video {vid!r} is not in this session; use list_videos or "
+                                     f"search_moments to find valid video ids")
+                tool_input["video_id"] = vid
             video_id = tool_input.get("video_id")
+
+            from ambient.tools.index_tools import INLINE
+            if name in INLINE:
+                # Index tools are async and use the server loop's DB pool: await inline.
+                tool_input["collection_id"] = self.collection_id
+                tool_input["scope_video_ids"] = (sorted(self.allowed_video_ids)
+                                                 if self.allowed_video_ids and not self.collection_id else None)
+                raw = await func(**{k: v for k, v in tool_input.items() if k in func_args})
+                yield ToolEvent(type="result", tool_use_id=tool_use_id, name=name,
+                                data=_normalize_tool_result(raw))
+                return
 
             # Inject the cached video description for tools that accept it. Skip it
             # when the call targets an external video_path: the cached description is

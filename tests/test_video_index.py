@@ -287,6 +287,27 @@ class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
             shutil.rmtree(root, ignore_errors=True)
 
 
+class TestDispatcherScope(unittest.IsolatedAsyncioTestCase):
+    async def test_multi_video_validation(self):
+        from ambient.server.sandbox.dispatcher import ToolDispatcher
+        seen = {}
+
+        async def fake_tool(video_id: str, start_time: float, end_time: float):
+            seen["video_id"] = video_id
+            return "ok"
+
+        d = ToolDispatcher(None, allowed_video_ids=["vid_a", "vid_b"])
+        with mock.patch.dict("ambient.tools.TOOL_REGISTRY", {"fake": fake_tool}):
+            events = [e async for e in d.call_tool("t1", "fake", {"video_id": "vid_b@3.0-9.0",
+                                                                  "start_time": 3, "end_time": 9})]
+            self.assertEqual(events[-1].type, "result")
+            self.assertEqual(seen["video_id"], "vid_b")
+            events = [e async for e in d.call_tool("t2", "fake", {"video_id": "vid_zzz", "start_time": 0,
+                                                                  "end_time": 1})]
+            self.assertEqual(events[-1].type, "failed")
+            self.assertIn("not in this session", events[-1].data["message"])
+
+
 @unittest.skipUnless(os.environ.get("INDEX_TEST_PG_DSN"), "set INDEX_TEST_PG_DSN to a pgvector database")
 class TestPostgresIndex(unittest.IsolatedAsyncioTestCase):
     async def test_roundtrip(self):

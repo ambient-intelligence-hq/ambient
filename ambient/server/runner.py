@@ -192,6 +192,18 @@ def _normalize_for_openai(messages: list[dict]) -> list[dict]:
     return out
 
 
+_MULTI_VIDEO_PROMPT = """## Working across many videos
+This session covers a collection of videos, not one. Every video tool call must name
+its `video_id`.
+- search_moments finds candidate moments (ids look like `<video_id>@<start>-<end>`)
+  from an index of captions and frames. Captions can be wrong or miss things.
+- list_videos lists the videos with their metadata (use it for counts and ids);
+  get_segments gives one video's indexed timeline.
+- Inspect candidates with focus_clip / grab_frames before relying on them, and cite
+  the moment ids (`<video_id>@<start>-<end>`) your answer rests on.
+"""
+
+
 class SessionRunner:
     def __init__(
         self,
@@ -210,8 +222,15 @@ class SessionRunner:
         base_url: Optional[str] = None,
         api_key: Optional[str] = None,
         run_budget: Optional[dict] = None,
+        collection_id: Optional[str] = None,
+        video_ids: Optional[list[str]] = None,
     ):
         self.session_id = session_id
+        # Multi-video sessions (a collection, or several files) search the index
+        # and name the video on each tool call; single-video sessions are unchanged.
+        self.collection_id = collection_id
+        self.scope_video_ids = list(video_ids or [])
+        self.multi = bool(collection_id) or len(self.scope_video_ids) > 1
         # Per-run spend caps (0 = none); see settings.max_tool_calls_per_run.
         budget = run_budget or {}
         self.max_tool_calls_per_run = int(budget.get("max_tool_calls_per_run",
@@ -221,7 +240,7 @@ class SessionRunner:
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
         self._budget_warned = False
-        self.video_id = video_id
+        self.video_id = None if self.multi else video_id
         self.video_description = None
         # "agent" -> multi-step tool loop; "fast" -> single dense-frame vision call.
         self.mode = mode
@@ -246,7 +265,13 @@ class SessionRunner:
         # backend. For "e2b" the runner owns a per-session media sandbox and
         # hands it to the dispatcher. The dispatcher forces this session's video_id
         # onto every tool call (the model can't be trusted to echo the opaque id).
-        self._dispatcher = ToolDispatcher(video_id=self.video_id)
+        self._dispatcher = ToolDispatcher(video_id=self.video_id, collection_id=collection_id,
+                                          allowed_video_ids=self.scope_video_ids or None)
+        if self.multi:
+            from ambient.tools.index_tools import INDEX_TOOLS
+            self.tools = INDEX_TOOLS + [t for t in TOOLS]
+        else:
+            self.tools = TOOLS
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box
@@ -297,6 +322,8 @@ class SessionRunner:
             system = get_system_prompt(model_modalities)
         # A per-agent system prompt (agents.create system=...) is appended as the
         # task, keeping the mode's base (tools / frame instructions + answering).
+        if self.multi:
+            system = f"{system}\n\n{_MULTI_VIDEO_PROMPT}"
         if self.agent_system:
             system = f"{system}\n\n## Task\n{self.agent_system}"
         return [{"role": "system", "content": system}]
@@ -366,7 +393,7 @@ class SessionRunner:
         # Resolve the video description in the background: the session is ready to
         # take input as soon as the sandbox boots. `_run_until_done` injects the
         # description into the conversation once it lands.
-        if not self_video_analysis_enabled(self.model):
+        if not self_video_analysis_enabled(self.model) and not self.multi:
             self._maybe_start_description()
 
         boot_ms = int((time.monotonic() - t0) * 1000)
@@ -525,7 +552,8 @@ class SessionRunner:
 
         if len(self.messages) == 1:
             attach_video_description = not self_video_analysis_enabled(self.model)
-            seed = await self._build_seed_text(attach_video_description)
+            seed = (await self._build_multi_seed_text() if self.multi
+                    else await self._build_seed_text(attach_video_description))
             self.messages.append({"role": "user", "content": [{"type": "text", "text": seed}]})
         self.messages.append({"role": "user", "content": [{"type": "text", "text": text}]})
         # Persist the user turn up front so a rehydrating worker sees it even if
@@ -572,7 +600,7 @@ class SessionRunner:
         # Ground the first answer in the description: wait (bounded) for it before
         # the first LLM call. Session readiness is unaffected; only this run waits,
         # and only until the description lands or the timeout elapses.
-        if settings.first_turn_wait_for_description and not self._description_injected():
+        if settings.first_turn_wait_for_description and not self.multi and not self._description_injected():
             await self._emit("tool.progress", {
                 "run_id": run_id,
                 "turn": 1,
@@ -592,7 +620,7 @@ class SessionRunner:
             # decides video_url vs sampled frames per the AGENT endpoint's capability
             # (openrouter_providers.json). Skipped on follow-ups/rehydration — the context
             # is already in the persisted messages.
-            if self_video_analysis_enabled(self.model) and not self._has_video_context():
+            if self_video_analysis_enabled(self.model) and not self.multi and not self._has_video_context():
                 await self._emit("tool.progress", {
                     "run_id": run_id,
                     "turn": 1,
@@ -743,7 +771,7 @@ class SessionRunner:
                 async for chunk in stream_chat_completion(
                     model=model,
                     messages=prepared,
-                    tools=TOOLS,
+                    tools=self.tools,
                     base_url=self.base_url,
                     api_key=self.api_key,
                 ):
@@ -1304,6 +1332,28 @@ class SessionRunner:
 
     # --- helpers ----------------------------------------------------------
 
+    async def _build_multi_seed_text(self) -> str:
+        """First-turn context for a collection / multi-video session: what is in
+        scope and how to work across it (no per-video description)."""
+        lines = []
+        if self.collection_id:
+            lines.append(f"Collection: {self.collection_id}")
+        n = len(self.scope_video_ids)
+        lines.append(f"Videos in scope: {n}" if n else "Videos in scope: every indexed video in the collection")
+        try:
+            from ambient.index.runtime import get_index
+            videos = await get_index().list_videos(self.collection_id)
+            if self.scope_video_ids:
+                allowed = set(self.scope_video_ids)
+                videos = [v for v in videos if v["video_id"] in allowed]
+            keys = sorted({k for v in videos for k in (v.get("metadata") or {}) if k != "path"})
+            total = sum(v.get("duration_s") or 0 for v in videos)
+            lines.append(f"Indexed videos: {len(videos)}, total {total / 60:.1f} min. Metadata keys: "
+                         f"{', '.join(keys) or 'none'}.")
+        except Exception as exc:  # noqa: BLE001 - the tools still work without this summary
+            log.warning("multi-video seed summary failed: %s", exc)
+        return "\n".join(lines)
+
     async def _build_seed_text(self, attach_video_description: bool = False) -> str:
         """First-turn context. Uses the full description if it's already resolved,
         otherwise a metadata-only seed so the turn never blocks on ingestion."""
@@ -1414,7 +1464,7 @@ class SessionRunner:
         waits cleanly instead. Non-youtube sources (direct uploads) are ready
         immediately. `on_wait` (if given) is awaited once, only when we actually
         have to block. Cached after the first success."""
-        if self._source_ready:
+        if self._source_ready or self.multi:
             return
         try:
             rec = await self.store.get_file(self.video_id)

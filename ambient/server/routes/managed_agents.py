@@ -576,6 +576,37 @@ async def _resolve_agent_ref(agent: Any, store) -> Optional[dict]:
     return await store.get_agent(agent_id)
 
 
+async def _multi_scope_from_request(body: dict, store) -> tuple[Optional[str], list[str]]:
+    """(collection_id, video_ids) for collection / multi-file sessions.
+
+    A {"type": "collection", "collection_id": ...} resource (or metadata
+    collection_id) scopes the session to that collection's indexed videos.
+    Several {"type": "file"} resources scope it to those videos."""
+    from ambient.index.runtime import _STATE
+    meta = body.get("metadata") or {}
+    col_ref = meta.get("collection_id")
+    file_ids: list[str] = []
+    for r in body.get("resources") or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("type") == "collection":
+            col_ref = r.get("collection_id") or r.get("id") or r.get("name")
+        elif r.get("type") == "file" and r.get("file_id"):
+            file_ids.append(r["file_id"])
+    if col_ref:
+        index = _STATE.get("index")
+        if index is None:
+            raise bad_request("collection sessions need the video index (INDEX_ENABLED=true)")
+        col = await index.get_collection(col_ref)
+        if col is None:
+            raise not_found("collection", col_ref)
+        files = await store.find_files(collection_id=col["id"], limit=100000)
+        return col["id"], [f["video_id"] for f in files]
+    if len(file_ids) > 1:
+        return None, file_ids
+    return None, file_ids
+
+
 async def _video_id_from_request(body: dict, store) -> Optional[str]:
     """Where the video lives in the Managed Agents shape.
 
@@ -687,9 +718,14 @@ async def build_session_record(body: dict, store) -> dict:
         raise bad_request("session.agent must reference an existing agent (call agents.create first)")
     environment_id = body.get("environment_id") or DEFAULT_ENV_ID
     
-    video_id = await _video_id_from_request(body, store)
-    if not video_id:
-        raise bad_request("video_id is required: pass metadata={'video_id': '...'} or a resource carrying it")
+    collection_id, video_ids = await _multi_scope_from_request(body, store)
+    if collection_id or len(video_ids) > 1:
+        video_id = None
+    else:
+        video_id = video_ids[0] if video_ids else await _video_id_from_request(body, store)
+    if not video_id and not collection_id and not video_ids:
+        raise bad_request("video_id is required: pass metadata={'video_id': '...'}, a file resource, "
+                          "several file resources, or a {'type': 'collection'} resource")
 
     model = _model_id(agent_rec.get("model"))
     session_id = _new_id("ses")
@@ -721,10 +757,15 @@ async def build_session_record(body: dict, store) -> dict:
     }
     ma_agent = {"type": "agent", "id": agent_rec["id"], "version": agent_rec["version"]}
     mode = _mode_from_agent(agent_rec, meta)
+    multi = bool(collection_id) or len(video_ids) > 1
+    if multi and mode != "agent":
+        raise bad_request("collection and multi-video sessions support mode='agent' only")
     return {
         "session_id": session_id,
         "status": "created",
         "video_id": video_id,
+        "collection_id": collection_id,
+        "video_ids": video_ids if multi else None,
         "model": model,
         "mode": mode,
         "agent_system": agent_rec.get("system"),
@@ -759,6 +800,8 @@ async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> 
     runner = SessionRunner(
         session_id=record["session_id"],
         video_id=record["video_id"],
+        collection_id=record.get("collection_id"),
+        video_ids=record.get("video_ids"),
         model=record["model"],
         max_turns_per_run=record["max_turns_per_run"],
         run_budget=record.get("run_budget"),
@@ -856,6 +899,8 @@ async def _get_or_rehydrate_runner(session_id: str, request: Request) -> Optiona
     runner = SessionRunner(
         session_id=session_id,
         video_id=record["video_id"],
+        collection_id=record.get("collection_id"),
+        video_ids=record.get("video_ids"),
         model=record["model"],
         max_turns_per_run=record["max_turns_per_run"],
         run_budget=record.get("run_budget"),
