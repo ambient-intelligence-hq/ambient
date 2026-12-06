@@ -201,6 +201,12 @@ its `video_id`.
   get_segments gives one video's indexed timeline.
 - Inspect candidates with focus_clip / grab_frames before relying on them, and cite
   the moment ids (`<video_id>@<start>-<end>`) your answer rests on.
+- Some collections record one event from several cameras (videos sharing metadata
+  such as an episode, with different `camera` values). Treat them as views of the
+  same event: close or wrist views show hand-object detail that overhead views often
+  miss. Evidence seen clearly in any view counts; do not reject one view's evidence
+  only because another view does not show it. When views disagree, inspect the view
+  closest to the action. search_moments(group_by=...) folds views into one result.
 """
 
 
