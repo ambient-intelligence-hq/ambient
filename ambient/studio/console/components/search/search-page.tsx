@@ -1,0 +1,708 @@
+"use client";
+
+import { DownloadIcon, Loader2Icon, SearchIcon, XIcon } from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import {
+  type ChangeEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import useSWR from "swr";
+import { PageHeader } from "@/components/library/page-header";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
+import type {
+  Collection,
+  CollectionVideosPage,
+  IndexCapabilities,
+  MetadataFacets,
+  Moment,
+} from "@/lib/ambient/index-types";
+import { MomentPreview } from "./moment-preview";
+import { ResultCard } from "./result-card";
+
+const ALL = "all";
+const PAGE = 10;
+// Metadata keys with at most this many values get a pick list; others a text box.
+const MAX_LIST_VALUES = 12;
+
+type Params = {
+  q: string;
+  collection: string;
+  filter: Record<string, string>;
+  fold: boolean;
+  rerank: boolean;
+  k: number;
+};
+
+function readParams(sp: URLSearchParams): Params {
+  const filter: Record<string, string> = {};
+  for (const [key, value] of sp.entries()) {
+    if (key.startsWith("f.") && value) {
+      filter[key.slice(2)] = value;
+    }
+  }
+  return {
+    collection: sp.get("collection") ?? "",
+    filter,
+    fold: sp.get("fold") !== "0",
+    k: Math.min(50, Math.max(PAGE, Number(sp.get("k")) || PAGE)),
+    q: sp.get("q") ?? "",
+    rerank: sp.get("rerank") === "1",
+  };
+}
+
+function writeParams(p: Params): string {
+  const sp = new URLSearchParams();
+  if (p.q) {
+    sp.set("q", p.q);
+  }
+  if (p.collection) {
+    sp.set("collection", p.collection);
+  }
+  for (const [k, v] of Object.entries(p.filter)) {
+    sp.set(`f.${k}`, v);
+  }
+  if (!p.fold) {
+    sp.set("fold", "0");
+  }
+  if (p.rerank) {
+    sp.set("rerank", "1");
+  }
+  if (p.k !== PAGE) {
+    sp.set("k", String(p.k));
+  }
+  return sp.toString();
+}
+
+// The old engine's listing has no `facets`; build them from the rows.
+function facetsOf(page?: CollectionVideosPage): MetadataFacets {
+  if (!page) {
+    return {};
+  }
+  if (page.facets) {
+    return page.facets;
+  }
+  const counts: Record<string, Map<string, number>> = {};
+  for (const v of page.data) {
+    for (const [k, val] of Object.entries(v.metadata ?? {})) {
+      if (k === "path" || val === null || typeof val === "object") {
+        continue;
+      }
+      counts[k] ??= new Map();
+      counts[k].set(String(val), (counts[k].get(String(val)) ?? 0) + 1);
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(counts).map(([k, m]) => [
+      k,
+      {
+        count: [...m.values()].reduce((a, b) => a + b, 0),
+        distinct: m.size,
+        values: [...m.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([value, count]) => ({ count, value })),
+      },
+    ])
+  );
+}
+
+type SearchResult = { moments: Moment[]; pending: number; ms: number };
+
+// One collection: a single engine search. All collections: the same query in
+// each indexed collection, merged by fused score (RRF scores depend only on
+// ranks, so they compare across collections). Rerank is always explicit: the
+// engine reranks by default when it has a reranker, which costs money per query.
+async function runSearch(
+  p: Params,
+  collections: Collection[],
+  foldKey: string | null
+): Promise<SearchResult> {
+  const t0 = performance.now();
+  const base = {
+    filter: Object.keys(p.filter).length ? p.filter : null,
+    group_by: foldKey ?? undefined,
+    k: p.k,
+    query: p.q,
+    rerank: p.rerank,
+  };
+  if (p.collection !== ALL) {
+    const r = await indexApi.search({ ...base, collection_id: p.collection });
+    return {
+      moments: r.data,
+      ms: performance.now() - t0,
+      pending: r.pending_files,
+    };
+  }
+  const targets = collections.filter((c) => c.counts.indexed > 0);
+  const results = await Promise.allSettled(
+    targets.map((c) =>
+      indexApi.search({ ...base, collection_id: c.id, filter: null })
+    )
+  );
+  const ok = results.flatMap((r) =>
+    r.status === "fulfilled" ? [r.value] : []
+  );
+  if (ok.length === 0 && results.length > 0) {
+    throw (results[0] as PromiseRejectedResult).reason;
+  }
+  return {
+    moments: ok
+      .flatMap((r) => r.data)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, p.k),
+    ms: performance.now() - t0,
+    pending: ok.reduce((n, r) => n + r.pending_files, 0),
+  };
+}
+
+export function SearchPage() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const sp = useSearchParams();
+  const params = useMemo(
+    () => readParams(new URLSearchParams(sp.toString())),
+    [sp]
+  );
+  const setParams = useCallback(
+    (next: Partial<Params>) => {
+      const qs = writeParams({ ...params, ...next });
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    },
+    [params, pathname, router]
+  );
+
+  const { data: colData } = useSWR<{ data: Collection[] }>(
+    indexPath("collections"),
+    indexFetcher
+  );
+  const collections = useMemo(
+    () => (colData?.data ?? []).filter((c) => c.counts.files > 0),
+    [colData]
+  );
+  // No collection in the URL: the first one with indexed videos.
+  useEffect(() => {
+    if (!params.collection && collections.length) {
+      const first =
+        collections.find((c) => c.counts.indexed > 0) ?? collections[0];
+      setParams({ collection: first.id });
+    }
+  }, [params.collection, collections, setParams]);
+
+  const single =
+    params.collection && params.collection !== ALL ? params.collection : null;
+  const current = collections.find((c) => c.id === single);
+  const { data: videos } = useSWR<CollectionVideosPage>(
+    single
+      ? indexPath(`collections/${encodeURIComponent(single)}/videos`, {
+          limit: 1,
+        })
+      : null,
+    indexFetcher
+  );
+  const facets = useMemo(() => facetsOf(videos), [videos]);
+  const { data: caps } = useSWR<IndexCapabilities>(
+    indexPath("index/capabilities"),
+    indexFetcher,
+    { shouldRetryOnError: false }
+  );
+
+  // Fold views when the collection records one event from several cameras.
+  const canFold =
+    params.collection === ALL ||
+    ((facets.camera?.distinct ?? 0) > 1 && "episode_index" in facets);
+  const foldKey = canFold && params.fold ? "episode_index" : null;
+
+  const ready = Boolean(
+    params.q &&
+      params.collection &&
+      (params.collection !== ALL || collections.length)
+  );
+  const result = useSWR<SearchResult>(
+    ready ? ["search", writeParams(params), foldKey, collections.length] : null,
+    () => runSearch(params, collections, foldKey),
+    { keepPreviousData: true, revalidateOnFocus: false }
+  );
+  const moments = result.data?.moments ?? [];
+
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [extra, setExtra] = useState<Moment | null>(null);
+  const [selected, setSelected] = useState<Map<string, Moment>>(new Map());
+  const open =
+    (extra && extra.moment_id === openId ? extra : null) ??
+    moments.find((m) => m.moment_id === openId) ??
+    moments[0] ??
+    null;
+
+  const onOpen = useCallback((m: Moment) => {
+    setOpenId(m.moment_id);
+    setExtra(null);
+  }, []);
+  // A neighbour segment or another camera view: fetched, then shown as a moment.
+  const onOpenMoment = useCallback(
+    async (id: string) => {
+      const known = moments.find((m) => m.moment_id === id);
+      if (known) {
+        onOpen(known);
+        return;
+      }
+      const d = await indexApi.moment(id);
+      const from = open;
+      setExtra({
+        caption: d.caption,
+        collection_id: from?.collection_id ?? null,
+        end: d.end,
+        label: d.label,
+        metadata: d.metadata,
+        moment_id: d.moment_id,
+        score: 0,
+        start: d.start,
+        transcript_snippet: null,
+        type: "moment",
+        video_id: d.video_id,
+        why: from?.why.also?.includes(id)
+          ? {
+              also: [
+                from.moment_id,
+                ...(from.why.also ?? []).filter((x) => x !== id),
+              ],
+            }
+          : {},
+      });
+      setOpenId(d.moment_id);
+    },
+    [moments, onOpen, open]
+  );
+  const onToggleSelect = useCallback((m: Moment) => {
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (next.has(m.moment_id)) {
+        next.delete(m.moment_id);
+      } else {
+        next.set(m.moment_id, m);
+      }
+      return next;
+    });
+  }, []);
+  const clearSelection = useCallback(() => setSelected(new Map()), []);
+  const exportSelection = useCallback(() => {
+    const blob = new Blob([JSON.stringify([...selected.values()], null, 2)], {
+      type: "application/json",
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "moments.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }, [selected]);
+
+  const names = useMemo(
+    () => new Map(collections.map((c) => [c.id, c.name])),
+    [collections]
+  );
+
+  return (
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 py-5 md:px-7">
+      <PageHeader title="Search" />
+      <SearchBar
+        collection={params.collection}
+        collections={collections}
+        initialQuery={params.q}
+        onSubmit={(q, collection) =>
+          setParams({
+            collection,
+            filter: collection === params.collection ? params.filter : {},
+            k: PAGE,
+            q,
+          })
+        }
+      />
+
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-3 pb-5 text-[13px]">
+        <span className="text-muted-foreground">
+          {result.isLoading || result.isValidating ? (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2Icon className="size-3.5 animate-spin" /> Searching…
+            </span>
+          ) : result.data ? (
+            `${moments.length} moments in ${(result.data.ms / 1000).toFixed(1)} s`
+          ) : null}
+          {current
+            ? ` · ${current.counts.indexed.toLocaleString()} of ${current.counts.files.toLocaleString()} videos indexed`
+            : params.collection === ALL
+              ? ` · ${collections.length} collections`
+              : ""}
+          {result.data?.pending
+            ? ` · ${result.data.pending} still indexing`
+            : ""}
+        </span>
+        <span className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-1">
+          {canFold ? (
+            <LabeledCheck
+              checked={params.fold}
+              label="One result per episode (fold camera views)"
+              onChange={(fold) => setParams({ fold })}
+            />
+          ) : null}
+          {caps?.rerank.available ? (
+            <LabeledCheck
+              checked={params.rerank}
+              label="Rerank (slower, costs per search)"
+              onChange={(rerank) => setParams({ rerank })}
+            />
+          ) : null}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-start gap-5 pb-24">
+        <Filters
+          allMode={params.collection === ALL}
+          facets={facets}
+          filter={params.filter}
+          onChange={(filter) => setParams({ filter, k: PAGE })}
+        />
+
+        <section
+          aria-label="Results"
+          className="flex min-w-0 flex-[999_1_380px] flex-col gap-3"
+        >
+          {result.error ? (
+            <Card className="items-center gap-2 px-6 py-12 text-center">
+              <p className="font-medium">Search failed</p>
+              <p className="max-w-md text-muted-foreground text-sm">
+                {(result.error as Error).message}
+              </p>
+            </Card>
+          ) : params.q ? (
+            result.isLoading && !result.data ? (
+              [0, 1, 2, 3].map((i) => (
+                <Skeleton className="h-[158px] rounded-2xl" key={i} />
+              ))
+            ) : moments.length === 0 ? (
+              <Card className="items-center gap-2 px-6 py-14 text-center">
+                <p className="font-medium">No moments found</p>
+                <p className="max-w-md text-muted-foreground text-sm">
+                  Try other words
+                  {Object.keys(params.filter).length
+                    ? " or clear a filter"
+                    : ""}
+                  .
+                </p>
+              </Card>
+            ) : (
+              <>
+                {moments.map((m, i) => (
+                  <ResultCard
+                    collectionName={
+                      params.collection === ALL
+                        ? names.get(m.collection_id ?? "")
+                        : undefined
+                    }
+                    key={m.moment_id}
+                    moment={m}
+                    onOpen={onOpen}
+                    onToggleSelect={onToggleSelect}
+                    open={open?.moment_id === m.moment_id}
+                    rank={i + 1}
+                    selected={selected.has(m.moment_id)}
+                  />
+                ))}
+                {moments.length >= params.k && params.k < 50 ? (
+                  <Button
+                    className="h-10 self-center rounded-xl px-4"
+                    onClick={() =>
+                      setParams({ k: Math.min(50, params.k + PAGE) })
+                    }
+                    variant="outline"
+                  >
+                    Show more
+                  </Button>
+                ) : null}
+              </>
+            )
+          ) : (
+            <Card className="items-center gap-2 px-6 py-14 text-center">
+              <SearchIcon className="size-5 text-muted-foreground" />
+              <p className="font-medium">Search for a moment</p>
+              <p className="max-w-md text-muted-foreground text-sm">
+                Describe an action, an object or something said, for example
+                “closing a zip bag”.
+              </p>
+            </Card>
+          )}
+        </section>
+
+        {open ? (
+          <div className="flex min-w-0 flex-[1_1_320px] lg:sticky lg:top-4 lg:max-w-[400px]">
+            <div className="w-full">
+              <MomentPreview moment={open} onOpenMoment={onOpenMoment} />
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Portalled: SidebarInset has a transform, which would pin a fixed bar
+          to the page instead of the window. */}
+      {selected.size > 0 && typeof document !== "undefined"
+        ? createPortal(
+            <div className="-translate-x-1/2 fixed bottom-4 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-3 rounded-2xl bg-foreground py-2.5 pr-3 pl-5 text-background shadow-[var(--shadow-float)]">
+              <span className="font-medium text-sm">
+                {selected.size} moment{selected.size > 1 ? "s" : ""} selected
+              </span>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="flex">
+                    <Button
+                      className="h-10 rounded-xl bg-background text-foreground hover:bg-background/90"
+                      disabled
+                    >
+                      Ask the agent about these
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  Collection chats are the next step
+                </TooltipContent>
+              </Tooltip>
+              <Button
+                className="h-10 rounded-xl border-background/30 bg-transparent text-background hover:bg-background/10 hover:text-background"
+                onClick={exportSelection}
+                variant="outline"
+              >
+                <DownloadIcon />
+                Export JSON
+              </Button>
+              <Button
+                className="h-10 rounded-xl text-background/80 hover:bg-background/10 hover:text-background"
+                onClick={clearSelection}
+                variant="ghost"
+              >
+                <XIcon />
+                Clear
+              </Button>
+            </div>,
+            document.body
+          )
+        : null}
+    </div>
+  );
+}
+
+function SearchBar({
+  collections,
+  collection,
+  initialQuery,
+  onSubmit,
+}: {
+  collections: Collection[];
+  collection: string;
+  initialQuery: string;
+  onSubmit: (q: string, collection: string) => void;
+}) {
+  const [q, setQ] = useState(initialQuery);
+  useEffect(() => setQ(initialQuery), [initialQuery]);
+  const submit = useCallback(
+    (e: FormEvent) => {
+      e.preventDefault();
+      onSubmit(q.trim(), collection);
+    },
+    [collection, onSubmit, q]
+  );
+  const onChange = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => setQ(e.target.value),
+    []
+  );
+  const onCollection = useCallback(
+    (value: string) => onSubmit(q.trim(), value),
+    [onSubmit, q]
+  );
+  return (
+    <form className="flex flex-wrap gap-2" onSubmit={submit}>
+      <Select onValueChange={onCollection} value={collection || undefined}>
+        <SelectTrigger
+          aria-label="Collection"
+          className="h-12! min-w-48 rounded-xl bg-card font-medium"
+        >
+          <SelectValue placeholder="Collection" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>All collections</SelectItem>
+          {collections.map((c) => (
+            <SelectItem key={c.id} value={c.id}>
+              {c.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <label className="flex h-12 min-w-0 flex-[1_1_320px] items-center gap-2.5 rounded-xl border bg-card px-3.5 shadow-[var(--shadow-composer)] focus-within:ring-[3px] focus-within:ring-ring/30">
+        <SearchIcon
+          aria-hidden="true"
+          className="size-[18px] shrink-0 text-muted-foreground"
+        />
+        <input
+          aria-label="Search moments"
+          className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
+          onChange={onChange}
+          placeholder="Describe a moment, e.g. closing a zip bag"
+          value={q}
+        />
+      </label>
+      <Button className="h-12 rounded-xl px-5" type="submit">
+        Search
+      </Button>
+    </form>
+  );
+}
+
+function LabeledCheck({
+  checked,
+  label,
+  onChange,
+}: {
+  checked: boolean;
+  label: string;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-foreground/80">
+      <Checkbox
+        checked={checked}
+        onCheckedChange={(v) => onChange(v === true)}
+      />
+      {label}
+    </label>
+  );
+}
+
+function Filters({
+  facets,
+  filter,
+  allMode,
+  onChange,
+}: {
+  facets: MetadataFacets;
+  filter: Record<string, string>;
+  allMode: boolean;
+  onChange: (f: Record<string, string>) => void;
+}) {
+  const keys = Object.entries(facets).filter(([, f]) => f.distinct > 1);
+  const set = (key: string, value: string | null) => {
+    const next = { ...filter };
+    if (value) {
+      next[key] = value;
+    } else {
+      delete next[key];
+    }
+    onChange(next);
+  };
+  return (
+    <aside
+      aria-label="Filters"
+      className="flex w-full flex-col gap-5 text-[13px] lg:w-48"
+    >
+      {allMode ? (
+        <p className="text-muted-foreground text-xs">
+          Pick one collection to filter by its metadata.
+        </p>
+      ) : keys.length === 0 ? (
+        <p className="text-muted-foreground text-xs">
+          No metadata to filter by.
+        </p>
+      ) : (
+        <>
+          {keys.map(([key, f]) =>
+            f.distinct <= MAX_LIST_VALUES ? (
+              <fieldset className="flex min-w-0 flex-col gap-0.5" key={key}>
+                <legend className="pb-1.5 font-semibold capitalize">
+                  {key.replaceAll("_", " ")}
+                </legend>
+                {f.values.map(({ value, count }) => (
+                  <label
+                    className="flex min-h-8 cursor-pointer items-center gap-2"
+                    key={value}
+                  >
+                    <Checkbox
+                      checked={filter[key] === value}
+                      onCheckedChange={(v) =>
+                        set(key, v === true ? value : null)
+                      }
+                    />
+                    <span className="min-w-0 flex-1 truncate" title={value}>
+                      {value}
+                    </span>
+                    <span className="text-muted-foreground tabular-nums">
+                      {count}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            ) : (
+              <TextFilter
+                key={key}
+                label={key.replaceAll("_", " ")}
+                onChange={(v) => set(key, v)}
+                value={filter[key] ?? ""}
+              />
+            )
+          )}
+          <p className="text-muted-foreground text-xs">
+            Filters come from the metadata saved on each video.
+          </p>
+        </>
+      )}
+    </aside>
+  );
+}
+
+function TextFilter({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string | null) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <form
+      className="flex flex-col gap-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onChange(draft.trim() || null);
+      }}
+    >
+      <label className="font-semibold capitalize" htmlFor={`f-${label}`}>
+        {label}
+      </label>
+      <input
+        className="h-9 w-full rounded-lg border bg-card px-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30"
+        id={`f-${label}`}
+        onBlur={() => onChange(draft.trim() || null)}
+        onChange={(e) => setDraft(e.target.value)}
+        placeholder="Any"
+        value={draft}
+      />
+    </form>
+  );
+}
