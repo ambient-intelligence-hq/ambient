@@ -196,6 +196,14 @@ class ImportRunner:
                 raise LookupError(f"collection {body.get('collection_id')!r} not found")
         recipe = {**((base or {}).get("index") or {}), **(body.get("index") or {})}
         cfg = IndexConfig.from_dict(collection_index({"index": recipe}))
+        if not body.get("uri"):
+            # Uploads and YouTube links: no source to list, only their durations
+            # (null where unknown; the estimate assumes the median, else 120 s).
+            durations = [float(d) if isinstance(d, (int, float)) and d > 0 else None
+                         for d in body.get("durations") or []]
+            return {"type": "import_preview", "uri": None, "detected": None,
+                    "counts": {"listed": len(durations)}, "estimate": estimate(durations, cfg),
+                    "index": cfg.to_dict(), "metadata": {}, "sample": []}
         connector, refs, durations = await self._list(body)
         return {"type": "import_preview", "uri": body["uri"], "detected": getattr(connector, "detected", None),
                 "counts": {"listed": len(refs)}, "estimate": estimate(durations, cfg),

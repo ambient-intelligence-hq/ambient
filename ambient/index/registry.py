@@ -91,6 +91,7 @@ def capabilities() -> dict[str, Any]:
         "rerank": {"available": rerank not in ("", "none", "off"), "provider": rerank or None,
                    "model": settings.rerank_model if rerank not in ("", "none", "off") else None},
         "collection_keys": list(COLLECTION_INDEX_KEYS), "ingest_override_keys": list(INGEST_OVERRIDE_KEYS),
+        "index_concurrency": settings.index_concurrency,  # videos indexed at once per worker
     }
 
 

@@ -247,12 +247,17 @@ async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> d
 async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     """Preview an import without saving anything: what the source holds (count,
     detected format, metadata values) and what indexing it would cost. ``index`` may
-    carry any collection setting, so a recipe can be priced before its collection exists."""
+    carry any collection setting, so a recipe can be priced before its collection exists.
+    Without a ``uri`` (uploads, YouTube links) pass ``durations`` to price those videos."""
     runner = request.app.state.imports
     if runner is None:
         raise APIError(503, "index_disabled", "the video index is disabled")
-    if not isinstance(body.get("uri"), str) or not body["uri"].strip():
-        raise bad_request("uri is required (file://, s3://, r2://, gs://, hf://, lerobot://)")
+    has_uri = isinstance(body.get("uri"), str) and body["uri"].strip()
+    if not has_uri and not isinstance(body.get("durations"), list):
+        raise bad_request("uri (file://, s3://, r2://, gs://, hf://, lerobot://) or durations "
+                          "(seconds per video, null where unknown) is required")
+    if not has_uri and len(body["durations"]) > 10000:
+        raise bad_request("at most 10000 durations")
     _clean_index(body.get("index"))
     try:
         return await runner.preview(body)

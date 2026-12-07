@@ -446,6 +446,20 @@ class TestImportPreview(unittest.IsolatedAsyncioTestCase):
         out = await call({}, limit=1)
         self.assertEqual((out["total"], out["has_more"], out["data"][0]["index_seconds"]), (4, True, 3.0))
 
+    async def test_preview_from_durations(self):
+        from ambient.server.indexing import ImportRunner
+        tmp = tempfile.mkdtemp()
+        try:
+            index = SqliteSegmentIndex(os.path.join(tmp, "idx.sqlite"))
+            await index.connect()
+            out = await ImportRunner(store=None, index=index, ingest=None).preview(
+                {"durations": [60, None, "x"], "index": {"segmenter": "fixed"}})
+            self.assertEqual(out["counts"]["listed"], 3)
+            self.assertEqual(out["estimate"]["duration_s"], 180.0)  # unknowns take the median
+            await index.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_capabilities(self):
         from ambient.index.registry import capabilities
         caps = capabilities()
@@ -456,6 +470,7 @@ class TestImportPreview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("rerank", caps)
         self.assertIn("frames", caps["embedding"]["inputs"])
         self.assertNotIn("api_key", json.dumps(caps))
+        self.assertGreater(caps["index_concurrency"], 0)
 
 
 class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
@@ -494,6 +509,7 @@ class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
             refs = [r async for r in conn.list(f"file://{root}", options={"cameras": ["cam_high"]})]
             self.assertEqual([r.meta["episode_index"] for r in refs], [0, 1])
             self.assertEqual(refs[0].meta["camera"], "cam_high")
+            self.assertEqual(conn.detected, "LeRobot v3.0")
             self.assertEqual(refs[1].meta["task"], "task 1")
             self.assertIsNone(refs[0].span)
             self.assertNotEqual(video_id_for(refs[0]), video_id_for(refs[1]))

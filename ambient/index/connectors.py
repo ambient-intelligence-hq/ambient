@@ -66,7 +66,9 @@ class FileConnector(Connector):
     async def list(self, uri, *, glob=None, limit=None, options=None):
         path = _local_path(uri)
         if os.path.isdir(os.path.join(path, "meta")) and os.path.exists(os.path.join(path, "meta", "info.json")):
-            async for ref in LeRobotConnector().list(f"lerobot://{path}", glob=glob, limit=limit, options=options):
+            inner = LeRobotConnector()
+            async for ref in inner.list(f"lerobot://{path}", glob=glob, limit=limit, options=options):
+                self.detected = getattr(inner, "detected", None)  # shown in import previews
                 yield ref
             return
         if os.path.isfile(path):
