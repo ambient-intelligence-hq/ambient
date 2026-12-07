@@ -1,6 +1,6 @@
 "use client";
 
-import { RotateCcwIcon, SearchIcon, XIcon } from "lucide-react";
+import { ArrowRightIcon, RotateCcwIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -12,6 +12,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
+import { CornerBox, Eyebrow, SpecList, StatusPill } from "@/components/ds";
 import {
   embeddingLabel,
   formatDuration,
@@ -19,11 +20,9 @@ import {
   plural,
   segmenterLabel,
 } from "@/components/library/labels";
-import { PageHeader } from "@/components/library/page-header";
-import { StatusPill } from "@/components/library/status-pill";
+import { PageHeader, PromptField } from "@/components/library/page-header";
 import { contentPath, fmtTime } from "@/components/search/clip";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -40,7 +39,13 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  TAB_TRIGGER,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
 import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -48,6 +53,7 @@ import type {
   CollectionVideosPage,
   ImportRecord,
 } from "@/lib/ambient/index-types";
+import { cn } from "@/lib/utils";
 import { errorText, StageChips, VideoStatusPill } from "./stages";
 import { VideoSheet } from "./video-sheet";
 
@@ -183,12 +189,12 @@ export function CollectionPage({ id }: { id: string }) {
           breadcrumb={<Link href="/library">Library</Link>}
           title="Collection"
         />
-        <Card className="items-center gap-2 px-6 py-14 text-center">
+        <CornerBox className="flex flex-col items-center gap-2 px-6 py-14 text-center">
           <p className="font-medium">Couldn’t load this collection</p>
           <p className="max-w-md text-muted-foreground text-sm">
             {(collection.error as Error).message}
           </p>
-        </Card>
+        </CornerBox>
       </Shell>
     );
   }
@@ -198,26 +204,25 @@ export function CollectionPage({ id }: { id: string }) {
       <PageHeader
         actions={
           <>
-            <Button asChild className="h-10 rounded-xl px-4" variant="outline">
+            <Button asChild variant="outline">
               <Link href={`/library/new?collection=${encodeURIComponent(id)}`}>
                 Add videos
               </Link>
             </Button>
-            <Button asChild className="h-10 rounded-xl px-4">
+            <Button asChild>
               <Link href={`/?collection=${encodeURIComponent(id)}`}>
                 Ask the agent
+                <ArrowRightIcon />
               </Link>
             </Button>
           </>
         }
         breadcrumb={
           <>
-            <Link className="hover:text-foreground" href="/library">
-              Library
-            </Link>{" "}
-            / {c?.name ?? "…"}
+            <Link href="/library">Library</Link> / {c?.name ?? "…"}
           </>
         }
+        live={indexing}
         title={c?.name ?? "Collection"}
       />
 
@@ -225,7 +230,7 @@ export function CollectionPage({ id }: { id: string }) {
         <TabsList>
           <TabsTrigger value="videos">Videos</TabsTrigger>
           <Link
-            className="-mb-px inline-flex h-10 items-center border-transparent border-b-2 px-3 font-medium text-muted-foreground text-sm hover:text-foreground"
+            className={TAB_TRIGGER}
             href={`/search?collection=${encodeURIComponent(id)}`}
           >
             Search
@@ -243,7 +248,7 @@ export function CollectionPage({ id }: { id: string }) {
               retrying={retrying}
             />
           ) : (
-            <Skeleton className="h-28 rounded-2xl" />
+            <Skeleton className="h-28 rounded-none" />
           )}
 
           <div className="flex flex-wrap items-start gap-5">
@@ -259,7 +264,7 @@ export function CollectionPage({ id }: { id: string }) {
                 >
                   <SelectTrigger
                     aria-label="Status"
-                    className="h-10! rounded-xl bg-card"
+                    className="h-9! rounded-md border-line-strong bg-panel"
                   >
                     <SelectValue />
                   </SelectTrigger>
@@ -278,7 +283,7 @@ export function CollectionPage({ id }: { id: string }) {
                   >
                     <SelectTrigger
                       aria-label="Camera"
-                      className="h-10! rounded-xl bg-card"
+                      className="h-9! rounded-md border-line-strong bg-panel"
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -294,7 +299,6 @@ export function CollectionPage({ id }: { id: string }) {
                 ) : null}
                 {status !== "all" || camera !== "all" || q ? (
                   <Button
-                    className="h-10 rounded-xl"
                     onClick={() =>
                       setQuery({ camera: null, q: null, status: null })
                     }
@@ -321,7 +325,6 @@ export function CollectionPage({ id }: { id: string }) {
                 </span>
                 {videos.data?.has_more ? (
                   <Button
-                    className="h-9 rounded-lg"
                     onClick={() => setLimit((n) => n + PAGE)}
                     variant="outline"
                   >
@@ -349,7 +352,7 @@ export function CollectionPage({ id }: { id: string }) {
           {c ? (
             <RecipeDetails collection={c} />
           ) : (
-            <Skeleton className="h-64 rounded-2xl" />
+            <Skeleton className="h-64 rounded-none" />
           )}
         </TabsContent>
 
@@ -370,7 +373,7 @@ export function CollectionPage({ id }: { id: string }) {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 pt-7 pb-10 md:px-9">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pt-8 pb-12 md:px-10">
       {children}
     </div>
   );
@@ -404,13 +407,20 @@ function ProgressCard({
         ? "Failed videos are left out of search until they index."
         : `${formatDuration(c.counts.duration_s)} of footage is searchable.`;
   return (
-    <Card className="gap-3 px-5 py-4">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
-        <h2 className="font-semibold text-base">{title}</h2>
-        <p className="text-muted-foreground text-sm">{note}</p>
+    <CornerBox className="flex flex-col gap-3.5 px-5 py-5" ticks="top">
+      <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5">
+        <Eyebrow live={pending > 0}>
+          {pending > 0
+            ? "Indexing"
+            : failed > 0
+              ? "Needs attention"
+              : "Indexed"}
+        </Eyebrow>
+        <h2 className="font-medium text-lg tracking-[-0.02em]">{title}</h2>
+        <p className="text-[13px] text-muted-foreground">{note}</p>
         {cancelImport ? (
           <Button
-            className="ml-auto h-9 rounded-lg"
+            className="ml-auto"
             onClick={cancelImport}
             size="sm"
             variant="outline"
@@ -422,62 +432,42 @@ function ProgressCard({
       {files > 0 ? (
         <div
           aria-label={`${indexed} indexed, ${pending} indexing, ${failed} failed`}
-          className="flex h-2 overflow-hidden rounded-full bg-muted"
+          className="flex h-1 overflow-hidden bg-panel-top"
           role="img"
         >
-          <div
-            className="bg-emerald-600 dark:bg-emerald-400"
-            style={{ width: pct(indexed) }}
-          />
-          <div
-            className="bg-blue-600 dark:bg-blue-400"
-            style={{ width: pct(pending) }}
-          />
-          <div className="bg-orange-500" style={{ width: pct(failed) }} />
+          <div className="bg-good" style={{ width: pct(indexed) }} />
+          <div className="bg-brand" style={{ width: pct(pending) }} />
+          <div className="bg-bad" style={{ width: pct(failed) }} />
         </div>
       ) : null}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
-        <Count
-          n={indexed}
-          tone="text-emerald-700 dark:text-emerald-400"
-          word="indexed"
-        />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-ds-mono text-xs uppercase tracking-[0.06em]">
+        <Count n={indexed} tone="text-good" word="indexed" />
         {pending > 0 ? (
-          <Count
-            n={pending}
-            tone="text-blue-700 dark:text-blue-400"
-            word="indexing or queued"
-          />
+          <Count n={pending} tone="text-brand-text" word="indexing or queued" />
         ) : null}
         {failed > 0 ? (
-          <span className="inline-flex items-center gap-2">
-            <Count
-              n={failed}
-              tone="text-orange-700 dark:text-orange-400"
-              word="failed"
-            />
-            <Button
-              className="h-8 rounded-lg px-2.5"
+          <>
+            <Count n={failed} tone="text-bad" word="failed" />
+            <button
+              className="inline-flex items-center gap-1.5 text-text-secondary uppercase underline underline-offset-[3px] hover:text-foreground disabled:opacity-50"
               disabled={retrying}
               onClick={onRetryFailed}
-              size="sm"
-              variant="outline"
+              type="button"
             >
-              <RotateCcwIcon />
+              <RotateCcwIcon className="size-3" />
               Retry failed
-            </Button>
-          </span>
+            </button>
+          </>
         ) : null}
       </div>
-    </Card>
+    </CornerBox>
   );
 }
 
 function Count({ n, word, tone }: { n: number; word: string; tone: string }) {
   return (
-    <span>
-      <b className="font-semibold tabular-nums">{n.toLocaleString()}</b>{" "}
-      <span className={tone}>{word}</span>
+    <span className={tone}>
+      {n.toLocaleString()} {word}
     </span>
   );
 }
@@ -496,33 +486,36 @@ function VideosTable({
   onRetry: (v: CollectionVideo) => void;
 }) {
   if (loading && rows.length === 0) {
-    return <Skeleton className="h-96 rounded-2xl" />;
+    return <Skeleton className="h-96 rounded-none" />;
   }
   if (rows.length === 0) {
     return (
-      <Card className="items-center px-6 py-12 text-center text-muted-foreground text-sm">
+      <div className="border border-line bg-panel px-6 py-12 text-center text-muted-foreground text-sm">
         No videos match these filters.
-      </Card>
+      </div>
     );
   }
   return (
-    <Card className="overflow-hidden p-0">
+    <div className="border border-line bg-panel">
       <Table className="min-w-[760px]">
         <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead>Video</TableHead>
-            <TableHead>Length</TableHead>
-            <TableHead>Stages</TableHead>
-            <TableHead className="text-right">Segments</TableHead>
-            <TableHead className="text-right">Took</TableHead>
+          <TableRow className="border-line hover:bg-transparent">
+            <TableHead className={TH}>Video</TableHead>
+            <TableHead className={TH}>Length</TableHead>
+            <TableHead className={TH}>Stages</TableHead>
+            <TableHead className={cn(TH, "text-right")}>Segments</TableHead>
+            <TableHead className={cn(TH, "text-right")}>Took</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((v) => (
-            <TableRow className="relative cursor-pointer" key={v.video_id}>
+            <TableRow
+              className="relative cursor-pointer border-line hover:bg-wash"
+              key={v.video_id}
+            >
               <TableCell>
                 <div className="flex gap-3">
-                  <div className="relative h-[42px] w-14 shrink-0 overflow-hidden rounded-md bg-neutral-900">
+                  <div className="relative h-[42px] w-14 shrink-0 overflow-hidden rounded-sm bg-media">
                     <video
                       aria-hidden="true"
                       className="size-full object-cover"
@@ -548,10 +541,10 @@ function VideosTable({
                       </div>
                     ) : null}
                     {v.index_status === "failed" ? (
-                      <div className="mt-1 flex max-w-[440px] flex-wrap items-baseline gap-x-2 text-orange-800 text-xs dark:text-orange-300">
+                      <div className="mt-1 flex max-w-[440px] flex-wrap items-baseline gap-x-2 font-ds-mono text-[11.5px] text-bad">
                         <span className="line-clamp-2">{errorText(v)}</span>
                         <button
-                          className="relative z-10 font-medium text-foreground underline disabled:opacity-50"
+                          className="relative z-10 text-text-secondary underline underline-offset-2 hover:text-foreground disabled:opacity-50"
                           disabled={retrying}
                           onClick={() => onRetry(v)}
                           type="button"
@@ -560,14 +553,14 @@ function VideosTable({
                         </button>
                       </div>
                     ) : v.index_warnings?.length ? (
-                      <div className="mt-1 line-clamp-1 max-w-[440px] text-orange-800 text-xs dark:text-orange-300">
+                      <div className="mt-1 line-clamp-1 max-w-[440px] font-ds-mono text-[11.5px] text-muted-foreground">
                         {v.index_warnings[0]}
                       </div>
                     ) : null}
                   </div>
                 </div>
               </TableCell>
-              <TableCell className="whitespace-nowrap text-muted-foreground tabular-nums">
+              <TableCell className="whitespace-nowrap font-ds-mono text-text-secondary text-xs">
                 {v.duration_s ? fmtTime(v.duration_s) : "—"}
               </TableCell>
               <TableCell>
@@ -576,10 +569,10 @@ function VideosTable({
                   <StageChips video={v} />
                 </div>
               </TableCell>
-              <TableCell className="text-right tabular-nums">
+              <TableCell className="text-right font-ds-mono text-xs">
                 {v.segments_count ?? "—"}
               </TableCell>
-              <TableCell className="whitespace-nowrap text-right text-muted-foreground tabular-nums">
+              <TableCell className="whitespace-nowrap text-right font-ds-mono text-muted-foreground text-xs">
                 {v.index_status === "processing"
                   ? "running"
                   : v.index_status === "pending"
@@ -592,9 +585,12 @@ function VideosTable({
           ))}
         </TableBody>
       </Table>
-    </Card>
+    </div>
   );
 }
+
+// Mono uppercase table headers, as on the site.
+const TH = "font-ds-mono font-normal text-[11px] uppercase tracking-[0.08em]";
 
 function TextFilter({
   value,
@@ -617,22 +613,17 @@ function TextFilter({
     []
   );
   return (
-    <form
-      className="flex h-10 min-w-0 flex-[1_1_220px] items-center gap-2 rounded-xl border bg-card px-3 focus-within:ring-[3px] focus-within:ring-ring/30"
-      onSubmit={submit}
-    >
-      <SearchIcon
-        aria-hidden="true"
-        className="size-4 shrink-0 text-muted-foreground"
-      />
-      <input
-        aria-label="Filter videos by name, episode or task"
-        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-        onBlur={() => draft.trim() !== value && onSubmit(draft.trim())}
-        onChange={change}
-        placeholder="Filter by name, episode or task"
-        value={draft}
-      />
+    <form className="min-w-0 flex-[1_1_220px]" onSubmit={submit}>
+      <PromptField>
+        <input
+          aria-label="Filter videos by name, episode or task"
+          className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-text-faint"
+          onBlur={() => draft.trim() !== value && onSubmit(draft.trim())}
+          onChange={change}
+          placeholder="Filter by name, episode or task"
+          value={draft}
+        />
+      </PromptField>
     </form>
   );
 }
@@ -648,7 +639,8 @@ function recipeRows(c: Collection): [string, string][] {
         : "Caption model",
     ],
     ["Transcribe", r.transcribe ? "Speech with word timings" : "Off"],
-    ["Embed", `${r.embedding_model}\n${embeddingLabel(r)}`],
+    ["Embed", r.embedding_model ?? "—"],
+    ["Input", embeddingLabel(r).replace(/ embedding$/, "")],
   ];
 }
 
@@ -660,27 +652,25 @@ function RecipeCard({
   onEdit: () => void;
 }) {
   return (
-    <Card className="gap-1 px-5 py-4">
+    <section className="border border-line bg-panel px-5 py-4">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="font-semibold text-[15px]">Index recipe</h2>
-        <Button
-          className="h-9 px-2 text-[13px]"
+        <Eyebrow>Index recipe</Eyebrow>
+        <button
+          className="inline-flex items-center gap-1 text-[13px] text-text-secondary hover:text-foreground"
           onClick={onEdit}
-          variant="link"
+          type="button"
         >
-          Details
-        </Button>
+          Details <ArrowRightIcon className="size-3.5" />
+        </button>
       </div>
-      {recipeRows(c).map(([k, v]) => (
-        <div
-          className="flex justify-between gap-3 border-t py-2 text-[13px]"
-          key={k}
-        >
-          <span className="text-muted-foreground">{k}</span>
-          <span className="whitespace-pre-line break-all text-right">{v}</span>
-        </div>
-      ))}
-    </Card>
+      <SpecList
+        className="mt-3"
+        items={recipeRows(c).map(([k, v]) => ({
+          k,
+          v: <span className="break-all">{v}</span>,
+        }))}
+      />
+    </section>
   );
 }
 
@@ -711,31 +701,31 @@ function TimingsCard({
   }).filter((r) => r.value >= 0.05);
   const max = Math.max(...rows.map((r) => r.value), 0.01);
   return (
-    <Card className="gap-3 px-5 py-4">
+    <section className="flex flex-col gap-3 border border-line bg-panel px-5 py-4">
       <div>
-        <h2 className="font-semibold text-[15px]">Where the time goes</h2>
-        <p className="text-muted-foreground text-xs">
+        <Eyebrow>Where the time goes</Eyebrow>
+        <p className="mt-1.5 text-[12.5px] text-muted-foreground">
           Median per video over {plural(timings.videos, "indexed video")}
           {m.total ? `; ${formatDuration(m.total)} in all` : ""}.
         </p>
       </div>
       {rows.map((r) => (
-        <div className="flex flex-col gap-1 text-[13px]" key={r.label}>
+        <div className="flex flex-col gap-1.5 text-[13px]" key={r.label}>
           <div className="flex justify-between gap-2">
             <span>{r.label}</span>
-            <span className="text-muted-foreground tabular-nums">
+            <span className="font-ds-mono text-muted-foreground text-xs">
               {formatDuration(r.value)}
             </span>
           </div>
-          <div aria-hidden="true" className="h-1.5 rounded-full bg-muted">
+          <div aria-hidden="true" className="h-[3px] bg-panel-top">
             <div
-              className="h-1.5 rounded-full bg-foreground/70"
+              className="h-[3px] bg-text-secondary"
               style={{ width: `${(100 * r.value) / max}%` }}
             />
           </div>
         </div>
       ))}
-    </Card>
+    </section>
   );
 }
 
@@ -772,75 +762,72 @@ function RecipeDetails({ collection: c }: { collection: Collection }) {
     ],
   ];
   return (
-    <Card className="max-w-3xl gap-0 px-5 py-2">
-      {rows.map(([k, v]) => (
-        <div
-          className="flex flex-wrap gap-x-6 gap-y-1 border-t py-3 text-sm first:border-t-0"
-          key={k}
-        >
-          <span className="w-48 shrink-0 text-muted-foreground">{k}</span>
-          <span className="min-w-0 flex-1 break-words">{v}</span>
-        </div>
-      ))}
-      <p className="border-t py-3 text-muted-foreground text-xs">
+    <CornerBox className="max-w-3xl px-5 py-4">
+      <SpecList
+        items={rows.map(([k, v]) => ({
+          k,
+          v: <span className="break-words">{v}</span>,
+        }))}
+      />
+      <p className="border-line border-t pt-3 text-muted-foreground text-xs">
         Editing a collection's recipe isn't in the Studio yet. Changing the
         segmenter or embedding model re-indexes every video in the collection.
       </p>
-    </Card>
+    </CornerBox>
   );
 }
 
 function ImportsList({ imports }: { imports: ImportRecord[] }) {
   if (imports.length === 0) {
     return (
-      <Card className="items-center px-6 py-12 text-center text-muted-foreground text-sm">
+      <div className="border border-line bg-panel px-6 py-12 text-center text-muted-foreground text-sm">
         No bulk imports into this collection. Uploaded and YouTube videos don’t
         create one.
-      </Card>
+      </div>
     );
   }
   return (
-    <Card className="overflow-hidden p-0">
+    <div className="border border-line bg-panel">
       <Table className="min-w-[640px]">
         <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead>Source</TableHead>
-            <TableHead>Started</TableHead>
-            <TableHead>Progress</TableHead>
-            <TableHead>Result</TableHead>
-            <TableHead>Estimated cost</TableHead>
+          <TableRow className="border-line hover:bg-transparent">
+            <TableHead className={TH}>Source</TableHead>
+            <TableHead className={TH}>Started</TableHead>
+            <TableHead className={TH}>Progress</TableHead>
+            <TableHead className={TH}>Result</TableHead>
+            <TableHead className={TH}>Estimated cost</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {imports.map((imp) => {
             const failed = imp.counts.failed + imp.counts.failed_to_queue;
             return (
-              <TableRow key={imp.id}>
-                <TableCell className="max-w-[320px]">
+              <TableRow className="border-line hover:bg-wash" key={imp.id}>
+                <TableCell className="max-w-[320px] py-3.5">
                   <div className="truncate" title={imp.uri}>
                     {importSource(imp.uri)} ·{" "}
                     {plural(imp.counts.listed, "video")}
                   </div>
                 </TableCell>
-                <TableCell className="text-muted-foreground">
+                <TableCell className="py-3.5 font-ds-mono text-muted-foreground text-xs">
                   {new Date(imp.created_at).toLocaleString()}
                 </TableCell>
-                <TableCell className="tabular-nums">
+                <TableCell className="py-3.5 font-ds-mono text-text-secondary text-xs">
                   {imp.counts.indexed + imp.counts.failed} of{" "}
                   {imp.counts.queued + imp.counts.skipped_duplicate}
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-3.5">
                   {imp.status === "running" ? (
-                    <StatusPill tone="info">Indexing</StatusPill>
+                    <StatusPill tone="live">Indexing</StatusPill>
                   ) : imp.status === "cancelled" ? (
                     <StatusPill tone="neutral">Cancelled</StatusPill>
                   ) : failed > 0 || imp.status === "failed" ? (
-                    <StatusPill tone="warning">{failed} failed</StatusPill>
+                    <StatusPill tone="bad">{failed} failed</StatusPill>
                   ) : (
-                    <StatusPill tone="success">Done</StatusPill>
+                    <StatusPill tone="good">Done</StatusPill>
                   )}
                 </TableCell>
-                <TableCell className="text-muted-foreground tabular-nums">
+                <TableCell className="py-3.5 font-ds-mono text-muted-foreground text-xs">
                   ${imp.estimate.cost_usd.toFixed(2)}
                 </TableCell>
               </TableRow>
@@ -848,6 +835,6 @@ function ImportsList({ imports }: { imports: ImportRecord[] }) {
           })}
         </TableBody>
       </Table>
-    </Card>
+    </div>
   );
 }

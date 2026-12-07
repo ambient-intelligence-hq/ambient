@@ -2,19 +2,23 @@
 
 import {
   AlertCircleIcon,
-  CheckIcon,
+  ArrowRightIcon,
   LibraryIcon,
-  Loader2Icon,
   PlusIcon,
-  SearchIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ChangeEvent, type FormEvent, useCallback, useState } from "react";
 import useSWR from "swr";
+import {
+  CellGrid,
+  Chip,
+  CornerBox,
+  Eyebrow,
+  SpecList,
+  StatusPill,
+} from "@/components/ds";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -39,8 +43,7 @@ import {
   recipeChips,
   sourceLabel,
 } from "./labels";
-import { PageHeader } from "./page-header";
-import { StatusPill } from "./status-pill";
+import { PageHeader, PromptField } from "./page-header";
 
 const contentPath = (id: string) =>
   `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/api/ambient/files/${encodeURIComponent(id)}/content`;
@@ -72,38 +75,44 @@ export function LibraryPage() {
   const ran = (imports.data?.data ?? []).filter(
     (i) => i.status !== "estimated"
   );
+  const indexing = list.some((c) => c.counts.pending > 0);
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-7 px-4 pt-7 pb-8 md:px-9">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 pt-8 pb-12 md:px-10">
       <PageHeader
         actions={<HeaderActions />}
-        description="Collections of indexed video. Each collection keeps one index recipe, so every video in it is searchable the same way."
+        breadcrumb={
+          collections.data
+            ? `Library · ${plural(list.length, "collection")}`
+            : "Library"
+        }
+        description="Collections of indexed video. Each keeps one index recipe, so every video in it is searchable the same way."
+        live={indexing}
         title="Library"
       />
 
       {collections.error ? (
         <ErrorState message={(collections.error as Error).message} />
       ) : collections.isLoading ? (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">
-          {[0, 1, 2].map((i) => (
-            <Skeleton className="h-80" key={i} />
-          ))}
-        </div>
+        <Skeleton className="h-96 rounded-none" />
       ) : list.length === 0 ? (
         <EmptyState />
       ) : (
-        <section
+        <CornerBox
           aria-label="Collections"
-          className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4"
+          className="border-0 bg-transparent"
+          role="region"
         >
-          {list.map((c) => (
-            <CollectionCard
-              collection={c}
-              imports={ran.filter((i) => i.collection_id === c.id)}
-              key={c.id}
-            />
-          ))}
-        </section>
+          <CellGrid minCell={300}>
+            {list.map((c) => (
+              <CollectionCell
+                collection={c}
+                imports={ran.filter((i) => i.collection_id === c.id)}
+                key={c.id}
+              />
+            ))}
+          </CellGrid>
+        </CornerBox>
       )}
 
       {ran.length > 0 ? (
@@ -134,37 +143,53 @@ function HeaderActions() {
   );
   return (
     <>
-      <form
-        className="flex h-10 w-full min-w-0 items-center gap-2 rounded-xl border bg-card px-3 text-muted-foreground shadow-[var(--shadow-card)] focus-within:ring-[3px] focus-within:ring-ring/30 sm:w-72"
-        onSubmit={onSubmit}
-      >
-        <SearchIcon aria-hidden="true" className="size-4 shrink-0" />
-        <input
-          aria-label="Search all collections"
-          className="min-w-0 flex-1 bg-transparent text-foreground text-sm outline-none placeholder:text-muted-foreground"
-          onChange={onChange}
-          placeholder="Search all collections"
-          value={q}
-        />
+      <form className="w-full sm:w-72" onSubmit={onSubmit}>
+        <PromptField>
+          <input
+            aria-label="Search all collections"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-text-faint"
+            onChange={onChange}
+            placeholder="Search all collections"
+            value={q}
+          />
+        </PromptField>
       </form>
-      <Button asChild className="h-10 rounded-xl px-4">
+      <Button asChild>
         <Link href="/library/new">
-          <PlusIcon />
           New collection
+          <ArrowRightIcon />
         </Link>
       </Button>
     </>
   );
 }
 
-function CollectionCard({
+function TextLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Link
+      className="group inline-flex items-center gap-1.5 text-[13px] text-text-secondary hover:text-foreground"
+      href={href}
+    >
+      {children}
+      <ArrowRightIcon className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+    </Link>
+  );
+}
+
+function CollectionCell({
   collection: c,
   imports,
 }: {
   collection: Collection;
   imports: ImportRecord[];
 }) {
-  // One listing per card gives the thumbnails, the segment total and the camera count.
+  // One listing per cell gives the thumbnails, the segment total and the camera count.
   const { data } = useSWR<CollectionVideosPage>(
     c.counts.files > 0
       ? indexPath(`collections/${encodeURIComponent(c.id)}/videos`, {
@@ -187,80 +212,68 @@ function CollectionCard({
   const source = sourceLabel(
     imports.map((i) => i.uri),
     c.counts.files
-  );
+  ).replace(/^from /, "");
   const chips = [
     ...recipeChips(c.index),
     ...(cameras > 1 ? [`${cameras} cameras`] : []),
   ];
+  const id = encodeURIComponent(c.id);
 
   return (
-    <Card className="min-w-0 gap-3 p-4">
+    <article className="flex flex-col bg-panel p-5">
       <Thumbnails videos={(ready.length ? ready : videos).slice(0, 4)} />
 
-      <div className="flex items-start gap-2 pt-1">
-        <h2 className="min-w-0 flex-1 truncate font-semibold text-base">
-          <Link
-            className="hover:underline"
-            href={`/library/${encodeURIComponent(c.id)}`}
-          >
+      <div className="mt-4 flex items-center gap-2">
+        <h2 className="min-w-0 flex-1 truncate font-medium text-base tracking-[-0.015em]">
+          <Link className="hover:underline" href={`/library/${id}`}>
             {c.name}
           </Link>
         </h2>
         <CollectionPill collection={c} />
       </div>
 
-      <p className="text-muted-foreground text-sm">
-        {plural(c.counts.files, "video")}
-        {data ? ` · ${plural(segments, "segment")}` : ""}
-        {source ? ` · ${source}` : ""}
-      </p>
-
       {state.kind === "indexing" ? (
-        <Progress
+        <div
           aria-label={`${state.done} of ${state.total} videos processed`}
-          className="[&>[data-slot=progress-indicator]]:bg-blue-600 dark:[&>[data-slot=progress-indicator]]:bg-blue-400"
-          value={(100 * state.done) / Math.max(1, state.total)}
-        />
+          className="mt-3 h-1 bg-panel-top"
+          role="img"
+        >
+          <div
+            className="h-1 bg-brand"
+            style={{
+              width: `${(100 * state.done) / Math.max(1, state.total)}%`,
+            }}
+          />
+        </div>
       ) : null}
 
-      <div className="flex flex-wrap gap-1.5">
+      <SpecList
+        className="mt-3"
+        items={[
+          { k: "Videos", v: c.counts.files.toLocaleString() },
+          { k: "Segments", v: data ? segments.toLocaleString() : "…" },
+          ...(source ? [{ k: "Source", v: source }] : []),
+        ]}
+      />
+
+      <div className="mt-3.5 flex flex-wrap gap-1.5">
         {chips.map((chip) => (
-          <span
-            className="rounded-md bg-muted px-2 py-1 text-muted-foreground text-xs"
-            key={chip}
-          >
-            {chip}
-          </span>
+          <Chip key={chip}>{chip}</Chip>
         ))}
       </div>
 
-      <div className="mt-auto flex gap-2 border-t pt-3">
+      <div className="mt-auto flex flex-wrap gap-x-5 gap-y-2 pt-5">
         {state.kind === "failed" ? (
-          <Button asChild className="h-10 flex-1 rounded-xl" variant="outline">
-            <Link href={`/library/${encodeURIComponent(c.id)}?status=failed`}>
-              Review failures
-            </Link>
-          </Button>
+          <TextLink href={`/library/${id}?status=failed`}>
+            Review failures
+          </TextLink>
         ) : null}
-        <Button asChild className="h-10 flex-1 rounded-xl" variant="outline">
-          <Link href={`/search?collection=${encodeURIComponent(c.id)}`}>
-            Search
-          </Link>
-        </Button>
-        {state.kind === "failed" ? null : (
-          <Button
-            asChild
-            className="h-10 flex-1 rounded-xl"
-            disabled={c.counts.indexed === 0}
-            variant="outline"
-          >
-            <Link href={`/?collection=${encodeURIComponent(c.id)}`}>
-              Ask the agent
-            </Link>
-          </Button>
+        <TextLink href={`/search?collection=${id}`}>Search</TextLink>
+        {state.kind === "failed" || c.counts.indexed === 0 ? null : (
+          <TextLink href={`/?collection=${id}`}>Ask the agent</TextLink>
         )}
       </div>
-    </Card>
+    </article>
   );
 }
 
@@ -268,13 +281,13 @@ function CollectionCard({
 // videos carry one. Each is the video itself, paused one second in.
 function Thumbnails({ videos }: { videos: CollectionVideo[] }) {
   return (
-    <div aria-hidden="true" className="grid grid-cols-4 gap-1.5">
+    <div aria-hidden="true" className="grid grid-cols-4 gap-1">
       {[0, 1, 2, 3].map((i) => {
         const v = videos[i];
         const camera = v?.metadata.camera;
         return (
           <div
-            className="relative aspect-[4/3] overflow-hidden rounded-lg bg-neutral-900"
+            className="relative aspect-[4/3] overflow-hidden rounded-sm bg-media"
             key={v?.video_id ?? i}
           >
             {v ? (
@@ -288,7 +301,7 @@ function Thumbnails({ videos }: { videos: CollectionVideo[] }) {
               />
             ) : null}
             {camera === undefined || camera === null ? null : (
-              <span className="absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded bg-black/60 px-1 font-mono text-[10px] text-white/90">
+              <span className="dark absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded-[3px] bg-media/70 px-1 font-ds-mono text-[10px] text-foreground">
                 {String(camera)}
               </span>
             )}
@@ -306,25 +319,14 @@ function CollectionPill({ collection }: { collection: Collection }) {
       return <StatusPill tone="neutral">Empty</StatusPill>;
     case "indexing":
       return (
-        <StatusPill tone="info">
-          <Loader2Icon className="animate-spin" />
-          Indexing {state.done} of {state.total}
+        <StatusPill tone="live">
+          Indexing {state.done}/{state.total}
         </StatusPill>
       );
     case "failed":
-      return (
-        <StatusPill tone="warning">
-          <AlertCircleIcon />
-          {state.failed} failed
-        </StatusPill>
-      );
+      return <StatusPill tone="bad">{state.failed} failed</StatusPill>;
     default:
-      return (
-        <StatusPill tone="success">
-          <CheckIcon />
-          Indexed
-        </StatusPill>
-      );
+      return <StatusPill tone="good">Indexed</StatusPill>;
   }
 }
 
@@ -337,31 +339,29 @@ function RecentImports({
 }) {
   const names = new Map(collections.map((c) => [c.id, c.name]));
   return (
-    <section aria-labelledby="recent-imports" className="flex flex-col gap-3">
-      <h2 className="font-semibold text-base" id="recent-imports">
-        Recent imports
-      </h2>
-      <Card className="overflow-hidden p-0">
+    <section aria-labelledby="recent-imports" className="flex flex-col gap-3.5">
+      <Eyebrow id="recent-imports">Recent imports</Eyebrow>
+      <div className="border border-line bg-panel">
         <Table className="min-w-[720px]">
           <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <TableHead>Source</TableHead>
-              <TableHead>Collection</TableHead>
-              <TableHead>Progress</TableHead>
-              <TableHead>Result</TableHead>
-              <TableHead>Took</TableHead>
+            <TableRow className="border-line hover:bg-transparent">
+              <TableHead className={TH}>Source</TableHead>
+              <TableHead className={TH}>Collection</TableHead>
+              <TableHead className={TH}>Progress</TableHead>
+              <TableHead className={TH}>Result</TableHead>
+              <TableHead className={TH}>Took</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {imports.map((imp) => (
-              <TableRow key={imp.id}>
-                <TableCell className="max-w-[340px]">
+              <TableRow className="border-line hover:bg-wash" key={imp.id}>
+                <TableCell className="max-w-[340px] py-3.5">
                   <div className="truncate" title={imp.uri}>
                     {importSource(imp.uri)} ·{" "}
                     {plural(imp.counts.listed, "video")}
                   </div>
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-3.5">
                   <Link
                     className="font-medium hover:underline"
                     href={`/library/${encodeURIComponent(imp.collection_id)}`}
@@ -369,14 +369,14 @@ function RecentImports({
                     {names.get(imp.collection_id) ?? imp.collection_id}
                   </Link>
                 </TableCell>
-                <TableCell className="tabular-nums">
+                <TableCell className="py-3.5 font-ds-mono text-text-secondary text-xs">
                   {imp.counts.indexed + imp.counts.failed} of{" "}
                   {imp.counts.queued + imp.counts.skipped_duplicate}
                 </TableCell>
-                <TableCell>
+                <TableCell className="py-3.5">
                   <ImportResult imp={imp} />
                 </TableCell>
-                <TableCell className="text-muted-foreground tabular-nums">
+                <TableCell className="py-3.5 font-ds-mono text-muted-foreground text-xs">
                   {imp.status === "running"
                     ? "running"
                     : formatDuration(
@@ -389,59 +389,64 @@ function RecentImports({
             ))}
           </TableBody>
         </Table>
-      </Card>
+      </div>
     </section>
   );
 }
 
+// Mono uppercase table headers, as on the site.
+const TH = "font-ds-mono font-normal text-[11px] uppercase tracking-[0.08em]";
+
 function ImportResult({ imp }: { imp: ImportRecord }) {
   const failed = imp.counts.failed + imp.counts.failed_to_queue;
   if (imp.status === "running") {
-    return <StatusPill tone="info">Indexing</StatusPill>;
+    return <StatusPill tone="live">Indexing</StatusPill>;
   }
   if (imp.status === "cancelled") {
     return <StatusPill tone="neutral">Cancelled</StatusPill>;
   }
   if (imp.status === "refused") {
-    return <StatusPill tone="warning">Over the cost limit</StatusPill>;
+    return <StatusPill tone="bad">Over the cost limit</StatusPill>;
   }
   if (imp.status === "failed" || failed > 0) {
     return (
-      <StatusPill tone="warning">
+      <StatusPill tone="bad">
         {failed > 0 ? `${failed} failed` : "Failed"}
       </StatusPill>
     );
   }
-  return <StatusPill tone="success">Done · 0 failed</StatusPill>;
+  return <StatusPill tone="good">Done · 0 failed</StatusPill>;
 }
 
 function EmptyState() {
   return (
-    <Card className="items-center gap-3 px-6 py-16 text-center">
-      <div className="flex size-12 items-center justify-center rounded-2xl bg-muted">
-        <LibraryIcon className="size-5 text-muted-foreground" />
-      </div>
-      <h2 className="font-semibold text-base">No collections yet</h2>
+    <CornerBox className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <LibraryIcon className="size-5 text-muted-foreground" />
+      <h2 className="font-medium text-base tracking-[-0.015em]">
+        No collections yet
+      </h2>
       <p className="max-w-md text-muted-foreground text-sm">
         A collection groups videos indexed with one recipe so you can search
         them and ask the agent about all of them at once.
       </p>
-      <Button asChild className="mt-2 h-10 rounded-xl px-4">
+      <Button asChild className="mt-2">
         <Link href="/library/new">
           <PlusIcon />
           New collection
         </Link>
       </Button>
-    </Card>
+    </CornerBox>
   );
 }
 
 function ErrorState({ message }: { message: string }) {
   return (
-    <Card className="items-center gap-3 px-6 py-16 text-center">
-      <AlertCircleIcon className="size-6 text-destructive" />
-      <h2 className="font-semibold text-base">Couldn’t load the library</h2>
+    <CornerBox className="flex flex-col items-center gap-3 px-6 py-16 text-center">
+      <AlertCircleIcon className="size-5 text-bad" />
+      <h2 className="font-medium text-base tracking-[-0.015em]">
+        Couldn’t load the library
+      </h2>
       <p className="max-w-md text-muted-foreground text-sm">{message}</p>
-    </Card>
+    </CornerBox>
   );
 }

@@ -3,6 +3,7 @@
 import { ExternalLinkIcon, RepeatIcon } from "lucide-react";
 import { useMemo, useRef } from "react";
 import useSWR from "swr";
+import { Chip, CornerBox, Eyebrow } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { indexFetcher, indexPath } from "@/lib/ambient/index-client";
@@ -61,12 +62,14 @@ export function MomentPreview({
   const md = m.metadata;
 
   return (
-    <aside
+    <CornerBox
       aria-label="Selected moment"
-      className="flex flex-col gap-4 rounded-2xl border bg-card p-4 shadow-[var(--shadow-float)]"
+      className="flex flex-col gap-4 border-line-strong p-3.5"
+      role="complementary"
+      ticks="top"
     >
       <video
-        className="aspect-[4/3] w-full rounded-xl bg-neutral-900 object-contain"
+        className="aspect-[4/3] w-full rounded-sm bg-media object-contain"
         controls
         key={m.moment_id}
         muted
@@ -79,7 +82,7 @@ export function MomentPreview({
       </video>
 
       <div>
-        <h2 className="font-semibold text-base leading-snug">
+        <h2 className="font-medium text-base leading-snug tracking-[-0.015em]">
           {uniqueLabel(m.label) || "Untitled moment"}
         </h2>
         <p className="mt-0.5 flex items-center gap-1.5 text-muted-foreground text-xs">
@@ -97,16 +100,14 @@ export function MomentPreview({
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <p className="text-muted-foreground text-xs">
-          Segments in this video. The match is dark.
-        </p>
+        <Eyebrow>Segments in this video · match in orange</Eyebrow>
         {data ? (
-          <div aria-hidden="true" className="flex h-5 gap-0.5">
+          <div aria-hidden="true" className="flex h-3.5 gap-0.5">
             {segments.map((s) => (
               <div
                 className={cn(
-                  "rounded-[3px]",
-                  overlaps(s) ? "bg-foreground" : "bg-muted-foreground/25"
+                  "rounded-[2px]",
+                  overlaps(s) ? "bg-brand" : "bg-panel-top"
                 )}
                 key={s.id}
                 style={{ flex: Math.max(0.2, s.end - s.start) }}
@@ -115,7 +116,7 @@ export function MomentPreview({
             ))}
           </div>
         ) : (
-          <Skeleton className="h-5 rounded-md" />
+          <Skeleton className="h-3.5 rounded-none" />
         )}
       </div>
 
@@ -124,7 +125,7 @@ export function MomentPreview({
           {neighbours.map((s) => {
             const inMoment = overlaps(s);
             return (
-              <li className="border-t first:border-t-0" key={s.id}>
+              <li className="border-line border-t" key={s.id}>
                 <button
                   className={cn(
                     "flex w-full gap-3 py-2 text-left transition-colors hover:text-foreground",
@@ -133,13 +134,18 @@ export function MomentPreview({
                   onClick={() => onOpenMoment(s.moment_id)}
                   type="button"
                 >
-                  <span className="w-[76px] shrink-0 font-mono text-xs tabular-nums leading-5">
+                  <span
+                    className={cn(
+                      "w-[76px] shrink-0 font-ds-mono text-[11.5px] leading-5",
+                      inMoment && "text-brand-text"
+                    )}
+                  >
                     {fmtSpan(s.start, s.end)}
                   </span>
                   <span className="min-w-0">
                     {inMoment ? (
                       <>
-                        <span className="font-semibold">{s.label}</span>
+                        <span className="font-medium">{s.label}</span>
                         {s.caption ? ` ${s.caption}` : ""}
                       </>
                     ) : (
@@ -155,12 +161,9 @@ export function MomentPreview({
 
       <div className="flex flex-wrap gap-1.5">
         {visibleMeta(md).map(([k, v]) => (
-          <span
-            className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11.5px] text-muted-foreground"
-            key={k}
-          >
+          <Chip key={k}>
             {k}: {String(v)}
-          </span>
+          </Chip>
         ))}
       </div>
 
@@ -169,7 +172,7 @@ export function MomentPreview({
           const p = parseMomentId(id);
           return (
             <Button
-              className="h-10 flex-1 rounded-xl"
+              className="flex-1"
               key={id}
               onClick={() => onOpenMoment(id)}
               variant="outline"
@@ -178,13 +181,13 @@ export function MomentPreview({
             </Button>
           );
         })}
-        <Button asChild className="h-10 flex-1 rounded-xl" variant="outline">
+        <Button asChild className="flex-1" variant="outline">
           <a href={contentPath(m.video_id)} rel="noreferrer" target="_blank">
             <ExternalLinkIcon />
             Open full video
           </a>
         </Button>
       </div>
-    </aside>
+    </CornerBox>
   );
 }

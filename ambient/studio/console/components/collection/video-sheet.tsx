@@ -3,6 +3,7 @@
 import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
 import { useCallback, useRef } from "react";
 import useSWR from "swr";
+import { Eyebrow } from "@/components/ds";
 import { formatDuration } from "@/components/library/labels";
 import { contentPath, fmtSpan, visibleMeta } from "@/components/search/clip";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,7 @@ export function VideoSheet({
         {video ? (
           <>
             <SheetHeader className="gap-1 p-5 pb-3">
-              <SheetTitle className="pr-8 font-semibold text-base">
+              <SheetTitle className="pr-8 font-medium text-base tracking-[-0.015em]">
                 {video.filename ?? video.video_id}
               </SheetTitle>
               <SheetDescription>
@@ -74,7 +75,7 @@ export function VideoSheet({
 
             <div className="flex flex-col gap-5 px-5 pb-6">
               <video
-                className="aspect-video w-full rounded-xl bg-neutral-900"
+                className="aspect-video w-full rounded-md bg-media"
                 controls
                 key={video.video_id}
                 preload="metadata"
@@ -90,7 +91,7 @@ export function VideoSheet({
                   {video.index_status === "failed" ||
                   video.index_warnings?.length ? (
                     <Button
-                      className="ml-auto h-9 rounded-lg"
+                      className="ml-auto"
                       disabled={retrying}
                       onClick={() => onRetry(video)}
                       size="sm"
@@ -113,7 +114,7 @@ export function VideoSheet({
               <div className="flex flex-wrap gap-1.5">
                 {visibleMeta(video.metadata).map(([k, v]) => (
                   <span
-                    className="rounded-md bg-muted px-2 py-0.5 font-mono text-[11.5px] text-muted-foreground"
+                    className="inline-flex h-6 items-center rounded-sm border border-line-strong bg-panel px-2 font-ds-mono text-[11px] text-text-secondary"
                     key={k}
                   >
                     {k}: {String(v)}
@@ -123,7 +124,7 @@ export function VideoSheet({
 
               {summary?.caption ? (
                 <section className="flex flex-col gap-1">
-                  <h3 className="font-semibold text-sm">Summary</h3>
+                  <Eyebrow>Summary</Eyebrow>
                   <p className="text-[13px] text-foreground/80 leading-relaxed">
                     {summary.caption}
                   </p>
@@ -131,9 +132,9 @@ export function VideoSheet({
               ) : null}
 
               <section className="flex flex-col gap-1">
-                <h3 className="font-semibold text-sm">Segments</h3>
+                <Eyebrow>Segments</Eyebrow>
                 {isLoading ? (
-                  <Skeleton className="h-40 rounded-xl" />
+                  <Skeleton className="h-40 rounded-none" />
                 ) : segments.length === 0 ? (
                   <p className="text-muted-foreground text-sm">
                     Nothing is indexed for this video yet.
@@ -143,11 +144,11 @@ export function VideoSheet({
                     {segments.map((s) => (
                       <li className="border-t first:border-t-0" key={s.id}>
                         <button
-                          className="flex w-full gap-3 py-2.5 text-left text-[13px] transition-colors hover:bg-muted/50"
+                          className="flex w-full gap-3 py-2.5 text-left text-[13px] transition-colors hover:bg-wash"
                           onClick={() => seek(s.start)}
                           type="button"
                         >
-                          <span className="w-[84px] shrink-0 font-mono text-muted-foreground text-xs tabular-nums leading-5">
+                          <span className="w-[84px] shrink-0 font-ds-mono text-muted-foreground text-xs tabular-nums leading-5">
                             {fmtSpan(s.start, s.end)}
                           </span>
                           <span className="min-w-0">
@@ -187,7 +188,7 @@ export function VideoSheet({
 
 function Notice({ children }: { children: React.ReactNode }) {
   return (
-    <p className="flex gap-2 rounded-lg bg-orange-50 px-3 py-2 text-[13px] text-orange-900 dark:bg-orange-500/10 dark:text-orange-200">
+    <p className="flex gap-2 rounded-md border border-line bg-panel-raised px-3 py-2 font-ds-mono text-[12px] text-bad">
       <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
       <span className="min-w-0 break-words">{children}</span>
     </p>

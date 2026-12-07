@@ -1,9 +1,10 @@
-import { type PillTone, StatusPill } from "@/components/library/status-pill";
+import { StatusPill, type StatusTone } from "@/components/ds";
 import {
   type CollectionVideo,
   INDEX_STAGES,
   type IndexStage,
 } from "@/lib/ambient/index-types";
+import { cn } from "@/lib/utils";
 
 const STAGE_NAMES: Record<IndexStage, string> = {
   caption: "Caption",
@@ -13,7 +14,7 @@ const STAGE_NAMES: Record<IndexStage, string> = {
   transcribe: "Transcribe",
 };
 
-type Shown = { label: string; tone: PillTone };
+type Shown = { label: string; tone: StatusTone };
 
 // One stage as a pill. A failed video can still carry "processing" for a stage
 // that was running when another failed (rows written before the engine marked
@@ -24,11 +25,11 @@ function shown(v: CollectionVideo, stage: IndexStage): Shown {
   const failedVideo = v.index_status === "failed";
   switch (st) {
     case "ready":
-      return { label: name, tone: "success" };
+      return { label: name, tone: "good" };
     case "partial":
-      return { label: `${name} partial`, tone: "warning" };
+      return { label: `${name} partial`, tone: "neutral" };
     case "failed":
-      return { label: `${name} failed`, tone: "warning" };
+      return { label: `${name} failed`, tone: "bad" };
     case "skipped":
       return { label: `${name} skipped`, tone: "neutral" };
     case "cancelled":
@@ -36,7 +37,7 @@ function shown(v: CollectionVideo, stage: IndexStage): Shown {
     case "processing":
       return failedVideo
         ? { label: `${name} stopped`, tone: "neutral" }
-        : { label: `${name} running…`, tone: "info" };
+        : { label: `${name}…`, tone: "live" };
     default:
       return {
         label: failedVideo || v.index_status === "ready" ? `${name} —` : name,
@@ -44,6 +45,17 @@ function shown(v: CollectionVideo, stage: IndexStage): Shown {
       };
   }
 }
+
+// Stage chips are quieter than status pills: no dot, a faint hairline, the
+// state in the text colour (and in the words).
+const STAGE_CHIP =
+  "inline-flex h-5 items-center whitespace-nowrap rounded-[3px] border border-line px-1.5 font-ds-mono text-[10.5px] uppercase tracking-[0.04em]";
+const STAGE_TONE: Record<StatusTone, string> = {
+  bad: "text-bad",
+  good: "text-good",
+  live: "text-brand-text",
+  neutral: "text-muted-foreground",
+};
 
 export function StageChips({ video }: { video: CollectionVideo }) {
   // Videos indexed before stages were recorded have none: show the overall state.
@@ -55,9 +67,9 @@ export function StageChips({ video }: { video: CollectionVideo }) {
       {INDEX_STAGES.map((stage) => {
         const s = shown(video, stage);
         return (
-          <StatusPill className="font-normal" key={stage} tone={s.tone}>
+          <span className={cn(STAGE_CHIP, STAGE_TONE[s.tone])} key={stage}>
             {s.label}
-          </StatusPill>
+          </span>
         );
       })}
     </div>
@@ -68,16 +80,16 @@ export function VideoStatusPill({ video }: { video: CollectionVideo }) {
   switch (video.index_status) {
     case "ready":
       return (
-        <StatusPill tone={video.index_warnings?.length ? "warning" : "success"}>
-          {video.index_warnings?.length ? "Indexed with warnings" : "Indexed"}
+        <StatusPill tone={video.index_warnings?.length ? "neutral" : "good"}>
+          {video.index_warnings?.length ? "Indexed · warnings" : "Indexed"}
         </StatusPill>
       );
     case "processing":
-      return <StatusPill tone="info">Indexing</StatusPill>;
+      return <StatusPill tone="live">Indexing</StatusPill>;
     case "pending":
       return <StatusPill tone="neutral">Queued</StatusPill>;
     case "failed":
-      return <StatusPill tone="warning">Failed</StatusPill>;
+      return <StatusPill tone="bad">Failed</StatusPill>;
     default:
       return <StatusPill tone="neutral">Not indexed</StatusPill>;
   }

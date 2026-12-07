@@ -214,10 +214,10 @@ export function ChatShell() {
           <span className="h-16 w-1 rounded-full bg-border transition-colors group-hover:bg-primary/60" />
         </button>
 
-        {/* Right: the conversation panel — a floating rounded card. */}
+        {/* Right: the conversation panel, flush with a hairline edge (design system). */}
         <div
           className={cn(
-            "flex shrink-0 flex-col overflow-hidden border-l bg-background md:my-3 md:mr-3 md:rounded-3xl md:border md:shadow-[var(--shadow-float)]",
+            "flex shrink-0 flex-col overflow-hidden border-line border-l bg-bg-subtle",
             chatWidth == null && "w-[42%] min-w-[400px] max-w-[600px]"
           )}
           style={chatWidth == null ? undefined : { width: chatWidth }}
@@ -239,7 +239,7 @@ export function ChatShell() {
               votes={votes}
             />
 
-            <div className="sticky bottom-0 z-1 flex w-full gap-2 bg-background px-2 pb-3 md:px-3 md:pb-3">
+            <div className="sticky bottom-0 z-1 flex w-full gap-2 bg-bg-subtle px-2 pb-3 md:px-3 md:pb-3">
               {!isReadonly && (
                 <MultimodalInput
                   attachments={attachments}

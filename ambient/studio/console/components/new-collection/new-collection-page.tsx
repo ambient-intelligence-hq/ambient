@@ -2,6 +2,7 @@
 
 import {
   AlertCircleIcon,
+  ArrowRightIcon,
   CheckIcon,
   Loader2Icon,
   UploadIcon,
@@ -18,10 +19,17 @@ import {
   useState,
 } from "react";
 import useSWR from "swr";
+import {
+  CellGrid,
+  Chip,
+  CornerBox,
+  Eyebrow,
+  SpecList,
+  StatusPill,
+} from "@/components/ds";
 import { formatDuration, plural } from "@/components/library/labels";
 import { PageHeader } from "@/components/library/page-header";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -343,20 +351,15 @@ export function NewCollectionPage() {
     ? `Add videos to ${existing?.name ?? "collection"}`
     : "New collection";
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pt-7 pb-10 md:px-9">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-7 px-4 pt-8 pb-12 md:px-10">
       <PageHeader
         breadcrumb={
           <>
-            <Link className="hover:text-foreground" href="/library">
-              Library
-            </Link>
+            <Link href="/library">Library</Link>
             {addTo && existing ? (
               <>
                 {" / "}
-                <Link
-                  className="hover:text-foreground"
-                  href={`/library/${encodeURIComponent(addTo)}`}
-                >
+                <Link href={`/library/${encodeURIComponent(addTo)}`}>
                   {existing.name}
                 </Link>
               </>
@@ -376,7 +379,8 @@ export function NewCollectionPage() {
         <div className="flex min-w-0 flex-[999_1_520px] flex-col gap-5">
           <Section
             hint="More videos can be added later, from any source."
-            title={addTo ? "1. Source" : "1. Name and source"}
+            num="01"
+            title={addTo ? "Source" : "Name and source"}
           >
             {addTo ? null : (
               <Field label="Name">
@@ -388,11 +392,7 @@ export function NewCollectionPage() {
                 />
               </Field>
             )}
-            <div
-              aria-label="Source"
-              className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2"
-              role="radiogroup"
-            >
+            <CellGrid aria-label="Source" minCell={140} role="radiogroup">
               {SOURCES.map((s) => (
                 <Choice
                   checked={source === s.id}
@@ -402,7 +402,7 @@ export function NewCollectionPage() {
                   onSelect={() => setSource(s.id)}
                 />
               ))}
-            </div>
+            </CellGrid>
 
             {source === "hf" ? (
               <Field
@@ -410,7 +410,7 @@ export function NewCollectionPage() {
                 label="Dataset"
               >
                 <input
-                  className={cn(INPUT, "font-mono text-[13px]")}
+                  className={cn(INPUT, "font-ds-mono text-[13px]")}
                   onChange={(e) => setHf(e.target.value)}
                   placeholder="lerobot/aloha_static_cups_open"
                   value={hf}
@@ -433,7 +433,7 @@ export function NewCollectionPage() {
                   label="Folder"
                 >
                   <input
-                    className={cn(INPUT, "font-mono text-[13px]")}
+                    className={cn(INPUT, "font-ds-mono text-[13px]")}
                     onChange={(e) => setFolder(e.target.value)}
                     placeholder="/data/videos"
                     value={folder}
@@ -445,7 +445,7 @@ export function NewCollectionPage() {
                   label="Files"
                 >
                   <input
-                    className={cn(INPUT, "font-mono text-[13px]")}
+                    className={cn(INPUT, "font-ds-mono text-[13px]")}
                     onChange={(e) => setGlob(e.target.value)}
                     placeholder="**/*.mp4"
                     value={glob}
@@ -465,7 +465,7 @@ export function NewCollectionPage() {
                 <textarea
                   className={cn(
                     INPUT,
-                    "h-auto min-h-24 py-2 font-mono text-[13px]"
+                    "h-auto min-h-24 py-2 font-ds-mono text-[13px]"
                   )}
                   onChange={(e) => setYtText(e.target.value)}
                   placeholder="https://www.youtube.com/watch?v=…"
@@ -496,13 +496,10 @@ export function NewCollectionPage() {
           {addTo ? null : (
             <Section
               hint="Start from a preset, then change any stage. The recipe applies to every video in the collection."
-              title="2. Index recipe"
+              num="02"
+              title="Index recipe"
             >
-              <div
-                aria-label="Preset"
-                className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2"
-                role="radiogroup"
-              >
+              <CellGrid aria-label="Preset" minCell={180} role="radiogroup">
                 {PRESETS.map((p) => (
                   <Choice
                     checked={preset === p.id}
@@ -512,11 +509,11 @@ export function NewCollectionPage() {
                     onSelect={() => setPreset(p.id)}
                   />
                 ))}
-              </div>
+              </CellGrid>
               <RecipeRows caps={caps} patch={patch} recipe={recipe} />
               <button
                 aria-expanded={advanced}
-                className="self-start py-2 text-[13px] text-foreground/70 underline underline-offset-2 hover:text-foreground"
+                className="self-start py-1 text-[13px] text-text-secondary underline underline-offset-[3px] hover:text-foreground"
                 onClick={() => setAdvanced((a) => !a)}
                 type="button"
               >
@@ -529,47 +526,50 @@ export function NewCollectionPage() {
           )}
         </div>
 
-        <aside className="flex w-full min-w-0 flex-[1_1_300px] flex-col gap-4 rounded-2xl border bg-card p-5 shadow-[var(--shadow-float)] lg:sticky lg:top-6 lg:max-w-[360px]">
-          <h2 className="font-semibold text-base">
-            {addTo ? "2. Review" : "3. Review"}
-          </h2>
-          <dl className="flex flex-col text-[13px]">
-            <Row label="Videos" value={count ? count.toLocaleString() : "—"} />
-            <Row
-              label="Footage"
-              value={footage ? formatDuration(footage) : "—"}
-            />
-            <Row
-              label="Indexed at a time"
-              value={
-                caps?.index_concurrency ? String(caps.index_concurrency) : "—"
-              }
-            />
-            <div className="flex items-baseline justify-between gap-3 border-t py-3">
-              <dt className="text-muted-foreground">Estimated cost</dt>
-              <dd className="font-semibold text-2xl tracking-tight tabular-nums">
-                {price.isLoading && !price.data ? (
-                  <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
-                ) : cost === undefined || !count ? (
-                  "—"
-                ) : (
-                  `≈ $${cost < 0.01 ? "0.01" : cost.toFixed(2)}`
-                )}
-              </dd>
-            </div>
-          </dl>
+        <CornerBox className="flex w-full min-w-0 flex-[1_1_300px] flex-col gap-4 border-line-strong p-5 lg:sticky lg:top-6 lg:max-w-[360px]">
+          <div className="flex items-baseline gap-3">
+            <Eyebrow className="text-brand-text">{addTo ? "02" : "03"}</Eyebrow>
+            <h2 className="font-medium text-base tracking-[-0.015em]">
+              Review
+            </h2>
+          </div>
+          <SpecList
+            items={[
+              { k: "Videos", v: count ? count.toLocaleString() : "—" },
+              { k: "Footage", v: footage ? formatDuration(footage) : "—" },
+              {
+                k: "At a time",
+                v: caps?.index_concurrency
+                  ? String(caps.index_concurrency)
+                  : "—",
+              },
+              ...(price.data && count
+                ? Object.entries(price.data.estimate.breakdown)
+                    .filter(([, v]) => v > 0)
+                    .map(([k, v]) => ({ k, v: `$${v.toFixed(2)}` }))
+                : []),
+            ]}
+          />
+          <div className="flex items-baseline justify-between gap-3 border-line-strong border-t pt-3">
+            <Eyebrow>Estimated cost</Eyebrow>
+            <span className="font-medium text-[30px] tabular-nums tracking-[-0.035em]">
+              {price.isLoading && !price.data ? (
+                <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
+              ) : cost === undefined || !count ? (
+                "—"
+              ) : (
+                `≈ $${cost < 0.01 ? "0.01" : cost.toFixed(2)}`
+              )}
+            </span>
+          </div>
           {price.data && count ? (
-            <p className="rounded-lg bg-muted px-3 py-2 text-muted-foreground text-xs leading-relaxed">
-              {Object.entries(price.data.estimate.breakdown)
-                .filter(([, v]) => v > 0)
-                .map(([k, v]) => `${k} $${v.toFixed(2)}`)
-                .join(" · ") || "No paid stages."}{" "}
+            <p className="text-muted-foreground text-xs leading-relaxed">
               {price.data.estimate.assumptions}
             </p>
           ) : null}
           {error ? (
             <p
-              className="flex gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-destructive text-xs"
+              className="flex gap-2 rounded-md border border-line bg-panel-raised px-3 py-2 font-ds-mono text-[12px] text-bad"
               role="alert"
             >
               <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
@@ -589,15 +589,16 @@ export function NewCollectionPage() {
             </div>
           ) : null}
           <Button
-            className="h-11 rounded-xl"
+            className="h-10"
             disabled={!ready || Boolean(busy)}
             onClick={() => submit(true)}
           >
             {addTo ? "Add and start indexing" : "Create and start indexing"}
+            <ArrowRightIcon />
           </Button>
           {addTo ? null : (
             <Button
-              className="h-11 rounded-xl"
+              className="h-10"
               disabled={!name.trim() || Boolean(busy)}
               onClick={() => submit(false)}
               variant="outline"
@@ -615,32 +616,35 @@ export function NewCollectionPage() {
               </li>
             )}
           </ul>
-        </aside>
+        </CornerBox>
       </div>
     </div>
   );
 }
 
 const INPUT =
-  "h-10 w-full rounded-xl border bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30";
+  "h-[38px] w-full rounded-md border border-line-strong bg-background px-3 text-sm outline-none placeholder:text-text-faint focus-visible:ring-[3px] focus-visible:ring-ring/30";
 
 function Section({
+  num,
   title,
   hint,
   children,
 }: {
+  num: string;
   title: string;
   hint: string;
   children: React.ReactNode;
 }) {
   return (
-    <Card className="gap-4 p-5">
-      <div>
-        <h2 className="font-semibold text-base">{title}</h2>
-        <p className="mt-0.5 text-muted-foreground text-[13px]">{hint}</p>
+    <section className="border border-line bg-panel">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-line border-b px-5 py-4">
+        <Eyebrow className="text-brand-text">{num}</Eyebrow>
+        <h2 className="font-medium text-base tracking-[-0.015em]">{title}</h2>
+        <p className="basis-full text-[13px] text-muted-foreground">{hint}</p>
       </div>
-      {children}
-    </Card>
+      <div className="flex flex-col gap-4 p-5">{children}</div>
+    </section>
   );
 }
 
@@ -657,7 +661,7 @@ function Field({
 }) {
   return (
     <label className={cn("flex flex-col gap-1.5", className)}>
-      <span className="font-medium text-[13px]">{label}</span>
+      <Eyebrow>{label}</Eyebrow>
       {children}
       {hint ? (
         <span className="text-muted-foreground text-xs">{hint}</span>
@@ -666,6 +670,8 @@ function Field({
   );
 }
 
+// One option in a cell grid (sources, presets). The chosen one gets a wash,
+// an orange top edge and the live dot: the accent marks the selection.
 function Choice({
   checked,
   label,
@@ -681,31 +687,26 @@ function Choice({
     <button
       aria-checked={checked}
       className={cn(
-        "flex min-h-16 flex-col items-start gap-0.5 rounded-xl border bg-card px-3 py-2.5 text-left transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40",
+        "flex min-h-[72px] flex-col items-start gap-0.5 px-3.5 py-3 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:ring-inset",
         checked
-          ? "border-foreground ring-1 ring-foreground"
-          : "hover:border-foreground/30"
+          ? "bg-wash shadow-[inset_0_2px_0_var(--color-brand)]"
+          : "bg-panel hover:bg-wash"
       )}
       onClick={onSelect}
       role="radio"
       type="button"
     >
-      <span
-        className={cn("text-sm", checked ? "font-semibold" : "font-medium")}
-      >
+      <span className="flex items-center gap-2 font-medium text-[13.5px]">
         {label}
+        {checked ? (
+          <span
+            aria-hidden="true"
+            className="size-1.5 rounded-full bg-brand shadow-[0_0_0_3px_var(--color-brand-soft)]"
+          />
+        ) : null}
       </span>
       <span className="text-muted-foreground text-xs">{hint}</span>
     </button>
-  );
-}
-
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex justify-between gap-3 border-t py-2.5 first:border-t-0">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums">{value}</dd>
-    </div>
   );
 }
 
@@ -728,7 +729,7 @@ function BucketFields({
         label="Location"
       >
         <input
-          className={cn(INPUT, "font-mono text-[13px]")}
+          className={cn(INPUT, "font-ds-mono text-[13px]")}
           onChange={(e) => setBucket(e.target.value)}
           placeholder="s3://bucket/prefix"
           value={bucket}
@@ -736,7 +737,7 @@ function BucketFields({
       </Field>
       <Field className="flex-[1_1_140px]" hint="Optional" label="Files">
         <input
-          className={cn(INPUT, "font-mono text-[13px]")}
+          className={cn(INPUT, "font-ds-mono text-[13px]")}
           onChange={(e) => setGlob(e.target.value)}
           placeholder="*.mp4"
           value={glob}
@@ -782,7 +783,7 @@ function UploadPicker({
         type="file"
       />
       <Button
-        className="h-10 self-start rounded-xl"
+        className="self-start"
         onClick={() => ref.current?.click()}
         variant="outline"
       >
@@ -790,7 +791,7 @@ function UploadPicker({
         Choose videos
       </Button>
       {files.length ? (
-        <ul className="flex max-h-56 flex-col overflow-y-auto rounded-xl border text-[13px]">
+        <ul className="flex max-h-56 flex-col overflow-y-auto border border-line bg-background text-[13px]">
           {files.map((f, i) => (
             <li
               className="flex items-center gap-3 border-t px-3 py-2 first:border-t-0"
@@ -802,7 +803,7 @@ function UploadPicker({
               </span>
               <button
                 aria-label={`Remove ${f.file.name}`}
-                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="rounded-sm p-1 text-muted-foreground hover:bg-wash hover:text-foreground"
                 onClick={() => setFiles(files.filter((_, j) => j !== i))}
                 type="button"
               >
@@ -866,7 +867,7 @@ function SourcePreview({
 
   if (error) {
     return (
-      <p className="flex gap-2 rounded-xl bg-destructive/10 px-3 py-2.5 text-destructive text-[13px]">
+      <p className="flex gap-2 rounded-md border border-line bg-panel-raised px-3 py-2.5 font-ds-mono text-[12px] text-bad">
         <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
         <span className="min-w-0 break-words">{error}</span>
       </p>
@@ -874,7 +875,7 @@ function SourcePreview({
   }
   if (loading && !preview) {
     return (
-      <p className="flex items-center gap-2 rounded-xl bg-muted px-3 py-2.5 text-[13px] text-muted-foreground">
+      <p className="flex items-center gap-2 border border-line bg-panel-raised px-3 py-2.5 text-[13px] text-muted-foreground">
         <Loader2Icon className="size-4 animate-spin" /> Reading the source…
       </p>
     );
@@ -887,16 +888,14 @@ function SourcePreview({
     <div className="flex flex-col gap-4">
       <p
         className={cn(
-          "flex items-center gap-2 rounded-xl px-3 py-2.5 text-[13px]",
-          preview.counts.listed
-            ? "bg-muted"
-            : "bg-orange-50 text-orange-900 dark:bg-orange-500/10 dark:text-orange-200"
+          "flex flex-wrap items-center gap-2.5 border border-line bg-panel-raised px-3 py-2.5 text-[13px]",
+          preview.counts.listed ? "" : "text-bad"
         )}
       >
         {loading ? (
           <Loader2Icon className="size-4 shrink-0 animate-spin" />
         ) : preview.counts.listed ? (
-          <CheckIcon className="size-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+          <CheckIcon className="size-4 shrink-0 text-good" />
         ) : (
           <AlertCircleIcon className="size-4 shrink-0" />
         )}
@@ -904,7 +903,9 @@ function SourcePreview({
           {preview.counts.listed ? (
             <>
               {preview.detected ? (
-                <b className="font-semibold">{preview.detected} found. </b>
+                <StatusPill className="mr-1" tone="good">
+                  {preview.detected}
+                </StatusPill>
               ) : null}
               {plural(preview.counts.listed, "video")},{" "}
               {formatDuration(preview.estimate.duration_s)} of footage.
@@ -931,7 +932,7 @@ function SourcePreview({
           </Field>
           {allCams.length > 1 ? (
             <fieldset className="flex min-w-0 flex-[1_1_180px] flex-col gap-1.5">
-              <legend className="pb-1.5 font-medium text-[13px]">
+              <legend className="pb-1.5 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
                 Cameras
               </legend>
               {allCams.map((c) => (
@@ -952,7 +953,9 @@ function SourcePreview({
           ) : null}
           {allTasks.length > 1 ? (
             <fieldset className="flex min-w-0 flex-[2_1_240px] flex-col gap-1.5">
-              <legend className="pb-1.5 font-medium text-[13px]">Tasks</legend>
+              <legend className="pb-1.5 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
+                Tasks
+              </legend>
               <div className="flex max-h-40 flex-col overflow-y-auto">
                 {allTasks.map((t) => (
                   <label
@@ -976,17 +979,12 @@ function SourcePreview({
 
       {keys.length ? (
         <div className="flex flex-col gap-1.5">
-          <span className="font-medium text-[13px]">
+          <span className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
             Metadata kept on every video
           </span>
           <div className="flex flex-wrap gap-1.5">
             {keys.map((k) => (
-              <span
-                className="rounded-md bg-muted px-2 py-0.5 font-mono text-muted-foreground text-xs"
-                key={k}
-              >
-                {k}
-              </span>
+              <Chip key={k}>{k}</Chip>
             ))}
           </div>
           <span className="text-muted-foreground text-xs">
@@ -1015,7 +1013,7 @@ function RecipeRows({
   const modelCuts =
     recipe.segmenter === "vlm" || recipe.segmenter === "tempora_modal";
   return (
-    <div className="flex flex-col rounded-xl border">
+    <div className="flex flex-col border border-line">
       <Stage hint="Where each moment starts and ends." name="Segment">
         <Select
           onValueChange={(v) => patch({ segmenter: v as Segmenter })}
@@ -1023,7 +1021,7 @@ function RecipeRows({
         >
           <SelectTrigger
             aria-label="Segmenter"
-            className="h-10! w-full rounded-xl bg-card"
+            className="h-[38px]! w-full rounded-md border-line-strong bg-background"
           >
             <SelectValue placeholder="Segmenter" />
           </SelectTrigger>
@@ -1061,9 +1059,7 @@ function RecipeRows({
           </>
         ) : null}
         {seg && !seg.available && seg.reason ? (
-          <span className="text-orange-800 text-xs dark:text-orange-300">
-            {seg.reason}
-          </span>
+          <span className="text-bad text-xs">{seg.reason}</span>
         ) : null}
       </Stage>
       <Stage hint="A label and description per segment." name="Caption">
@@ -1081,7 +1077,7 @@ function RecipeRows({
         >
           <SelectTrigger
             aria-label="Transcription"
-            className="h-10! w-full rounded-xl bg-card"
+            className="h-[38px]! w-full rounded-md border-line-strong bg-background"
           >
             <SelectValue />
           </SelectTrigger>
@@ -1097,7 +1093,7 @@ function RecipeRows({
         ) : null}
       </Stage>
       <Stage hint="What meaning search matches against." name="Embed">
-        <span className="flex min-h-10 items-center rounded-xl border bg-muted/40 px-3 font-mono text-[12.5px]">
+        <span className="flex min-h-[38px] items-center rounded-md border border-line bg-panel-raised px-3 font-ds-mono text-[12.5px]">
           {caps
             ? `${caps.embedding.model} · ${caps.embedding.dimensions} dims`
             : "…"}
@@ -1138,10 +1134,10 @@ function Stage({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2 border-t px-4 py-3.5 first:border-t-0">
+    <div className="flex flex-wrap gap-x-5 gap-y-2 border-line border-t px-4 py-4 first:border-t-0">
       <div className="flex-[1_1_180px]">
-        <div className="font-medium text-sm">{name}</div>
-        <div className="text-muted-foreground text-xs">{hint}</div>
+        <Eyebrow className="text-foreground">{name}</Eyebrow>
+        <div className="mt-1 text-muted-foreground text-xs">{hint}</div>
       </div>
       <div className="flex min-w-0 flex-[2_1_300px] flex-col gap-2">
         {children}

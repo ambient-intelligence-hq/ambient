@@ -91,11 +91,11 @@ export function MomentChip({ id }: { id: string }) {
   return (
     <button
       className={cn(
-        "mx-0.5 inline-flex items-center gap-1 rounded-full border px-2 py-px align-baseline font-mono text-[11.5px] no-underline transition-colors",
+        "mx-0.5 inline-flex items-center gap-1 rounded-full border px-2 py-px align-baseline font-ds-mono text-[11.5px] no-underline transition-colors",
         watched
-          ? "border-foreground bg-foreground text-background hover:bg-foreground/85"
-          : "border-foreground/40 border-dashed bg-transparent text-foreground hover:bg-muted",
-        active && "ring-2 ring-ring/50 ring-offset-1 ring-offset-background"
+          ? "border-primary bg-primary text-primary-foreground hover:bg-primary/85"
+          : "border-line-strong border-dashed bg-transparent text-text-secondary hover:bg-wash",
+        active && "ring-1 ring-brand ring-offset-2 ring-offset-background"
       )}
       onClick={open}
       title={`${watched ? "Watched by the agent" : "From the index caption only"} · ${id}`}

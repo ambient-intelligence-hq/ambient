@@ -1,6 +1,12 @@
 "use client";
 
-import { DownloadIcon, Loader2Icon, SearchIcon, XIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  DownloadIcon,
+  Loader2Icon,
+  SearchIcon,
+  XIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -13,9 +19,9 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
+import { Eyebrow } from "@/components/ds";
 import { PageHeader } from "@/components/library/page-header";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Select,
@@ -333,8 +339,18 @@ export function SearchPage() {
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 pt-7 pb-5 md:px-7">
-      <PageHeader className="pb-4" title="Search" />
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 pt-8 pb-5 md:px-9">
+      <PageHeader
+        breadcrumb={
+          current
+            ? `Search · ${current.name}`
+            : params.collection === ALL
+              ? "Search · all collections"
+              : "Search"
+        }
+        className="pb-5"
+        title="Search"
+      />
       <SearchBar
         collection={params.collection}
         collections={collections}
@@ -349,8 +365,8 @@ export function SearchPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-3 pb-5 text-[13px]">
-        <span className="text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-3.5 pb-5 text-[13px]">
+        <span className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
           {result.isLoading || result.isValidating ? (
             <span className="inline-flex items-center gap-1.5">
               <Loader2Icon className="size-3.5 animate-spin" /> Searching…
@@ -397,70 +413,73 @@ export function SearchPage() {
           aria-label="Results"
           className="flex min-w-0 flex-[999_1_380px] flex-col gap-3"
         >
-          {result.error ? (
-            <Card className="items-center gap-2 px-6 py-12 text-center">
-              <p className="font-medium">Search failed</p>
-              <p className="max-w-md text-muted-foreground text-sm">
-                {(result.error as Error).message}
-              </p>
-            </Card>
-          ) : params.q ? (
-            result.isLoading && !result.data ? (
-              [0, 1, 2, 3].map((i) => (
-                <Skeleton className="h-[158px] rounded-2xl" key={i} />
-              ))
-            ) : moments.length === 0 ? (
-              <Card className="items-center gap-2 px-6 py-14 text-center">
-                <p className="font-medium">No moments found</p>
-                <p className="max-w-md text-muted-foreground text-sm">
-                  Try other words
-                  {Object.keys(params.filter).length
-                    ? " or clear a filter"
-                    : ""}
-                  .
+          <div className="border border-line bg-panel">
+            {result.error ? (
+              <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+                <p className="font-medium">Search failed</p>
+                <p className="max-w-md font-ds-mono text-bad text-xs">
+                  {(result.error as Error).message}
                 </p>
-              </Card>
+              </div>
+            ) : params.q ? (
+              result.isLoading && !result.data ? (
+                [0, 1, 2, 3].map((i) => (
+                  <Skeleton className="m-3.5 h-[112px] rounded-sm" key={i} />
+                ))
+              ) : moments.length === 0 ? (
+                <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
+                  <p className="font-medium">No moments found</p>
+                  <p className="max-w-md text-muted-foreground text-sm">
+                    Try other words
+                    {Object.keys(params.filter).length
+                      ? " or clear a filter"
+                      : ""}
+                    .
+                  </p>
+                </div>
+              ) : (
+                <>
+                  {moments.map((m, i) => (
+                    <ResultCard
+                      collectionName={
+                        params.collection === ALL
+                          ? names.get(m.collection_id ?? "")
+                          : undefined
+                      }
+                      key={m.moment_id}
+                      moment={m}
+                      onOpen={onOpen}
+                      onToggleSelect={onToggleSelect}
+                      open={open?.moment_id === m.moment_id}
+                      rank={i + 1}
+                      selected={selected.has(m.moment_id)}
+                    />
+                  ))}
+                  {moments.length >= params.k && params.k < 50 ? (
+                    <div className="flex justify-center border-line border-t p-3">
+                      <Button
+                        onClick={() =>
+                          setParams({ k: Math.min(50, params.k + PAGE) })
+                        }
+                        variant="outline"
+                      >
+                        Show more
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              )
             ) : (
-              <>
-                {moments.map((m, i) => (
-                  <ResultCard
-                    collectionName={
-                      params.collection === ALL
-                        ? names.get(m.collection_id ?? "")
-                        : undefined
-                    }
-                    key={m.moment_id}
-                    moment={m}
-                    onOpen={onOpen}
-                    onToggleSelect={onToggleSelect}
-                    open={open?.moment_id === m.moment_id}
-                    rank={i + 1}
-                    selected={selected.has(m.moment_id)}
-                  />
-                ))}
-                {moments.length >= params.k && params.k < 50 ? (
-                  <Button
-                    className="h-10 self-center rounded-xl px-4"
-                    onClick={() =>
-                      setParams({ k: Math.min(50, params.k + PAGE) })
-                    }
-                    variant="outline"
-                  >
-                    Show more
-                  </Button>
-                ) : null}
-              </>
-            )
-          ) : (
-            <Card className="items-center gap-2 px-6 py-14 text-center">
-              <SearchIcon className="size-5 text-muted-foreground" />
-              <p className="font-medium">Search for a moment</p>
-              <p className="max-w-md text-muted-foreground text-sm">
-                Describe an action, an object or something said, for example
-                “closing a zip bag”.
-              </p>
-            </Card>
-          )}
+              <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
+                <SearchIcon className="size-5 text-muted-foreground" />
+                <p className="font-medium">Search for a moment</p>
+                <p className="max-w-md text-muted-foreground text-sm">
+                  Describe an action, an object or something said, for example
+                  “closing a zip bag”.
+                </p>
+              </div>
+            )}
+          </div>
         </section>
 
         {open ? (
@@ -476,29 +495,21 @@ export function SearchPage() {
           to the page instead of the window. */}
       {selected.size > 0 && typeof document !== "undefined"
         ? createPortal(
-            <div className="-translate-x-1/2 fixed bottom-4 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-3 rounded-2xl bg-foreground py-2.5 pr-3 pl-5 text-background shadow-[var(--shadow-float)]">
-              <span className="font-medium text-sm">
-                {selected.size} moment{selected.size > 1 ? "s" : ""} selected
-              </span>
-              <Button
-                asChild
-                className="h-10 rounded-xl bg-background text-foreground hover:bg-background/90"
-              >
-                <Link href={askHref(selected)}>Ask the agent about these</Link>
+            <div className="-translate-x-1/2 fixed bottom-4 left-1/2 z-20 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2.5 rounded-md border border-line-strong bg-panel-top py-2 pr-2 pl-4 text-foreground shadow-[var(--shadow-float)]">
+              <Eyebrow className="text-foreground">
+                {selected.size} selected
+              </Eyebrow>
+              <Button asChild>
+                <Link href={askHref(selected)}>
+                  Ask the agent about these
+                  <ArrowRightIcon />
+                </Link>
               </Button>
-              <Button
-                className="h-10 rounded-xl border-background/30 bg-transparent text-background hover:bg-background/10 hover:text-background"
-                onClick={exportSelection}
-                variant="outline"
-              >
+              <Button onClick={exportSelection} variant="outline">
                 <DownloadIcon />
                 Export JSON
               </Button>
-              <Button
-                className="h-10 rounded-xl text-background/80 hover:bg-background/10 hover:text-background"
-                onClick={clearSelection}
-                variant="ghost"
-              >
+              <Button onClick={clearSelection} variant="ghost">
                 <XIcon />
                 Clear
               </Button>
@@ -539,11 +550,15 @@ function SearchBar({
     [onSubmit, q]
   );
   return (
-    <form className="flex flex-wrap gap-2" onSubmit={submit}>
+    <form
+      className="flex flex-wrap items-stretch border border-line bg-panel focus-within:ring-[3px] focus-within:ring-ring/30"
+      onSubmit={submit}
+    >
+      <Eyebrow className="border-line border-r px-4">Ask</Eyebrow>
       <Select onValueChange={onCollection} value={collection || undefined}>
         <SelectTrigger
           aria-label="Collection"
-          className="h-12! min-w-48 rounded-xl bg-card font-medium"
+          className="h-auto! min-h-[52px] min-w-48 rounded-none border-0 border-line border-r bg-transparent font-medium shadow-none dark:bg-transparent"
         >
           <SelectValue placeholder="Collection" />
         </SelectTrigger>
@@ -556,22 +571,24 @@ function SearchBar({
           ))}
         </SelectContent>
       </Select>
-      <label className="flex h-12 min-w-0 flex-[1_1_320px] items-center gap-2.5 rounded-xl border bg-card px-3.5 shadow-[var(--shadow-composer)] focus-within:ring-[3px] focus-within:ring-ring/30">
-        <SearchIcon
-          aria-hidden="true"
-          className="size-[18px] shrink-0 text-muted-foreground"
-        />
+      <label className="flex min-h-[52px] min-w-0 flex-[1_1_320px] items-center gap-2.5 px-3.5">
+        <span aria-hidden="true" className="font-ds-mono text-brand">
+          &gt;
+        </span>
         <input
           aria-label="Search moments"
-          className="min-w-0 flex-1 bg-transparent text-base outline-none placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-text-faint"
           onChange={onChange}
           placeholder="Describe a moment, e.g. closing a zip bag"
           value={q}
         />
       </label>
-      <Button className="h-12 rounded-xl px-5" type="submit">
-        Search
-      </Button>
+      <span className="flex items-center p-2">
+        <Button type="submit">
+          Search
+          <ArrowRightIcon />
+        </Button>
+      </span>
     </form>
   );
 }
@@ -586,7 +603,7 @@ function LabeledCheck({
   onChange: (v: boolean) => void;
 }) {
   return (
-    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-foreground/80">
+    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-text-secondary">
       <Checkbox
         checked={checked}
         onCheckedChange={(v) => onChange(v === true)}
@@ -620,7 +637,7 @@ function Filters({
   return (
     <aside
       aria-label="Filters"
-      className="flex w-full flex-col gap-5 text-[13px] lg:w-48"
+      className="flex w-full flex-col gap-6 text-[13px] lg:w-48"
     >
       {allMode ? (
         <p className="text-muted-foreground text-xs">
@@ -635,7 +652,7 @@ function Filters({
           {keys.map(([key, f]) =>
             f.distinct <= MAX_LIST_VALUES ? (
               <fieldset className="flex min-w-0 flex-col gap-0.5" key={key}>
-                <legend className="pb-1.5 font-semibold capitalize">
+                <legend className="pb-2 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
                   {key.replaceAll("_", " ")}
                 </legend>
                 {f.values.map(({ value, count }) => (
@@ -652,7 +669,7 @@ function Filters({
                     <span className="min-w-0 flex-1 truncate" title={value}>
                       {value}
                     </span>
-                    <span className="text-muted-foreground tabular-nums">
+                    <span className="font-ds-mono text-[11px] text-muted-foreground">
                       {count}
                     </span>
                   </label>
@@ -695,11 +712,14 @@ function TextFilter({
         onChange(draft.trim() || null);
       }}
     >
-      <label className="font-semibold capitalize" htmlFor={`f-${label}`}>
+      <label
+        className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]"
+        htmlFor={`f-${label}`}
+      >
         {label}
       </label>
       <input
-        className="h-9 w-full rounded-lg border bg-card px-2.5 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30"
+        className="h-9 w-full rounded-md border border-line-strong bg-panel px-2.5 outline-none placeholder:text-text-faint focus-visible:ring-[3px] focus-visible:ring-ring/30"
         id={`f-${label}`}
         onBlur={() => onChange(draft.trim() || null)}
         onChange={(e) => setDraft(e.target.value)}

@@ -60,6 +60,9 @@ export function visibleMeta(meta: Record<string, unknown>) {
 // A moment spanning several segments gets their labels joined with "; " by the
 // engine, often the same one repeated ("Close the bag; Close the bag").
 export function uniqueLabel(label: string | null | undefined): string {
-  const parts = (label ?? "").split(";").map((x) => x.trim()).filter(Boolean);
+  const parts = (label ?? "")
+    .split(";")
+    .map((x) => x.trim())
+    .filter(Boolean);
   return [...new Set(parts)].join("; ");
 }

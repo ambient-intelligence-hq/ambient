@@ -2,10 +2,11 @@
 
 import { CheckIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { memo, useCallback } from "react";
+import { Chip, Eyebrow } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import type { Moment } from "@/lib/ambient/index-types";
 import { cn } from "@/lib/utils";
-import { contentPath, fmtSpan } from "./clip";
+import { contentPath, fmtSpan, uniqueLabel } from "./clip";
 
 // Ranking signals as a short line: which retrievers found it and where.
 function whyLine(m: Moment): string {
@@ -57,19 +58,20 @@ function PureResultCard({
   );
 
   return (
-    // The title button stretches over the whole card (its ::after covers it),
-    // so a click anywhere opens the preview; the Select button sits above it.
+    // A row in the results list. The title button stretches over the whole row
+    // (its ::after covers it), so a click anywhere opens the preview; the
+    // Select button sits above it. The open row gets a wash and an orange edge.
     <article
       className={cn(
-        "relative flex cursor-pointer flex-wrap gap-4 rounded-2xl border bg-card p-3 shadow-[var(--shadow-card)] transition-colors",
+        "relative flex cursor-pointer flex-wrap gap-4 border-line border-t p-3.5 transition-colors first:border-t-0",
         open
-          ? "border-foreground ring-1 ring-foreground"
-          : "hover:border-foreground/30"
+          ? "bg-wash shadow-[inset_2px_0_0_var(--color-brand)]"
+          : "hover:bg-wash"
       )}
     >
       <div
         aria-hidden="true"
-        className="relative h-[132px] w-44 shrink-0 overflow-hidden rounded-xl bg-neutral-900"
+        className="relative h-[112px] w-[168px] shrink-0 overflow-hidden rounded-sm bg-media"
       >
         <video
           className="size-full object-cover"
@@ -79,31 +81,31 @@ function PureResultCard({
           src={`${contentPath(m.video_id)}#t=${thumbTime(m)}`}
           tabIndex={-1}
         />
-        <span className="absolute top-2 left-2 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[11px] text-white">
+        <span className="dark absolute top-1.5 left-1.5 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
           #{rank}
           {md.camera ? ` · ${String(md.camera)}` : ""}
         </span>
-        <span className="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/65 px-1.5 py-0.5 font-mono text-[11px] text-white">
-          <PlayIcon className="size-3 fill-current" />
+        <span className="dark absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
+          <PlayIcon className="size-2.5 fill-current" />
           {fmtSpan(m.start, m.end)}
         </span>
       </div>
 
       <div className="flex min-w-0 flex-[1_1_220px] flex-col gap-1.5">
-        <div className="flex items-start gap-2">
-          <h2 className="min-w-0 flex-1 font-semibold text-[15px] leading-snug">
+        <div className="flex items-start gap-2.5">
+          <h2 className="min-w-0 flex-1 font-medium text-[15px] leading-snug tracking-[-0.015em]">
             <button
               aria-label={`Preview moment ${rank}: ${m.label ?? "untitled"}, ${fmtSpan(m.start, m.end)}`}
-              className="text-left outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] hover:underline focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50"
+              className="text-left outline-none after:absolute after:inset-0 after:content-[''] hover:underline focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
               onClick={handleOpen}
               type="button"
             >
-              {m.label || "Untitled moment"}
+              {uniqueLabel(m.label) || "Untitled moment"}
             </button>
           </h2>
           <Button
             aria-pressed={selected}
-            className="relative z-10 h-8 rounded-lg px-2.5 text-xs"
+            className="relative z-10 h-7 px-2.5 text-xs"
             onClick={handleSelect}
             size="sm"
             variant={selected ? "default" : "outline"}
@@ -113,7 +115,7 @@ function PureResultCard({
           </Button>
         </div>
         {m.caption ? (
-          <p className="text-[13px] text-foreground/80 leading-relaxed">
+          <p className="text-[13px] text-text-secondary leading-relaxed">
             {m.caption}
           </p>
         ) : null}
@@ -125,40 +127,19 @@ function PureResultCard({
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           {collectionName ? <Chip>{collectionName}</Chip> : null}
           {md.episode_index === undefined ? null : (
-            <Chip>episode {String(md.episode_index)}</Chip>
+            <Chip>ep {String(md.episode_index)}</Chip>
           )}
-          {md.task ? <Chip>{String(md.task)}</Chip> : null}
+          {md.task ? <Chip>{String(md.task).toLowerCase()}</Chip> : null}
           <Chip>{(m.end - m.start).toFixed(0)} s</Chip>
           {also.length > 0 ? (
             <Chip dashed>
-              also in {also.length} other view{also.length > 1 ? "s" : ""}
+              +{also.length} view{also.length > 1 ? "s" : ""}
             </Chip>
           ) : null}
         </div>
-        <p className="font-mono text-[11.5px] text-muted-foreground">
-          {whyLine(m)}
-        </p>
+        <Eyebrow className="text-[10.5px]">{whyLine(m)}</Eyebrow>
       </div>
     </article>
-  );
-}
-
-function Chip({
-  children,
-  dashed,
-}: {
-  children: React.ReactNode;
-  dashed?: boolean;
-}) {
-  return (
-    <span
-      className={cn(
-        "rounded-md px-2 py-0.5 text-muted-foreground text-xs",
-        dashed ? "border border-dashed border-foreground/25" : "bg-muted"
-      )}
-    >
-      {children}
-    </span>
   );
 }
 

@@ -18,7 +18,8 @@ function Tabs({
   )
 }
 
-// An underlined tab row, as on a collection page (Videos / Search / Recipe / Imports).
+// A segmented tab row in the design system's style (a hairline group with the
+// active tab raised), as on a collection page (Videos / Search / Recipe / Imports).
 function TabsList({
   className,
   ...props
@@ -27,13 +28,17 @@ function TabsList({
     <TabsPrimitive.List
       data-slot="tabs-list"
       className={cn(
-        "flex items-center gap-1 overflow-x-auto border-b text-muted-foreground",
+        "inline-flex w-fit max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-panel p-[3px] text-muted-foreground",
         className
       )}
       {...props}
     />
   )
 }
+
+// Exported so a link can sit in the row looking like a tab (e.g. "Search").
+export const TAB_TRIGGER =
+  "inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-sm border border-transparent px-3 text-[13px] transition-colors outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-line-strong data-[state=active]:bg-panel-top data-[state=active]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
 
 function TabsTrigger({
   className,
@@ -43,7 +48,7 @@ function TabsTrigger({
     <TabsPrimitive.Trigger
       data-slot="tabs-trigger"
       className={cn(
-        "-mb-px inline-flex h-10 shrink-0 items-center gap-1.5 border-b-2 border-transparent px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:border-foreground data-[state=active]:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        TAB_TRIGGER,
         className
       )}
       {...props}

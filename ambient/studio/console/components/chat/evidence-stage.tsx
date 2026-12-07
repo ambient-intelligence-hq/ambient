@@ -4,6 +4,7 @@ import { LibraryIcon, SearchIcon } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
+import { CellGrid, Eyebrow } from "@/components/ds";
 import { contentPath } from "@/components/search/clip";
 import { MomentPreview } from "@/components/search/moment-preview";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -39,11 +40,11 @@ export function EvidenceStage() {
   return (
     <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex h-9 items-center gap-2 rounded-full border bg-card px-3.5 text-[13px]">
+        <span className="inline-flex h-[30px] items-center gap-2 rounded-sm border border-line-strong bg-panel px-3 font-ds-mono text-[12px] text-text-secondary">
           <LibraryIcon className="size-3.5 text-muted-foreground" />
           {collectionId ? (
             <>
-              <b className="font-semibold">
+              <b className="font-medium text-foreground">
                 {collection?.name ?? "Collection"}
               </b>
               {collection ? (
@@ -53,7 +54,7 @@ export function EvidenceStage() {
               ) : null}
             </>
           ) : (
-            <b className="font-semibold">
+            <b className="font-medium text-foreground">
               {scopeVideoIds?.length ?? 0} chosen video
               {(scopeVideoIds?.length ?? 0) === 1 ? "" : "s"}
             </b>
@@ -61,7 +62,7 @@ export function EvidenceStage() {
         </span>
         {collectionId ? (
           <Link
-            className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg border bg-card px-3 font-medium text-[13px] hover:bg-muted"
+            className="ml-auto inline-flex h-[30px] items-center gap-1.5 rounded-md border border-line-strong bg-panel-raised px-3 font-medium text-[12.5px] hover:bg-panel-top"
             href={`/search?collection=${encodeURIComponent(collectionId)}`}
           >
             <SearchIcon className="size-3.5" />
@@ -73,7 +74,7 @@ export function EvidenceStage() {
       {ctx?.currentId ? (
         <StagedMoment collectionId={collectionId} momentId={ctx.currentId} />
       ) : (
-        <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-3xl border border-dashed bg-card/50 p-8 text-center">
+        <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-md border border-line-strong border-dashed bg-panel p-8 text-center">
           <p className="font-medium">
             Ask about{" "}
             {collectionId
@@ -150,7 +151,7 @@ function StagedMoment({
     return null;
   }
   if (!found && !detail) {
-    return <Skeleton className="aspect-[4/3] w-full rounded-2xl" />;
+    return <Skeleton className="aspect-[4/3] w-full rounded-none" />;
   }
   return (
     <MomentPreview moment={moment} onOpenMoment={(id) => ctx?.openMoment(id)} />
@@ -207,13 +208,13 @@ function MomentStrip() {
       className="flex flex-col gap-2.5"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="font-semibold text-[15px]" id="moments-heading">
-          Moments in this answer
+        <h2 id="moments-heading">
+          <Eyebrow className="text-foreground">Moments in this answer</Eyebrow>
         </h2>
-        <span className="text-muted-foreground text-[13px]">
-          {evidence.found.length} found by search · {watchedCount} watched ·{" "}
-          {citedCount} cited
-        </span>
+        <Eyebrow>
+          {evidence.found.length} found · {watchedCount} watched · {citedCount}{" "}
+          cited
+        </Eyebrow>
         {citedCount ? (
           <ToggleGroup
             aria-label="Show"
@@ -231,23 +232,23 @@ function MomentStrip() {
           </ToggleGroup>
         ) : null}
       </div>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
+      <CellGrid minCell={140}>
         {shown.map((it) => {
           const watched = wasWatched(evidence, it.videoId, it.start, it.end);
           const active = ctx.currentId === it.id;
           return (
             <button
               className={cn(
-                "flex min-w-0 flex-col gap-1.5 rounded-xl border bg-card p-2 text-left transition-colors",
+                "flex min-w-0 flex-col gap-1.5 p-2.5 text-left transition-colors",
                 active
-                  ? "border-foreground ring-1 ring-foreground"
-                  : "hover:border-foreground/30"
+                  ? "bg-wash shadow-[inset_0_2px_0_var(--color-brand)]"
+                  : "bg-panel hover:bg-wash"
               )}
               key={it.id}
               onClick={() => ctx.openMoment(it.id)}
               type="button"
             >
-              <span className="relative block h-[72px] overflow-hidden rounded-lg bg-neutral-900">
+              <span className="relative block h-16 overflow-hidden rounded-sm bg-media">
                 <video
                   aria-hidden="true"
                   className="size-full object-cover"
@@ -258,17 +259,17 @@ function MomentStrip() {
                   tabIndex={-1}
                 />
               </span>
-              <span className="truncate font-medium text-xs">
+              <span className="truncate font-ds-mono text-[11px] text-text-secondary">
                 {momentLabel(evidence, it.videoId, it.start, it.end)}
               </span>
               <span
                 className={cn(
-                  "self-start rounded-full px-2 py-px text-[11px]",
+                  "inline-flex h-5 items-center self-start rounded-[3px] px-1.5 font-ds-mono text-[10.5px] uppercase tracking-[0.04em]",
                   watched
-                    ? "bg-foreground text-background"
+                    ? "bg-primary text-primary-foreground"
                     : it.cited
-                      ? "border border-foreground/40 border-dashed"
-                      : "bg-muted text-muted-foreground"
+                      ? "border border-line-strong border-dashed text-text-secondary"
+                      : "border border-line text-muted-foreground"
                 )}
               >
                 {watched ? "Watched" : it.cited ? "Caption only" : "Found"}
@@ -276,7 +277,7 @@ function MomentStrip() {
             </button>
           );
         })}
-      </div>
+      </CellGrid>
     </section>
   );
 }
