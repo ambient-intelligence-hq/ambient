@@ -1,22 +1,24 @@
 "use client";
 
 import {
+  LibraryIcon,
   PanelLeftIcon,
   PenSquareIcon,
+  SearchIcon,
   TrashIcon,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import type { User } from "next-auth";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
 import { unstable_serialize } from "swr/infinite";
+import { AmbientAvatar } from "@/components/chat/ambient-mark";
 import {
   getChatHistoryPaginationKey,
   SidebarHistory,
 } from "@/components/chat/sidebar-history";
-import { AmbientAvatar } from "@/components/chat/ambient-mark";
 import { SidebarUserNav } from "@/components/chat/sidebar-user-nav";
 import {
   Sidebar,
@@ -45,8 +47,15 @@ import {
 } from "../ui/alert-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
+// The video-index pages. The chat pages stay at "/" and "/chat/<id>".
+const NAV = [
+  { href: "/library", icon: LibraryIcon, label: "Library" },
+  { href: "/search", icon: SearchIcon, label: "Search" },
+];
+
 export function AppSidebar({ user }: { user: User | undefined }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { setOpenMobile, toggleSidebar } = useSidebar();
   const { mutate } = useSWRConfig();
   const [showDeleteAllDialog, setShowDeleteAllDialog] = useState(false);
@@ -142,6 +151,23 @@ export function AppSidebar({ user }: { user: User | undefined }) {
                     <span className="font-medium">New chat</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                {NAV.map(({ href, label, icon: Icon }) => (
+                  <SidebarMenuItem key={href}>
+                    <SidebarMenuButton
+                      asChild
+                      className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground"
+                      isActive={
+                        pathname === href || pathname.startsWith(`${href}/`)
+                      }
+                      tooltip={label}
+                    >
+                      <Link href={href} onClick={closeMobile}>
+                        <Icon className="size-4" />
+                        <span>{label}</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
                 {user ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton

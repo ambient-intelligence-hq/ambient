@@ -4,9 +4,40 @@
     {
       "name": "index-viewer",
       "runtimeExecutable": "uv",
-      "runtimeArgs": ["run", "--no-project", "--with", "fastapi", "--with", "uvicorn", "--with", "httpx",
-                      "python", "evals/fineart/viewer.py", "--api", "http://127.0.0.1:8097", "--port", "8098"],
+      "runtimeArgs": [
+        "run",
+        "--no-project",
+        "--with",
+        "fastapi",
+        "--with",
+        "uvicorn",
+        "--with",
+        "httpx",
+        "python",
+        "evals/fineart/viewer.py",
+        "--api",
+        "http://127.0.0.1:8097",
+        "--port",
+        "8098"
+      ],
       "port": 8098
+    },
+    {
+      "name": "studio-eval",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "ENGINE_URL=http://127.0.0.1:8097",
+        "pnpm",
+        "-C",
+        "ambient/studio/console",
+        "exec",
+        "next",
+        "dev",
+        "--turbo",
+        "-p",
+        "3001"
+      ],
+      "port": 3001
     }
   ]
 }
