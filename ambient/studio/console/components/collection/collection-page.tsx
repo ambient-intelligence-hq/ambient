@@ -203,9 +203,11 @@ export function CollectionPage({ id }: { id: string }) {
       <PageHeader
         actions={
           <>
-            <Disabled hint="Adding videos arrives with the New collection screen">
-              Add videos
-            </Disabled>
+            <Button asChild className="h-10 rounded-xl px-4" variant="outline">
+              <Link href={`/library/new?collection=${encodeURIComponent(id)}`}>
+                Add videos
+              </Link>
+            </Button>
             <Disabled hint="Collection chats are the next step" primary>
               Ask the agent
             </Disabled>
@@ -812,7 +814,7 @@ function RecipeDetails({ collection: c }: { collection: Collection }) {
         </div>
       ))}
       <p className="border-t py-3 text-muted-foreground text-xs">
-        Editing the recipe arrives with the New collection screen. Changing the
+        Editing a collection's recipe isn't in the Studio yet. Changing the
         segmenter or embedding model re-indexes every video in the collection.
       </p>
     </Card>

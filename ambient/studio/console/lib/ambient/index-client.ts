@@ -8,6 +8,7 @@ import type {
   Collection,
   CollectionVideosPage,
   CollectionVideosQuery,
+  EstimateRequest,
   ImportPreview,
   ImportRecord,
   ImportRequest,
@@ -92,7 +93,7 @@ export const indexApi = {
     call<Collection>("POST", indexPath("collections"), body),
   createImport: (body: ImportRequest) =>
     call<ImportRecord>("POST", indexPath("imports"), body),
-  estimate: (body: Omit<ImportRequest, "dry_run" | "max_cost_usd">) =>
+  estimate: (body: EstimateRequest) =>
     call<ImportPreview>("POST", indexPath("imports/estimate"), body),
   imports: () => call<{ data: ImportRecord[] }>("GET", indexPath("imports")),
   moment: (id: string) =>

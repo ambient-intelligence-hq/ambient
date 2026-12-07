@@ -8,6 +8,7 @@ import type {
   Collection,
   CollectionVideosPage,
   CollectionVideosQuery,
+  EstimateRequest,
   ImportPreview,
   ImportRecord,
   ImportRequest,
@@ -164,7 +165,7 @@ export const cancelImport = (id: string): Promise<ImportRecord> =>
   json("POST", `/imports/${seg(id)}/cancel`);
 // What an import would list and cost; saves nothing.
 export const estimateImport = (
-  body: Omit<ImportRequest, "dry_run" | "max_cost_usd">
+  body: EstimateRequest
 ): Promise<ImportPreview> => json("POST", "/imports/estimate", body);
 
 export const searchMoments = (body: SearchRequest): Promise<SearchResponse> =>

@@ -1,0 +1,1209 @@
+"use client";
+
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  Loader2Icon,
+  UploadIcon,
+  XIcon,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import useSWR from "swr";
+import { formatDuration, plural } from "@/components/library/labels";
+import { PageHeader } from "@/components/library/page-header";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Progress } from "@/components/ui/progress";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
+import type {
+  Collection,
+  EstimateRequest,
+  ImportPreview,
+  IndexCapabilities,
+  IndexRecipe,
+  Segmenter,
+} from "@/lib/ambient/index-types";
+import { cn } from "@/lib/utils";
+import {
+  bucketUri,
+  fileDuration,
+  folderUri,
+  hfUri,
+  importYouTubeLink,
+  parseEpisodes,
+  SOURCES,
+  type SourceKind,
+  uploadFile,
+  youtubeLinks,
+} from "./sources";
+
+type Preset = "general" | "actions" | "talks";
+const PRESETS: { id: Preset; label: string; hint: string }[] = [
+  {
+    hint: "Fixed 45 s segments, captions, caption embedding. Cheapest.",
+    id: "general",
+    label: "General",
+  },
+  {
+    hint: "A model cuts the video at each action. For robot and how-to footage.",
+    id: "actions",
+    label: "Actions",
+  },
+  {
+    hint: "Shot cuts plus a speech transcript.",
+    id: "talks",
+    label: "Talks and meetings",
+  },
+];
+
+const SEGMENTER_NAMES: Record<Segmenter, string> = {
+  fixed: "Fixed length",
+  shots: "Shot cuts",
+  tempora_modal: "Tempora (Modal endpoint)",
+  vlm: "Vision model",
+};
+
+function presetRecipe(p: Preset, caps?: IndexCapabilities): IndexRecipe {
+  const ok = (id: Segmenter) =>
+    caps?.segmenters.find((s) => s.id === id)?.available;
+  const images = caps?.embedding.takes_images ?? true;
+  const speech = caps?.transcribe.available ?? false;
+  if (p === "actions") {
+    const seg: Segmenter = ok("tempora_modal")
+      ? "tempora_modal"
+      : ok("vlm")
+        ? "vlm"
+        : "shots";
+    return {
+      embedding_input: images ? "frames" : "text",
+      segment_seconds: 45,
+      segmenter: seg,
+      transcribe: false,
+    };
+  }
+  if (p === "talks") {
+    return {
+      embedding_input: "text",
+      segment_seconds: 45,
+      segmenter: "shots",
+      transcribe: speech,
+    };
+  }
+  return {
+    embedding_input: "text",
+    segment_seconds: 45,
+    segmenter: "fixed",
+    transcribe: speech,
+  };
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+// New collection (or, with ?collection=<id>, more videos for an existing one):
+// pick a source, set the recipe, see the cost, then create and index.
+export function NewCollectionPage() {
+  const router = useRouter();
+  const sp = useSearchParams();
+  const addTo = sp.get("collection");
+  const { data: existing } = useSWR<Collection>(
+    addTo ? indexPath(`collections/${encodeURIComponent(addTo)}`) : null,
+    indexFetcher
+  );
+  const { data: caps } = useSWR<IndexCapabilities>(
+    indexPath("index/capabilities"),
+    indexFetcher
+  );
+
+  const [name, setName] = useState("");
+  const [source, setSource] = useState<SourceKind>("hf");
+  const [hf, setHf] = useState("");
+  const [bucket, setBucket] = useState("");
+  const [folder, setFolder] = useState("");
+  const [glob, setGlob] = useState("");
+  const [ytText, setYtText] = useState("");
+  const [files, setFiles] = useState<{ file: File; duration: number | null }[]>(
+    []
+  );
+  const [episodes, setEpisodes] = useState("");
+  const [cameras, setCameras] = useState<string[] | null>(null);
+  const [tasks, setTasks] = useState<string[] | null>(null);
+
+  const [preset, setPreset] = useState<Preset>("actions");
+  const [recipe, setRecipe] = useState<IndexRecipe>({});
+  const [advanced, setAdvanced] = useState(false);
+  // The recipe follows the chosen preset until the person edits a stage.
+  useEffect(() => {
+    if (caps) {
+      setRecipe(presetRecipe(preset, caps));
+    }
+  }, [preset, caps]);
+  const patch = useCallback(
+    (p: Partial<IndexRecipe>) => setRecipe((r) => ({ ...r, ...p })),
+    []
+  );
+
+  const uri =
+    source === "hf"
+      ? hfUri(hf)
+      : source === "bucket"
+        ? bucketUri(bucket)
+        : source === "folder"
+          ? folderUri(folder)
+          : null;
+  const links = useMemo(() => youtubeLinks(ytText), [ytText]);
+  const episodeList = parseEpisodes(episodes);
+  const options = useMemo(() => {
+    const o: { episodes?: number[]; cameras?: string[]; tasks?: string[] } = {};
+    if (episodeList) {
+      o.episodes = episodeList;
+    }
+    if (cameras) {
+      o.cameras = cameras;
+    }
+    if (tasks) {
+      o.tasks = tasks;
+    }
+    return Object.keys(o).length ? o : undefined;
+  }, [episodeList, cameras, tasks]);
+
+  // The listing preview: only when the source itself changes (listing can be slow).
+  const listKey = uri
+    ? JSON.stringify({ glob: glob || undefined, options, uri })
+    : null;
+  const debouncedListKey = useDebounced(listKey, 600);
+  const preview = useSWR<ImportPreview>(
+    debouncedListKey ? ["preview", debouncedListKey, addTo] : null,
+    () =>
+      indexApi.estimate({
+        ...(JSON.parse(debouncedListKey as string) as EstimateRequest),
+        collection_id: addTo ?? undefined,
+      }),
+    { revalidateOnFocus: false, shouldRetryOnError: false }
+  );
+  // Reset camera/task picks when the source changes.
+  useEffect(() => {
+    setCameras(null);
+    setTasks(null);
+    setEpisodes("");
+  }, [uri]);
+
+  // Durations to price: every listed video at the source's average, or the
+  // uploads' real durations, or unknown YouTube lengths (the engine assumes 2 min).
+  const durations = useMemo((): (number | null)[] | null => {
+    if (source === "upload") {
+      return files.length ? files.map((f) => f.duration) : null;
+    }
+    if (source === "youtube") {
+      return links.length ? links.map(() => null) : null;
+    }
+    const p = preview.data;
+    if (!p || p.counts.listed === 0) {
+      return null;
+    }
+    return new Array(p.counts.listed).fill(
+      p.estimate.duration_s / p.counts.listed
+    );
+  }, [source, files, links, preview.data]);
+  const priceBody = useDebounced(
+    durations
+      ? JSON.stringify({ durations, index: addTo ? undefined : recipe })
+      : null,
+    350
+  );
+  const price = useSWR<ImportPreview>(
+    priceBody ? ["price", priceBody, addTo] : null,
+    () =>
+      indexApi.estimate({
+        ...(JSON.parse(priceBody as string) as EstimateRequest),
+        collection_id: addTo ?? undefined,
+      }),
+    { keepPreviousData: true, revalidateOnFocus: false }
+  );
+
+  const count = durations?.length ?? 0;
+  const footage = price.data?.estimate.duration_s ?? 0;
+  const cost = price.data?.estimate.cost_usd;
+  const ready =
+    count > 0 &&
+    (addTo ? Boolean(existing) : name.trim().length > 0) &&
+    !price.isLoading;
+
+  const [busy, setBusy] = useState<null | {
+    label: string;
+    done: number;
+    total: number;
+  }>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = useCallback(
+    async (startIndexing: boolean) => {
+      setError(null);
+      try {
+        let collectionId = addTo;
+        if (!collectionId) {
+          setBusy({ done: 0, label: "Creating the collection", total: 1 });
+          const c = await indexApi.createCollection({
+            index: recipe,
+            name: name.trim(),
+          });
+          collectionId = c.id;
+        }
+        if (startIndexing && collectionId) {
+          if (uri) {
+            setBusy({ done: 0, label: "Starting the import", total: 1 });
+            const imp = await indexApi.createImport({
+              collection_id: collectionId,
+              glob: glob || undefined,
+              // A guard, not a budget: refuse if listing finds far more than shown.
+              max_cost_usd:
+                cost === undefined
+                  ? undefined
+                  : Math.round((cost * 1.25 + 0.05) * 100) / 100,
+              options,
+              uri,
+            });
+            if (imp.status === "refused") {
+              throw new Error(
+                imp.errors[0]?.message ?? "The import was refused."
+              );
+            }
+          } else if (source === "upload") {
+            for (let i = 0; i < files.length; i++) {
+              setBusy({
+                done: i,
+                label: `Uploading ${files[i].file.name}`,
+                total: files.length,
+              });
+              await uploadFile(files[i].file, collectionId, (f) =>
+                setBusy({
+                  done: i + f,
+                  label: `Uploading ${files[i].file.name}`,
+                  total: files.length,
+                })
+              );
+            }
+          } else if (source === "youtube") {
+            for (let i = 0; i < links.length; i++) {
+              setBusy({
+                done: i,
+                label: "Adding YouTube links",
+                total: links.length,
+              });
+              await importYouTubeLink(links[i], collectionId);
+            }
+          }
+        }
+        router.push(`/library/${encodeURIComponent(collectionId as string)}`);
+      } catch (e) {
+        setError((e as Error).message);
+        setBusy(null);
+      }
+    },
+    [
+      addTo,
+      cost,
+      files,
+      glob,
+      links,
+      name,
+      options,
+      recipe,
+      router,
+      source,
+      uri,
+    ]
+  );
+
+  const title = addTo
+    ? `Add videos to ${existing?.name ?? "collection"}`
+    : "New collection";
+  return (
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 pt-7 pb-10 md:px-9">
+      <PageHeader
+        breadcrumb={
+          <>
+            <Link className="hover:text-foreground" href="/library">
+              Library
+            </Link>
+            {addTo && existing ? (
+              <>
+                {" / "}
+                <Link
+                  className="hover:text-foreground"
+                  href={`/library/${encodeURIComponent(addTo)}`}
+                >
+                  {existing.name}
+                </Link>
+              </>
+            ) : null}{" "}
+            / {addTo ? "Add videos" : "New collection"}
+          </>
+        }
+        description={
+          addTo
+            ? "Pick where the videos come from. They are indexed with this collection's recipe."
+            : "Pick where the videos come from, then how to index them. You see the cost before anything runs."
+        }
+        title={title}
+      />
+
+      <div className="flex flex-wrap items-start gap-6">
+        <div className="flex min-w-0 flex-[999_1_520px] flex-col gap-5">
+          <Section
+            hint="More videos can be added later, from any source."
+            title={addTo ? "1. Source" : "1. Name and source"}
+          >
+            {addTo ? null : (
+              <Field label="Name">
+                <input
+                  className={INPUT}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Robot tasks, March keynotes"
+                  value={name}
+                />
+              </Field>
+            )}
+            <div
+              aria-label="Source"
+              className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-2"
+              role="radiogroup"
+            >
+              {SOURCES.map((s) => (
+                <Choice
+                  checked={source === s.id}
+                  hint={s.hint}
+                  key={s.id}
+                  label={s.label}
+                  onSelect={() => setSource(s.id)}
+                />
+              ))}
+            </div>
+
+            {source === "hf" ? (
+              <Field
+                hint="owner/name, or the dataset's huggingface.co link"
+                label="Dataset"
+              >
+                <input
+                  className={cn(INPUT, "font-mono text-[13px]")}
+                  onChange={(e) => setHf(e.target.value)}
+                  placeholder="lerobot/aloha_static_cups_open"
+                  value={hf}
+                />
+              </Field>
+            ) : null}
+            {source === "bucket" ? (
+              <BucketFields
+                bucket={bucket}
+                glob={glob}
+                setBucket={setBucket}
+                setGlob={setGlob}
+              />
+            ) : null}
+            {source === "folder" ? (
+              <div className="flex flex-wrap gap-4">
+                <Field
+                  className="flex-[2_1_280px]"
+                  hint="An absolute path on the machine running the engine"
+                  label="Folder"
+                >
+                  <input
+                    className={cn(INPUT, "font-mono text-[13px]")}
+                    onChange={(e) => setFolder(e.target.value)}
+                    placeholder="/data/videos"
+                    value={folder}
+                  />
+                </Field>
+                <Field
+                  className="flex-[1_1_140px]"
+                  hint="Optional"
+                  label="Files"
+                >
+                  <input
+                    className={cn(INPUT, "font-mono text-[13px]")}
+                    onChange={(e) => setGlob(e.target.value)}
+                    placeholder="**/*.mp4"
+                    value={glob}
+                  />
+                </Field>
+              </div>
+            ) : null}
+            {source === "youtube" ? (
+              <Field
+                hint={
+                  links.length
+                    ? `${plural(links.length, "link")} found`
+                    : "Paste one or more links"
+                }
+                label="Links"
+              >
+                <textarea
+                  className={cn(
+                    INPUT,
+                    "h-auto min-h-24 py-2 font-mono text-[13px]"
+                  )}
+                  onChange={(e) => setYtText(e.target.value)}
+                  placeholder="https://www.youtube.com/watch?v=…"
+                  rows={4}
+                  value={ytText}
+                />
+              </Field>
+            ) : null}
+            {source === "upload" ? (
+              <UploadPicker files={files} setFiles={setFiles} />
+            ) : null}
+
+            {uri ? (
+              <SourcePreview
+                cameras={cameras}
+                episodes={episodes}
+                error={preview.error ? (preview.error as Error).message : null}
+                loading={preview.isLoading || listKey !== debouncedListKey}
+                preview={preview.data}
+                setCameras={setCameras}
+                setEpisodes={setEpisodes}
+                setTasks={setTasks}
+                tasks={tasks}
+              />
+            ) : null}
+          </Section>
+
+          {addTo ? null : (
+            <Section
+              hint="Start from a preset, then change any stage. The recipe applies to every video in the collection."
+              title="2. Index recipe"
+            >
+              <div
+                aria-label="Preset"
+                className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2"
+                role="radiogroup"
+              >
+                {PRESETS.map((p) => (
+                  <Choice
+                    checked={preset === p.id}
+                    hint={p.hint}
+                    key={p.id}
+                    label={p.label}
+                    onSelect={() => setPreset(p.id)}
+                  />
+                ))}
+              </div>
+              <RecipeRows caps={caps} patch={patch} recipe={recipe} />
+              <button
+                aria-expanded={advanced}
+                className="self-start py-2 text-[13px] text-foreground/70 underline underline-offset-2 hover:text-foreground"
+                onClick={() => setAdvanced((a) => !a)}
+                type="button"
+              >
+                {advanced
+                  ? "Hide advanced settings"
+                  : "Advanced: segment length, longest segment"}
+              </button>
+              {advanced ? <Advanced patch={patch} recipe={recipe} /> : null}
+            </Section>
+          )}
+        </div>
+
+        <aside className="flex w-full min-w-0 flex-[1_1_300px] flex-col gap-4 rounded-2xl border bg-card p-5 shadow-[var(--shadow-float)] lg:sticky lg:top-6 lg:max-w-[360px]">
+          <h2 className="font-semibold text-base">
+            {addTo ? "2. Review" : "3. Review"}
+          </h2>
+          <dl className="flex flex-col text-[13px]">
+            <Row label="Videos" value={count ? count.toLocaleString() : "—"} />
+            <Row
+              label="Footage"
+              value={footage ? formatDuration(footage) : "—"}
+            />
+            <Row
+              label="Indexed at a time"
+              value={
+                caps?.index_concurrency ? String(caps.index_concurrency) : "—"
+              }
+            />
+            <div className="flex items-baseline justify-between gap-3 border-t py-3">
+              <dt className="text-muted-foreground">Estimated cost</dt>
+              <dd className="font-semibold text-2xl tracking-tight tabular-nums">
+                {price.isLoading && !price.data ? (
+                  <Loader2Icon className="size-5 animate-spin text-muted-foreground" />
+                ) : cost === undefined || !count ? (
+                  "—"
+                ) : (
+                  `≈ $${cost < 0.01 ? "0.01" : cost.toFixed(2)}`
+                )}
+              </dd>
+            </div>
+          </dl>
+          {price.data && count ? (
+            <p className="rounded-lg bg-muted px-3 py-2 text-muted-foreground text-xs leading-relaxed">
+              {Object.entries(price.data.estimate.breakdown)
+                .filter(([, v]) => v > 0)
+                .map(([k, v]) => `${k} $${v.toFixed(2)}`)
+                .join(" · ") || "No paid stages."}{" "}
+              {price.data.estimate.assumptions}
+            </p>
+          ) : null}
+          {error ? (
+            <p
+              className="flex gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-destructive text-xs"
+              role="alert"
+            >
+              <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 break-words">{error}</span>
+            </p>
+          ) : null}
+          {busy ? (
+            <div className="flex flex-col gap-2 text-[13px]">
+              <span className="flex items-center gap-2">
+                <Loader2Icon className="size-4 animate-spin" />
+                {busy.label}
+                {busy.total > 1
+                  ? ` (${Math.floor(busy.done) + 1} of ${busy.total})`
+                  : "…"}
+              </span>
+              <Progress value={(100 * busy.done) / Math.max(1, busy.total)} />
+            </div>
+          ) : null}
+          <Button
+            className="h-11 rounded-xl"
+            disabled={!ready || Boolean(busy)}
+            onClick={() => submit(true)}
+          >
+            {addTo ? "Add and start indexing" : "Create and start indexing"}
+          </Button>
+          {addTo ? null : (
+            <Button
+              className="h-11 rounded-xl"
+              disabled={!name.trim() || Boolean(busy)}
+              onClick={() => submit(false)}
+              variant="outline"
+            >
+              Create, add videos later
+            </Button>
+          )}
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-muted-foreground text-xs">
+            <li>Indexing runs in the background. You can leave this page.</li>
+            <li>Each video becomes searchable as soon as it finishes.</li>
+            {addTo ? null : (
+              <li>
+                Changing the segmenter or embedding later re-indexes the
+                collection.
+              </li>
+            )}
+          </ul>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+const INPUT =
+  "h-10 w-full rounded-xl border bg-card px-3 text-sm outline-none placeholder:text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/30";
+
+function Section({
+  title,
+  hint,
+  children,
+}: {
+  title: string;
+  hint: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Card className="gap-4 p-5">
+      <div>
+        <h2 className="font-semibold text-base">{title}</h2>
+        <p className="mt-0.5 text-muted-foreground text-[13px]">{hint}</p>
+      </div>
+      {children}
+    </Card>
+  );
+}
+
+function Field({
+  label,
+  hint,
+  className,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className={cn("flex flex-col gap-1.5", className)}>
+      <span className="font-medium text-[13px]">{label}</span>
+      {children}
+      {hint ? (
+        <span className="text-muted-foreground text-xs">{hint}</span>
+      ) : null}
+    </label>
+  );
+}
+
+function Choice({
+  checked,
+  label,
+  hint,
+  onSelect,
+}: {
+  checked: boolean;
+  label: string;
+  hint: string;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      aria-checked={checked}
+      className={cn(
+        "flex min-h-16 flex-col items-start gap-0.5 rounded-xl border bg-card px-3 py-2.5 text-left transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/40",
+        checked
+          ? "border-foreground ring-1 ring-foreground"
+          : "hover:border-foreground/30"
+      )}
+      onClick={onSelect}
+      role="radio"
+      type="button"
+    >
+      <span
+        className={cn("text-sm", checked ? "font-semibold" : "font-medium")}
+      >
+        {label}
+      </span>
+      <span className="text-muted-foreground text-xs">{hint}</span>
+    </button>
+  );
+}
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between gap-3 border-t py-2.5 first:border-t-0">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd className="tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+function BucketFields({
+  bucket,
+  glob,
+  setBucket,
+  setGlob,
+}: {
+  bucket: string;
+  glob: string;
+  setBucket: (v: string) => void;
+  setGlob: (v: string) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-4">
+      <Field
+        className="flex-[2_1_280px]"
+        hint="Uses the credentials configured on the engine"
+        label="Location"
+      >
+        <input
+          className={cn(INPUT, "font-mono text-[13px]")}
+          onChange={(e) => setBucket(e.target.value)}
+          placeholder="s3://bucket/prefix"
+          value={bucket}
+        />
+      </Field>
+      <Field className="flex-[1_1_140px]" hint="Optional" label="Files">
+        <input
+          className={cn(INPUT, "font-mono text-[13px]")}
+          onChange={(e) => setGlob(e.target.value)}
+          placeholder="*.mp4"
+          value={glob}
+        />
+      </Field>
+    </div>
+  );
+}
+
+function UploadPicker({
+  files,
+  setFiles,
+}: {
+  files: { file: File; duration: number | null }[];
+  setFiles: (f: { file: File; duration: number | null }[]) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const onPick = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const picked = [...(e.target.files ?? [])].filter(
+        (f) =>
+          f.type.startsWith("video/") || /\.(mp4|mov|mkv|webm)$/i.test(f.name)
+      );
+      const withDur = await Promise.all(
+        picked.map(async (file) => ({
+          duration: await fileDuration(file),
+          file,
+        }))
+      );
+      setFiles([...files, ...withDur]);
+      e.target.value = "";
+    },
+    [files, setFiles]
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <input
+        accept="video/*"
+        className="hidden"
+        multiple
+        onChange={onPick}
+        ref={ref}
+        type="file"
+      />
+      <Button
+        className="h-10 self-start rounded-xl"
+        onClick={() => ref.current?.click()}
+        variant="outline"
+      >
+        <UploadIcon />
+        Choose videos
+      </Button>
+      {files.length ? (
+        <ul className="flex max-h-56 flex-col overflow-y-auto rounded-xl border text-[13px]">
+          {files.map((f, i) => (
+            <li
+              className="flex items-center gap-3 border-t px-3 py-2 first:border-t-0"
+              key={`${f.file.name}-${i}`}
+            >
+              <span className="min-w-0 flex-1 truncate">{f.file.name}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {f.duration ? formatDuration(f.duration) : "—"}
+              </span>
+              <button
+                aria-label={`Remove ${f.file.name}`}
+                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={() => setFiles(files.filter((_, j) => j !== i))}
+                type="button"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-muted-foreground text-xs">
+          Videos upload when you create the collection.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SourcePreview({
+  preview,
+  loading,
+  error,
+  episodes,
+  setEpisodes,
+  cameras,
+  setCameras,
+  tasks,
+  setTasks,
+}: {
+  preview?: ImportPreview;
+  loading: boolean;
+  error: string | null;
+  episodes: string;
+  setEpisodes: (v: string) => void;
+  cameras: string[] | null;
+  setCameras: (v: string[] | null) => void;
+  tasks: string[] | null;
+  setTasks: (v: string[] | null) => void;
+}) {
+  const [allCams, setAllCams] = useState<string[]>([]);
+  const [allTasks, setAllTasks] = useState<string[]>([]);
+  // Remember the full lists from the first unfiltered listing, so unticking a
+  // camera doesn't make it disappear from the choices.
+  useEffect(() => {
+    const cams = preview?.metadata.camera?.values.map((v) => v.value) ?? [];
+    const tks = preview?.metadata.task?.values.map((v) => v.value) ?? [];
+    if (cams.length > allCams.length) {
+      setAllCams(cams);
+    }
+    if (tks.length > allTasks.length) {
+      setAllTasks(tks);
+    }
+  }, [preview, allCams.length, allTasks.length]);
+  const lerobot = preview?.detected?.startsWith("LeRobot");
+  const toggle = (list: string[] | null, all: string[], value: string) => {
+    const cur = list ?? all;
+    const next = cur.includes(value)
+      ? cur.filter((x) => x !== value)
+      : [...cur, value];
+    return next.length === all.length ? null : next;
+  };
+
+  if (error) {
+    return (
+      <p className="flex gap-2 rounded-xl bg-destructive/10 px-3 py-2.5 text-destructive text-[13px]">
+        <AlertCircleIcon className="mt-0.5 size-4 shrink-0" />
+        <span className="min-w-0 break-words">{error}</span>
+      </p>
+    );
+  }
+  if (loading && !preview) {
+    return (
+      <p className="flex items-center gap-2 rounded-xl bg-muted px-3 py-2.5 text-[13px] text-muted-foreground">
+        <Loader2Icon className="size-4 animate-spin" /> Reading the source…
+      </p>
+    );
+  }
+  if (!preview) {
+    return null;
+  }
+  const keys = Object.keys(preview.metadata).filter((k) => k !== "path");
+  return (
+    <div className="flex flex-col gap-4">
+      <p
+        className={cn(
+          "flex items-center gap-2 rounded-xl px-3 py-2.5 text-[13px]",
+          preview.counts.listed
+            ? "bg-muted"
+            : "bg-orange-50 text-orange-900 dark:bg-orange-500/10 dark:text-orange-200"
+        )}
+      >
+        {loading ? (
+          <Loader2Icon className="size-4 shrink-0 animate-spin" />
+        ) : preview.counts.listed ? (
+          <CheckIcon className="size-4 shrink-0 text-emerald-700 dark:text-emerald-400" />
+        ) : (
+          <AlertCircleIcon className="size-4 shrink-0" />
+        )}
+        <span>
+          {preview.counts.listed ? (
+            <>
+              {preview.detected ? (
+                <b className="font-semibold">{preview.detected} found. </b>
+              ) : null}
+              {plural(preview.counts.listed, "video")},{" "}
+              {formatDuration(preview.estimate.duration_s)} of footage.
+            </>
+          ) : (
+            "No videos found here. Check the path and the file pattern."
+          )}
+        </span>
+      </p>
+
+      {lerobot ? (
+        <div className="flex flex-wrap gap-5">
+          <Field
+            className="flex-[1_1_180px]"
+            hint="e.g. 0-49, 120. Empty for all."
+            label="Episodes"
+          >
+            <input
+              className={INPUT}
+              onChange={(e) => setEpisodes(e.target.value)}
+              placeholder="All"
+              value={episodes}
+            />
+          </Field>
+          {allCams.length > 1 ? (
+            <fieldset className="flex min-w-0 flex-[1_1_180px] flex-col gap-1.5">
+              <legend className="pb-1.5 font-medium text-[13px]">
+                Cameras
+              </legend>
+              {allCams.map((c) => (
+                <label
+                  className="flex min-h-7 items-center gap-2 text-[13px]"
+                  key={c}
+                >
+                  <Checkbox
+                    checked={(cameras ?? allCams).includes(c)}
+                    onCheckedChange={() =>
+                      setCameras(toggle(cameras, allCams, c))
+                    }
+                  />
+                  {c}
+                </label>
+              ))}
+            </fieldset>
+          ) : null}
+          {allTasks.length > 1 ? (
+            <fieldset className="flex min-w-0 flex-[2_1_240px] flex-col gap-1.5">
+              <legend className="pb-1.5 font-medium text-[13px]">Tasks</legend>
+              <div className="flex max-h-40 flex-col overflow-y-auto">
+                {allTasks.map((t) => (
+                  <label
+                    className="flex min-h-7 items-center gap-2 text-[13px]"
+                    key={t}
+                  >
+                    <Checkbox
+                      checked={(tasks ?? allTasks).includes(t)}
+                      onCheckedChange={() =>
+                        setTasks(toggle(tasks, allTasks, t))
+                      }
+                    />
+                    <span className="truncate">{t}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
+        </div>
+      ) : null}
+
+      {keys.length ? (
+        <div className="flex flex-col gap-1.5">
+          <span className="font-medium text-[13px]">
+            Metadata kept on every video
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {keys.map((k) => (
+              <span
+                className="rounded-md bg-muted px-2 py-0.5 font-mono text-muted-foreground text-xs"
+                key={k}
+              >
+                {k}
+              </span>
+            ))}
+          </div>
+          <span className="text-muted-foreground text-xs">
+            These become search filters
+            {keys.includes("camera")
+              ? ", and let search fold camera views of one episode into one result"
+              : ""}
+            .
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RecipeRows({
+  recipe,
+  patch,
+  caps,
+}: {
+  recipe: IndexRecipe;
+  patch: (p: Partial<IndexRecipe>) => void;
+  caps?: IndexCapabilities;
+}) {
+  const seg = caps?.segmenters.find((s) => s.id === recipe.segmenter);
+  const modelCuts =
+    recipe.segmenter === "vlm" || recipe.segmenter === "tempora_modal";
+  return (
+    <div className="flex flex-col rounded-xl border">
+      <Stage hint="Where each moment starts and ends." name="Segment">
+        <Select
+          onValueChange={(v) => patch({ segmenter: v as Segmenter })}
+          value={recipe.segmenter}
+        >
+          <SelectTrigger
+            aria-label="Segmenter"
+            className="h-10! w-full rounded-xl bg-card"
+          >
+            <SelectValue placeholder="Segmenter" />
+          </SelectTrigger>
+          <SelectContent>
+            {(caps?.segmenters ?? []).map((s) => (
+              <SelectItem disabled={!s.available} key={s.id} value={s.id}>
+                {SEGMENTER_NAMES[s.id]}
+                {s.available ? "" : " (not configured)"}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {modelCuts ? (
+          <>
+            <label className="flex flex-col gap-1 text-muted-foreground text-xs">
+              Instruction (the default is shown; edit to override)
+              <textarea
+                className={cn(INPUT, "h-auto py-2 text-[13px] text-foreground")}
+                onChange={(e) =>
+                  patch({ segment_instruction: e.target.value || null })
+                }
+                rows={3}
+                value={
+                  recipe.segment_instruction ?? caps?.default_instruction ?? ""
+                }
+              />
+            </label>
+            <label className="flex min-h-8 items-center gap-2 text-[13px]">
+              <Checkbox
+                checked={Boolean(recipe.segment_thinking)}
+                onCheckedChange={(v) => patch({ segment_thinking: v === true })}
+              />
+              Let the model think before answering (slower)
+            </label>
+          </>
+        ) : null}
+        {seg && !seg.available && seg.reason ? (
+          <span className="text-orange-800 text-xs dark:text-orange-300">
+            {seg.reason}
+          </span>
+        ) : null}
+      </Stage>
+      <Stage hint="A label and description per segment." name="Caption">
+        <span className="flex min-h-10 items-center text-[13px] text-foreground/80">
+          {modelCuts
+            ? "Provided by the segmenter, so no caption model runs (gaps it leaves are captioned)."
+            : `Caption model${caps?.caption.model ? `: ${caps.caption.model}` : ""}.`}
+        </span>
+      </Stage>
+      <Stage hint="Speech with word timings." name="Transcribe">
+        <Select
+          disabled={!caps?.transcribe.available}
+          onValueChange={(v) => patch({ transcribe: v === "on" })}
+          value={recipe.transcribe ? "on" : "off"}
+        >
+          <SelectTrigger
+            aria-label="Transcription"
+            className="h-10! w-full rounded-xl bg-card"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="on">On (skips videos without audio)</SelectItem>
+            <SelectItem value="off">Off</SelectItem>
+          </SelectContent>
+        </Select>
+        {caps && !caps.transcribe.available ? (
+          <span className="text-muted-foreground text-xs">
+            No speech-to-text model is configured on the engine.
+          </span>
+        ) : null}
+      </Stage>
+      <Stage hint="What meaning search matches against." name="Embed">
+        <span className="flex min-h-10 items-center rounded-xl border bg-muted/40 px-3 font-mono text-[12.5px]">
+          {caps
+            ? `${caps.embedding.model} · ${caps.embedding.dimensions} dims`
+            : "…"}
+        </span>
+        <ToggleGroup
+          aria-label="Embedding input"
+          className="w-full"
+          onValueChange={(v) =>
+            v ? patch({ embedding_input: v as "frames" | "text" }) : null
+          }
+          type="single"
+          value={recipe.embedding_input ?? "frames"}
+        >
+          <ToggleGroupItem
+            disabled={caps ? !caps.embedding.takes_images : false}
+            value="frames"
+          >
+            Frames + caption
+          </ToggleGroupItem>
+          <ToggleGroupItem value="text">Caption only</ToggleGroupItem>
+        </ToggleGroup>
+        <span className="text-muted-foreground text-xs">
+          Caption only costs far less. Frames help when captions miss visual
+          detail. The model is set on the engine.
+        </span>
+      </Stage>
+    </div>
+  );
+}
+
+function Stage({
+  name,
+  hint,
+  children,
+}: {
+  name: string;
+  hint: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap gap-x-4 gap-y-2 border-t px-4 py-3.5 first:border-t-0">
+      <div className="flex-[1_1_180px]">
+        <div className="font-medium text-sm">{name}</div>
+        <div className="text-muted-foreground text-xs">{hint}</div>
+      </div>
+      <div className="flex min-w-0 flex-[2_1_300px] flex-col gap-2">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Advanced({
+  recipe,
+  patch,
+}: {
+  recipe: IndexRecipe;
+  patch: (p: Partial<IndexRecipe>) => void;
+}) {
+  const fixedLike =
+    recipe.segmenter === "fixed" || recipe.segmenter === "shots";
+  return (
+    <div className="flex flex-wrap gap-4">
+      {fixedLike ? (
+        <Field
+          className="flex-[1_1_180px]"
+          hint={
+            recipe.segmenter === "shots"
+              ? "Longest shot before it is cut"
+              : "Length of each segment"
+          }
+          label="Segment length (s)"
+        >
+          <input
+            className={INPUT}
+            inputMode="numeric"
+            min={5}
+            onChange={(e) =>
+              patch({ segment_seconds: Number(e.target.value) || 45 })
+            }
+            type="number"
+            value={recipe.segment_seconds ?? 45}
+          />
+        </Field>
+      ) : null}
+      <Field
+        className="flex-[1_1_180px]"
+        hint="Longer segments are split. Empty for no limit."
+        label="Longest segment (s)"
+      >
+        <input
+          className={INPUT}
+          inputMode="numeric"
+          min={5}
+          onChange={(e) =>
+            patch({
+              segment_max_seconds: e.target.value
+                ? Number(e.target.value)
+                : null,
+            })
+          }
+          placeholder="No limit"
+          type="number"
+          value={recipe.segment_max_seconds ?? ""}
+        />
+      </Field>
+    </div>
+  );
+}

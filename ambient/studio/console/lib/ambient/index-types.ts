@@ -154,6 +154,13 @@ export interface ImportRequest {
   uri: string;
 }
 
+// POST /imports/estimate: a source to list (uri, …), or for uploads and YouTube
+// links just their durations in seconds (null where unknown).
+export type EstimateRequest = Omit<
+  ImportRequest,
+  "uri" | "dry_run" | "max_cost_usd"
+> & { uri?: string; durations?: (number | null)[] };
+
 export interface ImportPreview {
   counts: { listed: number };
   detected: string | null;
@@ -167,7 +174,7 @@ export interface ImportPreview {
     metadata: Record<string, unknown>;
   }[];
   type: "import_preview";
-  uri: string;
+  uri: string | null;
 }
 
 export interface IndexCapabilities {
@@ -186,6 +193,7 @@ export interface IndexCapabilities {
       takes_images: boolean;
     }[];
   };
+  index_concurrency?: number;
   ingest_override_keys: string[];
   rerank: { available: boolean; provider: string | null; model: string | null };
   segmenters: {
