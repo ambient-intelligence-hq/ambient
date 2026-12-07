@@ -1,0 +1,305 @@
+// Shapes returned by the engine's video-index routes (docs/video-index-api.md).
+// Shared by the server-side engine client and client components, so this file
+// must stay free of server-only imports.
+
+export type IndexStatus =
+  | "pending"
+  | "processing"
+  | "ready"
+  | "failed"
+  | "skipped";
+
+// A stage's state in a video's `index_stages`. "partial": ran, some items failed
+// (the video is still indexed). "cancelled": was running when another stage failed.
+export type StageStatus =
+  | "processing"
+  | "ready"
+  | "partial"
+  | "skipped"
+  | "failed"
+  | "cancelled";
+
+export const INDEX_STAGES = [
+  "segment",
+  "caption",
+  "transcribe",
+  "rollup",
+  "embed",
+] as const;
+export type IndexStage = (typeof INDEX_STAGES)[number];
+
+export type Segmenter = "fixed" | "shots" | "vlm" | "tempora_modal";
+export type EmbeddingInput = "frames" | "text";
+
+// A collection's index recipe (the collection keys of IndexConfig).
+export interface IndexRecipe {
+  embedding_dimensions?: number | null;
+  embedding_frames_only?: boolean;
+  embedding_input?: EmbeddingInput;
+  embedding_model?: string;
+  embedding_provider?: string;
+  rerank_model?: string | null;
+  rerank_provider?: string | null;
+  segment_fields?: string[];
+  segment_instruction?: string | null;
+  segment_max_seconds?: number | null;
+  segment_seconds?: number;
+  segment_thinking?: boolean;
+  segmenter?: Segmenter;
+  transcribe?: boolean;
+}
+
+export interface Collection {
+  counts: {
+    files: number;
+    indexed: number;
+    failed: number;
+    pending: number;
+    duration_s: number;
+  };
+  created_at: string;
+  id: string;
+  index: Required<Pick<IndexRecipe, "segmenter" | "embedding_model">> &
+    IndexRecipe;
+  name: string;
+  // Only on GET /collections/{id}: median seconds per pipeline timing key.
+  stage_timings?: { videos: number; median_s: Record<string, number> };
+  type: "collection";
+  updated_at: string;
+}
+
+export interface MetadataFacet {
+  count: number;
+  distinct: number;
+  values: { value: string; count: number }[];
+}
+export type MetadataFacets = Record<string, MetadataFacet>;
+
+export interface CollectionVideo {
+  created_at: string | null;
+  duration_s: number | null;
+  filename: string | null;
+  import_id: string | null;
+  index_error: string | null;
+  index_seconds: number | null;
+  index_stages: Partial<Record<IndexStage, StageStatus>>;
+  index_status: IndexStatus | null;
+  index_warnings: string[];
+  metadata: Record<string, unknown>;
+  segments_count: number | null;
+  video_id: string;
+}
+
+export interface CollectionVideosPage {
+  data: CollectionVideo[];
+  facets: MetadataFacets;
+  has_more: boolean;
+  offset: number;
+  total: number;
+}
+
+export interface CollectionVideosQuery {
+  index_status?: IndexStatus | "indexing";
+  limit?: number;
+  offset?: number;
+  q?: string;
+  sort?: "created" | "name";
+}
+
+export interface CostEstimate {
+  assumptions: string;
+  breakdown: Record<"segment" | "caption" | "transcribe" | "embed", number>;
+  cost_usd: number;
+  duration_s: number;
+}
+
+export type ImportStatus =
+  | "estimated"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "refused";
+
+export interface ImportRecord {
+  collection_id: string;
+  counts: {
+    listed: number;
+    skipped_duplicate: number;
+    queued: number;
+    failed_to_queue: number;
+    indexed: number;
+    failed: number;
+    indexing: number;
+  };
+  created_at: string;
+  errors: { uri: string; message: string }[];
+  estimate: CostEstimate;
+  id: string;
+  status: ImportStatus;
+  type: "import";
+  updated_at: string;
+  uri: string;
+}
+
+export interface ImportRequest {
+  collection_id?: string;
+  dry_run?: boolean;
+  glob?: string;
+  index?: IndexRecipe;
+  limit?: number;
+  max_cost_usd?: number;
+  metadata?: Record<string, unknown>;
+  options?: { episodes?: number[]; cameras?: string[]; tasks?: string[] };
+  uri: string;
+}
+
+export interface ImportPreview {
+  counts: { listed: number };
+  detected: string | null;
+  estimate: CostEstimate;
+  index: IndexRecipe;
+  metadata: MetadataFacets;
+  sample: {
+    uri: string;
+    filename: string | null;
+    duration_s: number | null;
+    metadata: Record<string, unknown>;
+  }[];
+  type: "import_preview";
+  uri: string;
+}
+
+export interface IndexCapabilities {
+  caption: { model: string | null };
+  collection_keys: string[];
+  default_instruction: string;
+  embedding: {
+    provider: string;
+    model: string;
+    dimensions: number;
+    takes_images: boolean;
+    inputs: EmbeddingInput[];
+    known_models: {
+      model: string;
+      dims: number | null;
+      takes_images: boolean;
+    }[];
+  };
+  ingest_override_keys: string[];
+  rerank: { available: boolean; provider: string | null; model: string | null };
+  segmenters: {
+    id: Segmenter;
+    available: boolean;
+    provides_captions: boolean;
+    model?: string | null;
+    reason?: string;
+  }[];
+  transcribe: { available: boolean; model: string | null };
+}
+
+export interface SearchRequest {
+  collection_id?: string;
+  filter?: Record<string, unknown> | null;
+  group_by?: string | string[];
+  k?: number;
+  level?: number;
+  query: string;
+  rerank?: boolean;
+  time_range?: [number, number];
+  video_ids?: string[];
+}
+
+// One search result: a time span of one video. `moment_id` is
+// `<video_id>@<start>-<end>`.
+export interface Moment {
+  caption: string | null;
+  collection_id: string | null;
+  end: number;
+  label: string | null;
+  metadata: Record<string, unknown>;
+  moment_id: string;
+  score: number;
+  start: number;
+  transcript_snippet: string | null;
+  type: "moment";
+  video_id: string;
+  // Ranking signals (bm25_rank, vector_rank, …) and, with group_by, `also`:
+  // moment ids of the same event in other views.
+  why: Record<string, unknown> & { also?: string[] };
+}
+
+export interface SearchResponse {
+  data: Moment[];
+  has_more: boolean;
+  pending_files: number;
+}
+
+// GET /files/{id}/segments. level 0: a segment; 1: a span summary; 2: the video.
+export interface IndexedSegment {
+  caption: string | null;
+  collection_id: string | null;
+  end: number;
+  extra: Record<string, unknown>;
+  id: number;
+  label: string | null;
+  level: number;
+  meta: Record<string, unknown>;
+  moment_id: string;
+  start: number;
+  transcript: string | null;
+  video_id: string;
+}
+
+// A segment inside GET /moments.
+export interface MomentSegment {
+  caption: string | null;
+  end: number;
+  label: string | null;
+  level: number;
+  on_screen_text?: string;
+  start: number;
+  transcript: string | null;
+}
+
+export interface TranscriptResponse {
+  segments: { start: number; end: number; text: string }[];
+  video_id: string;
+}
+
+export interface MomentDetail {
+  caption: string | null;
+  end: number;
+  label: string | null;
+  metadata: Record<string, unknown>;
+  moment_id: string;
+  next_moment_id: string | null;
+  prev_moment_id: string | null;
+  segments: MomentSegment[];
+  start: number;
+  transcript: string | null;
+  type: "moment";
+  video_id: string;
+}
+
+// What an agent session covers. One video is the existing single-video chat.
+export type SessionScope =
+  | { kind: "video"; videoId: string }
+  | { kind: "collection"; collectionId: string }
+  | { kind: "videos"; videoIds: string[] };
+
+const MOMENT_RE = /^(.+)@(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/;
+
+export function parseMomentId(
+  id: string
+): { videoId: string; start: number; end: number } | null {
+  const m = MOMENT_RE.exec(id.trim());
+  if (!m) {
+    return null;
+  }
+  return { end: Number(m[3]), start: Number(m[2]), videoId: m[1] };
+}
+
+export function formatMomentId(videoId: string, start: number, end: number) {
+  return `${videoId}@${start.toFixed(1)}-${end.toFixed(1)}`;
+}

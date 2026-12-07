@@ -4,6 +4,23 @@
 //
 // Config comes from env (server-only): ENGINE_URL + ENGINE_API_KEY.
 
+import type {
+  Collection,
+  CollectionVideosPage,
+  CollectionVideosQuery,
+  ImportPreview,
+  ImportRecord,
+  ImportRequest,
+  IndexCapabilities,
+  IndexedSegment,
+  IndexRecipe,
+  MomentDetail,
+  SearchRequest,
+  SearchResponse,
+  SessionScope,
+  TranscriptResponse,
+} from "./index-types";
+
 const ENGINE_URL = (process.env.ENGINE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 const ENGINE_API_KEY = process.env.ENGINE_API_KEY || "dev-token";
 
@@ -35,6 +52,15 @@ export interface EngineFile {
   source_type?: string | null;
   source_status?: string | null;
   source_error?: string | null;
+  // Video index (engine with INDEX_ENABLED).
+  collection_id?: string | null;
+  metadata?: Record<string, unknown>;
+  duration?: number | null;
+  index_status?: string | null;
+  index_stages?: Record<string, string>;
+  index_error?: string | null;
+  index_warnings?: string[];
+  segments_count?: number | null;
 }
 export interface EngineSession {
   id: string;
@@ -74,8 +100,102 @@ export async function uploadFileStream(
 
 // Import a video from a YouTube URL (the engine downloads + prepares it). Returns
 // the file metadata (content-addressed, so re-importing the same URL is a no-op).
-export const importYouTube = (url: string): Promise<EngineFile> =>
-  json("POST", "/files/import", { source_type: "youtube", url });
+// `collectionId` files a new import into that collection (default: "default").
+export const importYouTube = (
+  url: string,
+  collectionId?: string
+): Promise<EngineFile> =>
+  json("POST", "/files/import", {
+    source_type: "youtube",
+    url,
+    ...(collectionId ? { collection_id: collectionId } : {}),
+  });
+
+// ---- video index -------------------------------------------------------------
+// Collections, imports, search and moments (docs/video-index-api.md).
+
+const qs = (params: object = {}) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") {
+      q.set(k, String(v));
+    }
+  }
+  const s = q.toString();
+  return s ? `?${s}` : "";
+};
+const seg = encodeURIComponent;
+
+export const getIndexCapabilities = (): Promise<IndexCapabilities> =>
+  json("GET", "/index/capabilities");
+
+export const listCollections = (): Promise<{ data: Collection[] }> =>
+  json("GET", "/collections");
+export const getCollection = (id: string): Promise<Collection> =>
+  json("GET", `/collections/${seg(id)}`);
+export const createCollection = (body: {
+  name: string;
+  index?: IndexRecipe;
+}): Promise<Collection> => json("POST", "/collections", body);
+// Changing a pinned recipe key (segmenter, embedding model, …) on a collection
+// with videos needs `reindex: true`; the engine answers 409 otherwise.
+export const updateCollection = (
+  id: string,
+  body: { name?: string; index?: IndexRecipe; reindex?: boolean }
+): Promise<Collection> => json("PATCH", `/collections/${seg(id)}`, body);
+export const reindexCollection = (
+  id: string,
+  fileIds?: string[]
+): Promise<{ queued: number }> =>
+  json("POST", `/collections/${seg(id)}/reindex`, fileIds ? { file_ids: fileIds } : {});
+export const listCollectionVideos = (
+  id: string,
+  query: CollectionVideosQuery = {}
+): Promise<CollectionVideosPage> =>
+  json("GET", `/collections/${seg(id)}/videos${qs(query)}`);
+
+export const listImports = (): Promise<{ data: ImportRecord[] }> =>
+  json("GET", "/imports");
+export const getImport = (id: string): Promise<ImportRecord> =>
+  json("GET", `/imports/${seg(id)}`);
+export const createImport = (body: ImportRequest): Promise<ImportRecord> =>
+  json("POST", "/imports", body);
+export const cancelImport = (id: string): Promise<ImportRecord> =>
+  json("POST", `/imports/${seg(id)}/cancel`);
+// What an import would list and cost; saves nothing.
+export const estimateImport = (
+  body: Omit<ImportRequest, "dry_run" | "max_cost_usd">
+): Promise<ImportPreview> => json("POST", "/imports/estimate", body);
+
+export const searchMoments = (body: SearchRequest): Promise<SearchResponse> =>
+  json("POST", "/search", body);
+export const getMoment = (id: string): Promise<MomentDetail> =>
+  json("GET", `/moments${qs({ id })}`);
+export const getFileSegments = (
+  fileId: string,
+  query: { level?: number; start?: number; end?: number } = {}
+): Promise<{ data: IndexedSegment[] }> =>
+  json("GET", `/files/${seg(fileId)}/segments${qs(query)}`);
+export const getFileTranscript = (
+  fileId: string,
+  query: { start?: number; end?: number } = {}
+): Promise<TranscriptResponse> =>
+  json("GET", `/files/${seg(fileId)}/transcript${qs(query)}`);
+
+// Raw passthrough for the Studio's /api/ambient/index proxy: the engine's status
+// and JSON body go back to the browser unchanged (409s carry details the UI shows).
+export function engineFetch(
+  method: string,
+  pathAndQuery: string,
+  body?: string
+): Promise<Response> {
+  return fetch(`${ENGINE_URL}/v1${pathAndQuery}`, {
+    method,
+    headers: body ? headers({ "content-type": "application/json" }) : headers(),
+    body,
+    cache: "no-store",
+  });
+}
 
 // ---- sessions --------------------------------------------------------------
 export const listSessions = (): Promise<{ data: EngineSession[] }> => json("GET", "/sessions");
@@ -123,12 +243,27 @@ export function createAgent(cfg: {
   });
 }
 
+// A session covers one video (a string, the original form), a collection, or a
+// set of videos. Multi-video scopes go as Managed Agents `resources`.
 export function createSession(
-  videoId: string,
+  scope: string | SessionScope,
   mode: "agent" | "fast" = "agent",
   agentId?: string
 ): Promise<EngineSession> {
-  const body: Record<string, unknown> = { metadata: { video_id: videoId, mode } };
+  const s: SessionScope =
+    typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
+  const body: Record<string, unknown> =
+    s.kind === "video"
+      ? { metadata: { video_id: s.videoId, mode } }
+      : s.kind === "collection"
+        ? {
+            metadata: { collection_id: s.collectionId, mode },
+            resources: [{ type: "collection", collection_id: s.collectionId }],
+          }
+        : {
+            metadata: { mode },
+            resources: s.videoIds.map((id) => ({ type: "file", file_id: id })),
+          };
   // Engine defaults the agent + environment when omitted; pass `agent` only for
   // a custom Studio definition.
   if (agentId) body.agent = agentId;
