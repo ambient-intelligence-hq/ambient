@@ -16,6 +16,7 @@ import {
   contentPath,
   fmtSpan,
   fmtTime,
+  uniqueLabel,
   useClipLoop,
   visibleMeta,
 } from "./clip";
@@ -79,7 +80,7 @@ export function MomentPreview({
 
       <div>
         <h2 className="font-semibold text-base leading-snug">
-          {m.label || "Untitled moment"}
+          {uniqueLabel(m.label) || "Untitled moment"}
         </h2>
         <p className="mt-0.5 flex items-center gap-1.5 text-muted-foreground text-xs">
           <RepeatIcon aria-hidden="true" className="size-3" />

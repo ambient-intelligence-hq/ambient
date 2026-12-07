@@ -5,7 +5,7 @@
 // We linkify the FULL accumulated text at render time (Streamdown re-renders the
 // whole string each update), so streamed deltas never split a timestamp.
 
-import { MOMENT_TEXT_RE } from "@/lib/ambient/evidence";
+import { MOMENT_TEXT_RE, momentIdFromMatch } from "@/lib/ambient/evidence";
 import { MomentChip } from "./moment-evidence";
 
 const SEEK_EVENT = "ambient:seek";
@@ -37,14 +37,13 @@ export function linkifyTimestamps(md: string): string {
   // chips that open the moment on the evidence stage. Run last: the ids hold
   // no colons, so the timestamp passes above never touch them. Ids written as
   // inline code are unwrapped first, or the link would show literally.
-  out = out.replace(
-    /`([A-Za-z0-9_-]+@\d+(?:\.\d+)?-\d+(?:\.\d+)?)`/g,
-    "$1"
+  out = out.replace(/`([^`\n]+)`/g, (whole, inner: string) =>
+    inner.replace(MOMENT_TEXT_RE, "") === "" ? inner : whole
   );
-  out = out.replace(
-    MOMENT_TEXT_RE,
-    (m) => `[${m}](#moment-${encodeURIComponent(m)})`
-  );
+  out = out.replace(MOMENT_TEXT_RE, (...m: string[]) => {
+    const id = momentIdFromMatch(m);
+    return `[${id}](#moment-${encodeURIComponent(id)})`;
+  });
   return out;
 }
 

@@ -29,9 +29,15 @@ export type Evidence = {
   searches: { query: string; count: number; toolCallId: string }[];
 };
 
-// <video_id>@<start>-<end>. Video ids are word characters and dashes.
+// <video_id>@<start>-<end>, also as agents loosely write it:
+// "vid_ce2f18c3686cce22 @ 258–295 s" (spaces round @ and the dash, an en or em
+// dash, a trailing "s"). Ids are 6+ word characters or dashes. Normalise a
+// match with momentIdFromMatch.
 export const MOMENT_TEXT_RE =
-  /\b([A-Za-z0-9_-]+)@(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\b/g;
+  /\b([A-Za-z0-9_-]{6,}) ?@ ?(\d+(?:\.\d+)?) ?[-–—] ?(\d+(?:\.\d+)?)(?: ?s\b)?/g;
+
+export const momentIdFromMatch = (m: RegExpMatchArray | string[]) =>
+  formatMomentId(m[1], Number(m[2]), Number(m[3]));
 
 const WATCH_TOOLS = new Set(["focus_clip", "grab_frames", "search_clip"]);
 
@@ -130,7 +136,7 @@ export function collectEvidence(messages: ChatMessage[]): Evidence {
         }
       } else if (part.type === "text") {
         for (const m of part.text.matchAll(MOMENT_TEXT_RE)) {
-          const id = formatMomentId(m[1], Number(m[2]), Number(m[3]));
+          const id = momentIdFromMatch(m);
           if (!citedSeen.has(id)) {
             citedSeen.add(id);
             cited.push(id);
