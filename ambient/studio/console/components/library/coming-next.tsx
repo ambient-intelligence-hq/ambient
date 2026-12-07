@@ -19,7 +19,7 @@ export function ComingNext({
   what: string;
 }) {
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 py-5 md:px-8">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pt-7 pb-8 md:px-8">
       <PageHeader
         breadcrumb={breadcrumb}
         description={description}

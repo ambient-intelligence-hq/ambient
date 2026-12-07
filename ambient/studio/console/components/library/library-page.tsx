@@ -79,7 +79,7 @@ export function LibraryPage() {
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-5 md:px-9">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-7 px-4 pt-7 pb-8 md:px-9">
       <PageHeader
         actions={<HeaderActions />}
         description="Collections of indexed video. Each collection keeps one index recipe, so every video in it is searchable the same way."

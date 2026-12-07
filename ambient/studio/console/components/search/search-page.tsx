@@ -321,8 +321,8 @@ export function SearchPage() {
   );
 
   return (
-    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 py-5 md:px-7">
-      <PageHeader title="Search" />
+    <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 pt-7 pb-5 md:px-7">
+      <PageHeader className="pb-4" title="Search" />
       <SearchBar
         collection={params.collection}
         collections={collections}
