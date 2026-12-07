@@ -1,0 +1,14 @@
+{
+  "$description": "Ambient design system: values shared by both themes. W3C Design Tokens format; build with `pnpm tokens`.",
+  "font": {
+    "sans": { "$type": "fontFamily", "$value": ["Geist", "Inter", "system-ui", "sans-serif"] },
+    "mono": { "$type": "fontFamily", "$value": ["Geist Mono", "JetBrains Mono", "ui-monospace", "Menlo", "monospace"] }
+  },
+  "radius": {
+    "default": { "$type": "dimension", "$value": "6px", "$description": "Buttons, inputs, panels" },
+    "small": { "$type": "dimension", "$value": "4px", "$description": "Chips, status pills, thumbnails" }
+  },
+  "brand": {
+    "accent": { "$type": "color", "$value": "#ff5a14", "$description": "The one accent. Live/selected state only, never decoration." }
+  }
+}

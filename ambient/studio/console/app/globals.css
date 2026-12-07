@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./tokens.css";
 @import "katex/dist/katex.min.css";
 
 @source "../node_modules/streamdown/dist/index.js";
@@ -44,41 +45,33 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  /* Ambient design system (docs/design-system.md) */
+  --color-bg-subtle: var(--ds-color-bg-subtle);
+  --color-panel: var(--ds-color-panel);
+  --color-panel-raised: var(--ds-color-panel-raised);
+  --color-panel-top: var(--ds-color-panel-top);
+  --color-line: var(--ds-color-line);
+  --color-line-strong: var(--ds-color-line-strong);
+  --color-wash: var(--ds-color-wash);
+  --color-text-secondary: var(--ds-color-text-secondary);
+  --color-text-faint: var(--ds-color-text-faint);
+  --color-brand: var(--ds-brand-accent);
+  --color-brand-text: var(--ds-color-accent-text);
+  --color-brand-soft: var(--ds-color-accent-soft);
+  --color-good: var(--ds-color-good);
+  --color-bad: var(--ds-color-bad);
+  --color-media: var(--ds-color-media);
+  --font-ds-mono: var(--ds-font-mono);
+  --font-sans: var(--font-geist, "Geist"), var(--ds-font-sans);
+  --font-mono: var(--font-geist-mono, "Geist Mono"), var(--ds-font-mono);
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.12 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.12 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.12 0 0);
-  --primary: oklch(0.12 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.965 0 0);
-  --secondary-foreground: oklch(0.38 0 0);
-  --muted: oklch(0.94 0 0);
-  --muted-foreground: oklch(0.58 0 0);
-  --accent: oklch(0.965 0 0);
-  --accent-foreground: oklch(0.12 0 0);
-  --destructive: oklch(0.55 0.15 25);
-  --border: oklch(0.9 0 0);
-  --input: oklch(0.9 0 0);
-  --ring: oklch(0.5 0 0);
   --chart-1: oklch(0.646 0.222 41.116);
   --chart-2: oklch(0.6 0.118 184.704);
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.97 0 0);
-  --sidebar-foreground: oklch(0.38 0 0);
-  --sidebar-primary: oklch(0.12 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.12 0 0 / 0.06);
-  --sidebar-accent-foreground: oklch(0.12 0 0);
-  --sidebar-border: oklch(0.88 0 0);
-  --sidebar-ring: oklch(0.5 0 0);
 
   --shadow-card: 0 1px 3px oklch(0 0 0 / 0.05), 0 1px 1px oklch(0 0 0 / 0.03);
   --shadow-float:
@@ -95,37 +88,11 @@
 }
 
 .dark {
-  --background: oklch(0.195 0 0);
-  --foreground: oklch(0.94 0 0);
-  --card: oklch(0.225 0 0);
-  --card-foreground: oklch(0.94 0 0);
-  --popover: oklch(0.225 0 0);
-  --popover-foreground: oklch(0.94 0 0);
-  --primary: oklch(0.94 0 0);
-  --primary-foreground: oklch(0.195 0 0);
-  --secondary: oklch(0.26 0 0);
-  --secondary-foreground: oklch(0.75 0 0);
-  --muted: oklch(0.165 0 0);
-  --muted-foreground: oklch(0.6 0 0);
-  --accent: oklch(0.26 0 0);
-  --accent-foreground: oklch(0.94 0 0);
-  --destructive: oklch(0.7 0.15 25);
-  --border: oklch(0.27 0 0);
-  --input: oklch(0.27 0 0);
-  --ring: oklch(0.45 0 0);
   --chart-1: oklch(0.488 0.243 264.376);
   --chart-2: oklch(0.696 0.17 162.48);
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.175 0 0);
-  --sidebar-foreground: oklch(0.78 0 0);
-  --sidebar-primary: oklch(0.94 0 0);
-  --sidebar-primary-foreground: oklch(0.195 0 0);
-  --sidebar-accent: oklch(0.94 0 0 / 0.06);
-  --sidebar-accent-foreground: oklch(0.94 0 0);
-  --sidebar-border: oklch(0.25 0 0);
-  --sidebar-ring: oklch(0.45 0 0);
 
   --shadow-card:
     inset 0 1px 0 oklch(1 0 0 / 0.04), 0 1px 2px oklch(0 0 0 / 0.2),
@@ -138,6 +105,41 @@
   --shadow-composer-focus:
     0 0 0 1px oklch(1 0 0 / 0.1), 0 4px 16px -4px oklch(0 0 0 / 0.3),
     inset 0 1px 0 oklch(1 0 0 / 0.04);
+}
+
+/* The theme variables components use, mapped onto the Ambient design tokens
+   (app/tokens.css, generated from design-tokens/). The --ds-* values switch
+   under .dark, so these follow the theme. Rules: docs/design-system.md. */
+:root,
+.light,
+.dark {
+  --radius: var(--ds-radius-default);
+  --background: var(--ds-color-bg);
+  --foreground: var(--ds-color-text);
+  --card: var(--ds-color-panel);
+  --card-foreground: var(--ds-color-text);
+  --popover: var(--ds-color-panel);
+  --popover-foreground: var(--ds-color-text);
+  --primary: var(--ds-color-button-bg);
+  --primary-foreground: var(--ds-color-button-fg);
+  --secondary: var(--ds-color-panel-raised);
+  --secondary-foreground: var(--ds-color-text-secondary);
+  --muted: var(--ds-color-panel-top);
+  --muted-foreground: var(--ds-color-text-muted);
+  --accent: var(--ds-color-panel-raised);
+  --accent-foreground: var(--ds-color-text);
+  --destructive: var(--ds-color-bad);
+  --border: var(--ds-color-line);
+  --input: var(--ds-color-line-strong);
+  --ring: var(--ds-color-text-faint);
+  --sidebar: var(--ds-color-bg-subtle);
+  --sidebar-foreground: var(--ds-color-text-secondary);
+  --sidebar-primary: var(--ds-color-button-bg);
+  --sidebar-primary-foreground: var(--ds-color-button-fg);
+  --sidebar-accent: var(--ds-color-wash);
+  --sidebar-accent-foreground: var(--ds-color-text);
+  --sidebar-border: var(--ds-color-line);
+  --sidebar-ring: var(--ds-color-text-faint);
 }
 
 @layer base {

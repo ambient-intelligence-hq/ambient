@@ -1,0 +1,24 @@
+{
+  "$description": "Light theme: the Studio's neutral palette.",
+  "color": {
+    "bg": { "$type": "color", "$value": "#fafafa", "$description": "Page" },
+    "bg-subtle": { "$type": "color", "$value": "#f5f5f5", "$description": "Sidebar, chat panel" },
+    "panel": { "$type": "color", "$value": "#ffffff", "$description": "Boxes, tables, inputs" },
+    "panel-raised": { "$type": "color", "$value": "#f5f5f5", "$description": "Secondary buttons, user messages, code blocks" },
+    "panel-top": { "$type": "color", "$value": "#ebebeb", "$description": "Selected segment, code block header, tracks" },
+    "line": { "$type": "color", "$value": "#e5e5e5", "$description": "Hairlines between things" },
+    "line-strong": { "$type": "color", "$value": "#d4d4d4", "$description": "Control borders, chips" },
+    "wash": { "$type": "color", "$value": "rgba(0, 0, 0, 0.05)", "$description": "Hover and active rows" },
+    "text": { "$type": "color", "$value": "#0a0a0a" },
+    "text-secondary": { "$type": "color", "$value": "#3a3a3a" },
+    "text-muted": { "$type": "color", "$value": "#6b6b6b", "$description": "Labels, captions; 5.1:1 on bg" },
+    "text-faint": { "$type": "color", "$value": "#8f8f8f", "$description": "Placeholders and decoration only" },
+    "accent-text": { "$type": "color", "$value": "#c2410c", "$description": "Accent used as text (readable on light)" },
+    "accent-soft": { "$type": "color", "$value": "rgba(255, 90, 20, 0.10)", "$description": "Halo around the live dot" },
+    "good": { "$type": "color", "$value": "#2f6b45" },
+    "bad": { "$type": "color", "$value": "#b4321a" },
+    "button-bg": { "$type": "color", "$value": "#0a0a0a", "$description": "Primary button" },
+    "button-fg": { "$type": "color", "$value": "#fafafa" },
+    "media": { "$type": "color", "$value": "#1f1f1f", "$description": "Behind video and thumbnails" }
+  }
+}

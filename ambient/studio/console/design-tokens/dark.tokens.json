@@ -1,0 +1,24 @@
+{
+  "$description": "Dark theme: GitHub Dark Dimmed surfaces (cool slate) with the Ambient accent.",
+  "color": {
+    "bg": { "$type": "color", "$value": "#22272e" },
+    "bg-subtle": { "$type": "color", "$value": "#1c2128" },
+    "panel": { "$type": "color", "$value": "#2d333b" },
+    "panel-raised": { "$type": "color", "$value": "#323941" },
+    "panel-top": { "$type": "color", "$value": "#373e47" },
+    "line": { "$type": "color", "$value": "#373e47" },
+    "line-strong": { "$type": "color", "$value": "#444c56" },
+    "wash": { "$type": "color", "$value": "rgba(205, 217, 229, 0.08)" },
+    "text": { "$type": "color", "$value": "#cdd9e5" },
+    "text-secondary": { "$type": "color", "$value": "#adbac7" },
+    "text-muted": { "$type": "color", "$value": "#9198a1", "$description": "5.1:1 on bg" },
+    "text-faint": { "$type": "color", "$value": "#636e7b" },
+    "accent-text": { "$type": "color", "$value": "#ff7a2e" },
+    "accent-soft": { "$type": "color", "$value": "rgba(255, 90, 20, 0.14)" },
+    "good": { "$type": "color", "$value": "#6fcf97" },
+    "bad": { "$type": "color", "$value": "#f0785f" },
+    "button-bg": { "$type": "color", "$value": "#cdd9e5" },
+    "button-fg": { "$type": "color", "$value": "#1c2128" },
+    "media": { "$type": "color", "$value": "#15191e" }
+  }
+}
