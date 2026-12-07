@@ -6,13 +6,14 @@ import asyncio
 import logging
 import os
 import statistics
+from collections import Counter
 from typing import Any, Optional
 
 from ambient.config import settings
 from ambient.index import media
 from ambient.index.connectors import build_connector, materialize, video_id_for
 from ambient.index.pipeline import IndexPipeline
-from ambient.index.registry import resolve_collection, resolve_index_config
+from ambient.index.registry import collection_index, resolve_collection, resolve_index_config
 from ambient.index.store.base import new_id, now
 from ambient.index.types import IndexConfig, error_text
 from ambient.server.store import Store
@@ -111,6 +112,20 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
 
 
 # ------------------------------------------------------------------ imports
+def metadata_summary(metas: list[dict], max_values: int = 50) -> dict[str, Any]:
+    """Per metadata key: how many items carry it, and its most common values
+    with counts (at most ``max_values``). Drives filter facets and import previews."""
+    counts: dict[str, Counter] = {}
+    for m in metas:
+        for k, v in (m or {}).items():
+            if k == "path" or isinstance(v, (dict, list)):
+                continue
+            counts.setdefault(k, Counter())[str(v)] += 1
+    return {k: {"count": sum(c.values()), "distinct": len(c),
+                "values": [{"value": v, "count": n} for v, n in c.most_common(max_values)]}
+            for k, c in sorted(counts.items())}
+
+
 def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, Any]:
     """Rough cost of indexing these videos with ``cfg``. Uses token counts and the
     per-million-token prices in settings; local models cost zero."""
@@ -130,8 +145,11 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
     cap_frames = 0 if captioned else n_seg * settings.caption_frames_per_segment
     cap_cost = (cap_frames * img_tok + n_seg * 150) * settings.estimate_llm_usd_per_mtok / 1e6
     cap_cost += (0 if captioned else n_seg * 120) * settings.estimate_llm_out_usd_per_mtok / 1e6
-    emb_frames = 0 if cfg.embedding_provider in ("local", "hash") else n_seg * settings.embedding_max_frames
+    paid_embedder = cfg.embedding_provider not in ("local", "hash")
+    emb_frames = n_seg * settings.embedding_max_frames if paid_embedder and cfg.embedding_input != "text" else 0
     emb_cost = emb_frames * img_tok * settings.estimate_embed_image_usd_per_mtok / 1e6
+    if paid_embedder:
+        emb_cost += n_seg * settings.estimate_text_tokens_per_segment * settings.estimate_embed_text_usd_per_mtok / 1e6
     stt_cost = minutes * settings.estimate_stt_usd_per_min if cfg.transcribe else 0.0
     br = {"segment": round(seg_cost, 3), "caption": round(cap_cost, 3), "transcribe": round(stt_cost, 3),
           "embed": round(emb_cost, 3)}
@@ -150,12 +168,10 @@ class ImportRunner:
         self.store, self.index, self.ingest = store, index, ingest
         self.tasks: dict[str, asyncio.Task] = {}
 
-    async def start(self, body: dict[str, Any]) -> dict:
+    async def _list(self, body: dict[str, Any]):
+        """List a source: (connector, refs, durations). Durations are probed for
+        local files the listing did not time."""
         uri = body["uri"]
-        collection = await resolve_collection(self.index, body.get("collection_id"))
-        if collection is None:
-            raise LookupError(f"collection {body.get('collection_id')!r} not found")
-        cfg = resolve_index_config(collection, body.get("index"))
         connector = build_connector(uri)
         refs = []
         async for ref in connector.list(uri, glob=body.get("glob"), limit=body.get("limit"),
@@ -166,6 +182,34 @@ class ImportRunner:
             for i, r in enumerate(refs):
                 if r.duration_s is None and r.uri.startswith(("file://", "lerobot://")):
                     durations[i] = await asyncio.to_thread(media._ffprobe_duration, r.uri.split("://", 1)[1])
+        return connector, refs, durations
+
+    async def preview(self, body: dict[str, Any]) -> dict:
+        """What an import would bring in and cost, with no side effects: nothing is
+        saved and no collection is needed. ``index`` may hold any collection setting
+        (embedding ones included), applied over ``collection_id``'s recipe or the
+        default one, so a form can price a recipe before the collection exists."""
+        base = None
+        if body.get("collection_id"):
+            base = await resolve_collection(self.index, body["collection_id"])
+            if base is None:
+                raise LookupError(f"collection {body.get('collection_id')!r} not found")
+        recipe = {**((base or {}).get("index") or {}), **(body.get("index") or {})}
+        cfg = IndexConfig.from_dict(collection_index({"index": recipe}))
+        connector, refs, durations = await self._list(body)
+        return {"type": "import_preview", "uri": body["uri"], "detected": getattr(connector, "detected", None),
+                "counts": {"listed": len(refs)}, "estimate": estimate(durations, cfg),
+                "index": cfg.to_dict(), "metadata": metadata_summary([r.meta for r in refs]),
+                "sample": [{"uri": r.uri, "filename": r.filename, "duration_s": d, "metadata": r.meta}
+                           for r, d in list(zip(refs, durations))[:5]]}
+
+    async def start(self, body: dict[str, Any]) -> dict:
+        uri = body["uri"]
+        collection = await resolve_collection(self.index, body.get("collection_id"))
+        if collection is None:
+            raise LookupError(f"collection {body.get('collection_id')!r} not found")
+        cfg = resolve_index_config(collection, body.get("index"))
+        connector, refs, durations = await self._list(body)
         est = estimate(durations, cfg)
         rec = {"type": "import", "id": new_id("imp"), "uri": uri, "collection_id": collection["id"],
                "status": "estimated" if body.get("dry_run") else "running",

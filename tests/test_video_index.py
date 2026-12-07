@@ -378,6 +378,56 @@ class TestPipelineFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await self.index.list_segments("vid_f", level=0)), 3)
 
 
+class TestImportPreview(unittest.IsolatedAsyncioTestCase):
+    def test_metadata_summary(self):
+        from ambient.server.indexing import metadata_summary
+        out = metadata_summary([{"camera": "top", "episode_index": 1, "path": "a"},
+                                {"camera": "wrist", "episode_index": 1}, {"camera": "top"}])
+        self.assertNotIn("path", out)
+        self.assertEqual(out["camera"]["count"], 3)
+        self.assertEqual(out["camera"]["values"][0], {"value": "top", "count": 2})
+        self.assertEqual(out["episode_index"]["distinct"], 1)
+
+    def test_text_embedding_costs_less_than_frames(self):
+        from ambient.server.indexing import estimate
+        frames = estimate([600.0] * 1000, IndexConfig(segmenter="fixed", embedding_input="frames"))
+        text = estimate([600.0] * 1000, IndexConfig(segmenter="fixed", embedding_input="text"))
+        self.assertLess(text["breakdown"]["embed"], frames["breakdown"]["embed"])
+        self.assertGreater(text["breakdown"]["embed"], 0)
+
+    @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
+    async def test_preview_saves_nothing_and_prices_a_new_recipe(self):
+        from ambient.server.indexing import ImportRunner
+        tmp = tempfile.mkdtemp()
+        try:
+            for name in ("a.mp4", "b.mp4"):
+                _make_video(os.path.join(tmp, name), 12)
+            index = SqliteSegmentIndex(os.path.join(tmp, "idx.sqlite"))
+            await index.connect()
+            runner = ImportRunner(store=None, index=index, ingest=None)
+            out = await runner.preview({"uri": f"file://{tmp}", "glob": "*.mp4",
+                                        "index": {"embedding_input": "text", "segmenter": "fixed"}})
+            self.assertEqual(out["counts"]["listed"], 2)
+            self.assertEqual(out["index"]["embedding_input"], "text")
+            self.assertAlmostEqual(out["estimate"]["duration_s"], 24.0, delta=1.0)
+            self.assertEqual(len(out["sample"]), 2)
+            self.assertEqual(await index.list_imports(), [])
+            await index.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_capabilities(self):
+        from ambient.index.registry import capabilities
+        caps = capabilities()
+        ids = {s["id"]: s for s in caps["segmenters"]}
+        self.assertTrue(ids["fixed"]["available"])
+        self.assertIn("reason", ids["tempora_modal"]) if not ids["tempora_modal"]["available"] else None
+        self.assertTrue(caps["default_instruction"])
+        self.assertIn("rerank", caps)
+        self.assertIn("frames", caps["embedding"]["inputs"])
+        self.assertNotIn("api_key", json.dumps(caps))
+
+
 class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
     async def test_v3_local(self):
         try:

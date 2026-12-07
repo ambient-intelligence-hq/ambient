@@ -144,6 +144,8 @@ class Settings(BaseSettings):
     estimate_llm_usd_per_mtok: float = 0.30
     estimate_llm_out_usd_per_mtok: float = 1.20
     estimate_embed_image_usd_per_mtok: float = 0.45
+    estimate_embed_text_usd_per_mtok: float = 0.15
+    estimate_text_tokens_per_segment: int = 80
     estimate_stt_usd_per_min: float = 0.006
 
     # Local video storage when running from source. The Docker image and installer

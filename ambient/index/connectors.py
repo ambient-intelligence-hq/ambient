@@ -185,6 +185,7 @@ class LeRobotConnector(Connector):
         with open(self._fetch(root, "meta/info.json")) as fh:
             info = json.load(fh)
         version = str(info.get("codebase_version", "v2.1"))
+        self.detected = f"LeRobot {version}"  # shown in import previews
         video_keys = [k for k, v in (info.get("features") or {}).items() if (v or {}).get("dtype") == "video"]
         want_cams = options.get("cameras")
         if want_cams:

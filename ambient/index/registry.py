@@ -54,6 +54,46 @@ def collection_index(collection: Optional[dict]) -> dict[str, Any]:
     return merged
 
 
+def capabilities() -> dict[str, Any]:
+    """What this engine is configured to run, so a UI offers only working choices.
+    Endpoints and keys are engine-wide settings; only names and flags are returned."""
+    from ambient.index.embedders.base import _catalog, model_info
+    from ambient.index.segmenters import DEFAULT_INSTRUCTION
+    segmenters = [
+        {"id": "fixed", "available": True, "provides_captions": False},
+        {"id": "shots", "available": True, "provides_captions": False},
+        {"id": "vlm", "available": bool(settings.segmenter_base_url and settings.segmenter_model),
+         "provides_captions": True, "model": settings.segmenter_model},
+        {"id": "tempora_modal", "available": bool(settings.segmenter_base_url), "provides_captions": True},
+    ]
+    for seg in segmenters:
+        if not seg["available"]:
+            seg["reason"] = "SEGMENTER_BASE_URL and SEGMENTER_MODEL are not set" if seg["id"] == "vlm" \
+                else "SEGMENTER_BASE_URL is not set"
+    default_model = settings.embedding_model
+    info = model_info(default_model, settings.embedding_dimension or None)
+    stt_ready = settings.transcriber != "none" and bool(settings.stt_api_key or settings.openai_api_key)
+    rerank = (settings.rerank_provider or "").lower()
+    return {
+        "segmenters": segmenters,
+        "default_instruction": settings.segmenter_instruction or DEFAULT_INSTRUCTION,
+        "embedding": {
+            "provider": embedding_provider(), "model": default_model, "dimensions": info.dims,
+            "takes_images": info.takes_images, "inputs": list(EMBEDDING_INPUTS),
+            # Other models this engine knows the capabilities of; they are reachable only
+            # through the same provider and key as the default.
+            "known_models": [{"model": name, "dims": spec.get("dims"),
+                              "takes_images": "image" in (spec.get("modalities") or [])}
+                             for name, spec in sorted(_catalog().items())],
+        },
+        "caption": {"model": settings.caption_model},
+        "transcribe": {"available": stt_ready, "model": settings.stt_model if stt_ready else None},
+        "rerank": {"available": rerank not in ("", "none", "off"), "provider": rerank or None,
+                   "model": settings.rerank_model if rerank not in ("", "none", "off") else None},
+        "collection_keys": list(COLLECTION_INDEX_KEYS), "ingest_override_keys": list(INGEST_OVERRIDE_KEYS),
+    }
+
+
 def resolve_index_config(collection: Optional[dict], override: Optional[dict] = None) -> IndexConfig:
     merged = collection_index(collection)
     for k, v in (override or {}).items():

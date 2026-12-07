@@ -6,18 +6,20 @@ or body values, never as path segments.
 from __future__ import annotations
 
 import logging
+import statistics
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from ambient.index import media
 from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
-                                    collection_index, resolve_collection)
+                                    capabilities, collection_index, resolve_collection)
 from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
-from ambient.index.types import SearchQuery, parse_moment_id
+from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, conflict, not_found
+from ambient.server.indexing import metadata_summary
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
@@ -97,7 +99,24 @@ async def _get_collection_or_404(request: Request, collection_id: str) -> dict:
 
 @router.get("/collections/{collection_id}")
 async def get_collection(collection_id: str, request: Request) -> dict:
-    return await _collection_view(request, await _get_collection_or_404(request, collection_id))
+    rec = await _get_collection_or_404(request, collection_id)
+    view = await _collection_view(request, rec)
+    files = await request.app.state.store.find_files(collection_id=rec["id"], limit=100000)
+    view["stage_timings"] = _stage_timings(files)
+    return view
+
+
+def _stage_timings(files: list[dict]) -> dict[str, Any]:
+    """Median seconds per pipeline timing key over the collection's indexed videos."""
+    per_key: dict[str, list[float]] = {}
+    for f in files:
+        if f.get("index_status") != "ready":
+            continue
+        for k, v in (f.get("index_timings") or {}).items():
+            if isinstance(v, (int, float)):
+                per_key.setdefault(k, []).append(float(v))
+    n = sum(1 for f in files if f.get("index_status") == "ready" and f.get("index_timings"))
+    return {"videos": n, "median_s": {k: round(statistics.median(v), 2) for k, v in sorted(per_key.items())}}
 
 
 @router.patch("/collections/{collection_id}")
@@ -162,13 +181,36 @@ async def reindex_collection(collection_id: str, request: Request,
 
 
 @router.get("/collections/{collection_id}/videos")
-async def collection_videos(collection_id: str, request: Request) -> dict:
+async def collection_videos(collection_id: str, request: Request,
+                            index_status: Optional[str] = Query(None, description="e.g. failed, ready, pending"),
+                            q: Optional[str] = Query(None, description="substring of the filename or a metadata value"),
+                            sort: str = Query("created", pattern="^(created|name)$"),
+                            offset: int = Query(0, ge=0), limit: int = Query(100000, ge=1, le=100000)) -> dict:
+    """The collection's videos with their index state, newest first (or by name).
+    ``facets`` summarises metadata values over all the collection's videos, unfiltered."""
     rec = await _get_collection_or_404(request, collection_id)
     store = request.app.state.store
     files = await store.find_files(collection_id=rec["id"], limit=100000)
+    facets = metadata_summary([f.get("metadata") or {} for f in files])
+    if index_status:
+        wanted = {"pending", "processing"} if index_status == "indexing" else {index_status}
+        files = [f for f in files if (f.get("index_status") or "none") in wanted]
+    if q:
+        needle = q.lower()
+        files = [f for f in files if needle in (f.get("filename") or "").lower()
+                 or any(needle in str(v).lower() for v in (f.get("metadata") or {}).values())]
+    if sort == "name":
+        files.sort(key=lambda f: (f.get("filename") or "", f["video_id"]))
+    total = len(files)
+    page = files[offset:offset + limit]
     return {"data": [{"video_id": f["video_id"], "filename": f.get("filename"), "duration_s": f.get("duration"),
                       "metadata": f.get("metadata") or {}, "index_status": f.get("index_status"),
-                      "segments_count": f.get("segments_count")} for f in files], "has_more": False}
+                      "index_stages": f.get("index_stages") or {}, "index_error": f.get("index_error"),
+                      "index_warnings": f.get("index_warnings") or [],
+                      "index_seconds": (f.get("index_timings") or {}).get("total"),
+                      "segments_count": f.get("segments_count"), "import_id": f.get("import_id"),
+                      "created_at": f.get("created_at")} for f in page],
+            "total": total, "offset": offset, "has_more": offset + len(page) < total, "facets": facets}
 
 
 # ------------------------------------------------------------------ imports
@@ -193,6 +235,34 @@ async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> d
     except ValueError as exc:
         raise bad_request(str(exc))
     return await runner.view(rec)
+
+
+@router.post("/imports/estimate")
+async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    """Preview an import without saving anything: what the source holds (count,
+    detected format, metadata values) and what indexing it would cost. ``index`` may
+    carry any collection setting, so a recipe can be priced before its collection exists."""
+    runner = request.app.state.imports
+    if runner is None:
+        raise APIError(503, "index_disabled", "the video index is disabled")
+    if not isinstance(body.get("uri"), str) or not body["uri"].strip():
+        raise bad_request("uri is required (file://, s3://, r2://, gs://, hf://, lerobot://)")
+    _clean_index(body.get("index"))
+    try:
+        return await runner.preview(body)
+    except LookupError:
+        raise not_found("collection", str(body.get("collection_id")))
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    except (FileNotFoundError, PermissionError) as exc:
+        raise bad_request(f"could not read the source: {error_text(exc)}")
+
+
+@router.get("/index/capabilities")
+async def index_capabilities(request: Request) -> dict:
+    """What this engine can index and search with, for building recipe forms."""
+    _index(request)
+    return capabilities()
 
 
 @router.get("/imports")
