@@ -1,17 +1,21 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { ComingNext } from "@/components/library/coming-next";
+import { Suspense } from "react";
+import { CollectionPage } from "@/components/collection/collection-page";
 
 export const metadata: Metadata = {
   title: "Collection — Ambient Studio",
 };
 
-export default function Page() {
+// Filters and the open tab live in the URL; useSearchParams needs the Suspense.
+export default async function Page({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = await params;
   return (
-    <ComingNext
-      breadcrumb={<Link href="/library">Library</Link>}
-      title="Collection"
-      what="This page will show indexing progress, every video with its stage status and errors, retry for failures, and the collection's recipe."
-    />
+    <Suspense fallback={<div className="min-h-dvh" />}>
+      <CollectionPage id={decodeURIComponent(id)} />
+    </Suspense>
   );
 }

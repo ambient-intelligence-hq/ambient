@@ -26,7 +26,7 @@
       "name": "studio-eval",
       "runtimeExecutable": "env",
       "runtimeArgs": [
-        "ENGINE_URL=http://127.0.0.1:8097",
+        "ENGINE_URL=http://127.0.0.1:8096",
         "pnpm",
         "-C",
         "ambient/studio/console",
@@ -38,6 +38,15 @@
         "3001"
       ],
       "port": 3001
+    },
+    {
+      "name": "engine-eval-current",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "source evals/fineart/openrouter_env.sh && export DATABASE_URL=postgresql://ambient:ambient@127.0.0.1:55461/ambient REDIS_URL=redis://127.0.0.1:56391/5 SERVER_PORT=8096 SERVER_WORKERS=1 && exec uv run python -m ambient.server"
+      ],
+      "port": 8096
     }
   ]
 }
