@@ -116,6 +116,14 @@ def main() -> None:
     else:
         preds = json.loads(Path(sys.argv[1]).read_text())
         out_path = Path(sys.argv[1]).with_suffix(".scores.json")
+        # Ablations index a few episodes per task: score search only against those.
+        run_json = Path(sys.argv[1]).parent / "run.json"
+        eps = set(json.loads(run_json.read_text()).get("episodes") or []) if run_json.exists() else set()
+        if eps:
+            for q in queries:
+                if q["kind"] == "search":
+                    q["ground_truth"]["spans"] = [s for s in q["ground_truth"]["spans"] if s["episode_index"] in eps]
+            print(f"search ground truth restricted to the {len(eps)} indexed episodes")
     results = {}
     for q in queries:
         s = SCORERS[q["kind"]](preds.get(q["id"], {}), q["ground_truth"])

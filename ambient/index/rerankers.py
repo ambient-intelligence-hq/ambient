@@ -5,6 +5,7 @@ vLLM and TEI. ``llm``: listwise reranking through the LLM gateway (text only).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional, Protocol, Sequence
 
@@ -68,6 +69,75 @@ _LLM_SYSTEM = (
     "index, a label and a caption. Reply with JSON only: "
     '{"ranking": [{"index": <int>, "score": <0-1>}]} listing the relevant candidates best first.'
 )
+
+
+_DECISION_LEVELS = ["Unrelated to the query",
+                    "Related objects or a neighbouring step, but not the queried action",
+                    "Clearly shows the queried action"]
+
+
+class DecisionsReranker:
+    """OpenRouter's Decisions API (``POST /api/alpha/decisions``, e.g.
+    google/gemini-decision-1): one call per candidate, its frames as top-level
+    image parts of ``state``, scored on a 3-level rubric (expected level).
+
+    Frames match the embedding stage: ``embedding_fps``, capped at
+    ``embedding_max_frames``, ``embedding_max_dim`` px."""
+    needs_media = True
+
+    def __init__(self, *, model: str, base_url: Optional[str], api_key: Optional[str],
+                 concurrency: int = 32, frames: bool = True) -> None:
+        from ambient.config import settings
+        self.model = model or "google/gemini-decision-1"
+        self.url = (base_url or "https://openrouter.ai/api/v1").rstrip("/").removesuffix("/v1") + "/alpha/decisions"
+        self.api_key, self.sem, self.frames = api_key or "", asyncio.Semaphore(concurrency), frames
+        self.fps, self.max_frames, self.max_dim = (settings.embedding_fps, settings.embedding_max_frames,
+                                                   settings.embedding_max_dim)
+
+    async def _state(self, query: str, m: Moment) -> list[dict]:
+        state = [{"type": "text", "text": f"Search query: {query}\n\nCandidate video moment "
+                                          f"({m.end - m.start:.1f}s). Description: {moment_text(m) or 'none'}"}]
+        if self.frames:
+            from ambient.index import media
+            n = max(1, min(self.max_frames, int((m.end - m.start) * self.fps) + 1))
+            frames = await media.sample_frames(m.video_id, m.start, m.end, n, max_dim=self.max_dim)
+            state += llm.frame_parts(frames, label=False)
+        return state
+
+    async def _score(self, session: aiohttp.ClientSession, query: str, m: Moment) -> tuple[float, float]:
+        state = await self._state(query, m)   # frame decode runs outside the API slot
+        async with self.sem:
+            body = {"model": self.model, "state": state,
+                    "questions": {"match": {"type": "score", "criteria": _DECISION_LEVELS,
+                                            "instructions": "How well does this video moment match the search query?"}}}
+            for attempt in range(3):
+                async with session.post(self.url, json=body,
+                                        headers={"Authorization": f"Bearer {self.api_key}"}) as r:
+                    if r.status == 200:
+                        d = await r.json()
+                        return float(d["answers"]["match"]["score"]), float((d.get("usage") or {}).get("cost") or 0)
+                    text = await r.text()
+                    if r.status not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+                        raise RuntimeError(f"decisions failed ({r.status}): {text[:300]}")
+                await asyncio.sleep(2 * (attempt + 1))
+        raise RuntimeError("unreachable")
+
+    async def rerank(self, query: str, candidates: Sequence[Moment], top_n: int) -> list[Moment]:
+        if not candidates:
+            return []
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
+            res = await asyncio.gather(*(self._score(s, query, m) for m in candidates), return_exceptions=True)
+        scored, cost = [], 0.0
+        for i, r in enumerate(res):
+            if isinstance(r, BaseException):
+                log.warning("decisions rerank: candidate %d failed: %s", i, r)
+                continue
+            scored.append((i, r[0]))
+            cost += r[1]
+        out = _apply(candidates, scored, top_n)
+        if out:
+            out[0].why["rerank_cost_usd"] = round(cost, 6)   # whole call's cost, for evals
+        return out
 
 
 class LLMReranker:

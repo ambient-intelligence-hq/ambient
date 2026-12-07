@@ -84,12 +84,27 @@ class Api:
 
 # --- ingest -------------------------------------------------------------------
 
-def ingest(api: Api, run: dict, cameras: list[str], max_cost: float, limit: int | None = None) -> None:
+def pick_episodes(per_task: int | None) -> list[int]:
+    """All episodes, or per_task per task with q09's scored episode always first."""
+    if not per_task:
+        return [e["episode_index"] for e in EPISODES]
+    q09 = {int(x) for x in QUERIES["q09"]["ground_truth"]["episodes"]}
+    out: dict[str, list[int]] = {}
+    for e in sorted(EPISODES, key=lambda e: (e["episode_index"] not in q09, e["episode_index"])):
+        lst = out.setdefault(e["task"], [])
+        if len(lst) < per_task:
+            lst.append(e["episode_index"])
+    return sorted(x for v in out.values() for x in v)
+
+
+def ingest(api: Api, run: dict, cameras: list[str], max_cost: float, limit: int | None = None,
+           per_task: int | None = None) -> None:
     if not run.get("collection_id"):
-        col = api("POST", "/v1/collections", json={"name": run["name"], "index": INDEX_CONFIG})
+        col = api("POST", "/v1/collections", json={"name": run["name"], "index": run["index_config"]})
         run["collection_id"] = col["id"]
+    run["episodes"] = pick_episodes(per_task)[:limit]
     body = {"uri": f"lerobot://{(HERE / 'data').resolve()}", "collection_id": run["collection_id"],
-            "options": {"episodes": [e["episode_index"] for e in EPISODES][:limit], "cameras": cameras}}
+            "options": {"episodes": run["episodes"], "cameras": cameras}}
     est = api("POST", "/v1/imports", json={**body, "dry_run": True})
     run["estimate"] = est.get("estimate")
     print(f"estimate: {json.dumps(est.get('estimate'))}  listed={est.get('counts', {}).get('listed')}", flush=True)
@@ -236,13 +251,16 @@ def main() -> None:
     ap.add_argument("--limit-episodes", type=int, default=None, help="import only the first N episodes (smoke test)")
     ap.add_argument("--max-cost", type=float, default=15.0, help="refuse to import above this estimate (USD)")
     ap.add_argument("--agent-timeout", type=float, default=900)
+    ap.add_argument("--episodes-per-task", type=int, default=None,
+                    help="import N episodes per task (q09's episode always included); for ablations")
+    ap.add_argument("--index-override", default="{}", help='JSON merged into INDEX_CONFIG, e.g. {"segmenter": "fixed"}')
     args = ap.parse_args()
 
     run_dir = Path(args.run) if args.run else HERE / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
     run_path, pred_path = run_dir / "run.json", run_dir / "predictions.json"
     run = json.loads(run_path.read_text()) if run_path.exists() else {
-        "name": f"fineart-eval-{run_dir.name}", "index_config": INDEX_CONFIG}
+        "name": f"fineart-eval-{run_dir.name}", "index_config": {**INDEX_CONFIG, **json.loads(args.index_override)}}
     preds = json.loads(pred_path.read_text()) if pred_path.exists() else {}
     api = Api(args.base_url, args.api_key)
     stages = args.stages.split(",")
@@ -251,7 +269,8 @@ def main() -> None:
         run_path.write_text(json.dumps(run, indent=1))
         pred_path.write_text(json.dumps(preds, indent=1))
 
-    for stage, fn in [("ingest", lambda: ingest(api, run, args.cameras.split(","), args.max_cost, args.limit_episodes)),
+    for stage, fn in [("ingest", lambda: ingest(api, run, args.cameras.split(","), args.max_cost, args.limit_episodes,
+                                                 args.episodes_per_task)),
                       ("search", lambda: search(api, run, preds, args.search_camera)),
                       ("segments", lambda: segments(api, run, preds)),
                       ("agent", lambda: agent(api, run, preds, args.agent_timeout)),

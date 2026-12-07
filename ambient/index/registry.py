@@ -189,7 +189,11 @@ def build_reranker(provider: Optional[str] = None, model: Optional[str] = None):
     if provider == "llm":
         return LLMReranker(model=model or settings.rerank_model, base_url=settings.rerank_base_url,
                            api_key=settings.rerank_api_key)
-    raise ValueError(f"unknown rerank provider {provider!r} (http | llm | none)")
+    if provider in ("decisions", "decisions_text"):
+        from ambient.index.rerankers import DecisionsReranker
+        return DecisionsReranker(model=model or settings.rerank_model or "", base_url=settings.rerank_base_url,
+                                 api_key=settings.rerank_api_key, frames=provider == "decisions")
+    raise ValueError(f"unknown rerank provider {provider!r} (http | llm | decisions | decisions_text | none)")
 
 
 async def build_index(backend: Optional[str] = None):
