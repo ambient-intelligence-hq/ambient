@@ -24,11 +24,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -253,21 +248,16 @@ function CollectionCard({
           </Link>
         </Button>
         {state.kind === "failed" ? null : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              {/* A span keeps the tooltip working on a disabled button. */}
-              <span className="flex flex-1">
-                <Button
-                  className="h-10 flex-1 rounded-xl"
-                  disabled
-                  variant="outline"
-                >
-                  Ask the agent
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>Collection chats are the next step</TooltipContent>
-          </Tooltip>
+          <Button
+            asChild
+            className="h-10 flex-1 rounded-xl"
+            disabled={c.counts.indexed === 0}
+            variant="outline"
+          >
+            <Link href={`/?collection=${encodeURIComponent(c.id)}`}>
+              Ask the agent
+            </Link>
+          </Button>
         )}
       </div>
     </Card>

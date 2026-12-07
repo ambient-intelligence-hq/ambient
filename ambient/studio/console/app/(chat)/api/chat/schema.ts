@@ -44,6 +44,9 @@ export const postRequestBodySchema = z.object({
   selectedVisibilityType: z.enum(["public", "private"]),
   // Ambient: the engine video this chat is about, and the global run mode/track.
   videoId: z.string().optional(),
+  // Ambient: a chat about many videos — a collection, or chosen videos.
+  collectionId: z.string().max(64).optional(),
+  videoIds: z.array(z.string().max(64)).max(500).optional(),
   ambientMode: z.enum(["agent", "fast"]).optional(),
   // Ambient: the active Studio agent definition (LLM setup). When it overrides
   // anything, the route creates/reuses an engine agent with that model + system

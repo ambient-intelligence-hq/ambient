@@ -49,8 +49,11 @@ export async function GET(request: Request) {
     : prepareMessagesForLoad(uiMessages, await getTurnAnchor(chatId)).messages;
 
   return Response.json({
+    // Or what a multi-video chat covers (a collection, or chosen videos).
+    collectionId: chat.collectionId ?? null,
     isReadonly,
     messages: forClient,
+    scopeVideoIds: chat.scopeVideoIds ?? null,
     userId: chat.userId,
     // The video this chat is about — the client switches the player to it so a
     // session page always shows its own video, not the last one selected.

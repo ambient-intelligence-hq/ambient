@@ -40,6 +40,11 @@ export const chat = pgTable("Chat", {
   // not whichever one was selected last. Null for chats created before this
   // was recorded (resolved from the engine session on load, then backfilled).
   videoId: varchar("videoId", { length: 64 }),
+  // A chat about many videos instead of one: a whole collection, or chosen
+  // videos (e.g. moments picked in Search). Fixed for the chat's lifetime, like
+  // videoId; at most one of the three is set.
+  collectionId: varchar("collectionId", { length: 64 }),
+  scopeVideoIds: json("scopeVideoIds").$type<string[]>(),
   // The engine session this chat maps to (one per chat). Lets any request — a
   // follow-up after a restart, a resume from a reload — find the run.
   engineSessionId: varchar("engineSessionId", { length: 64 }),

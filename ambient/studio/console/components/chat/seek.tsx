@@ -5,6 +5,9 @@
 // We linkify the FULL accumulated text at render time (Streamdown re-renders the
 // whole string each update), so streamed deltas never split a timestamp.
 
+import { MOMENT_TEXT_RE } from "@/lib/ambient/evidence";
+import { MomentChip } from "./moment-evidence";
+
 const SEEK_EVENT = "ambient:seek";
 
 export function emitSeek(seconds: number) {
@@ -30,12 +33,27 @@ export function linkifyTimestamps(md: string): string {
     /\b(\d+(?:\.\d+)?)\s*(seconds|secs|sec)\b/gi,
     (m, n) => `[${m}](#seek-${n})`
   );
+  // Moment ids (<video_id>@<start>-<end>, cited in multi-video chats) become
+  // chips that open the moment on the evidence stage. Run last: the ids hold
+  // no colons, so the timestamp passes above never touch them. Ids written as
+  // inline code are unwrapped first, or the link would show literally.
+  out = out.replace(
+    /`([A-Za-z0-9_-]+@\d+(?:\.\d+)?-\d+(?:\.\d+)?)`/g,
+    "$1"
+  );
+  out = out.replace(
+    MOMENT_TEXT_RE,
+    (m) => `[${m}](#moment-${encodeURIComponent(m)})`
+  );
   return out;
 }
 
 // Streamdown `components` override: intercept #seek-<s> links.
 export const seekComponents = {
   a: ({ href, children, ...rest }: { href?: string; children?: React.ReactNode }) => {
+    if (typeof href === "string" && href.startsWith("#moment-")) {
+      return <MomentChip id={decodeURIComponent(href.slice(8))} />;
+    }
     if (typeof href === "string" && href.startsWith("#seek-")) {
       const s = Number.parseFloat(href.slice(6));
       return (

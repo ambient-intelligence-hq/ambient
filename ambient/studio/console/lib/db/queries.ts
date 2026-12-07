@@ -78,12 +78,16 @@ export async function saveChat({
   title,
   visibility,
   videoId,
+  collectionId,
+  scopeVideoIds,
 }: {
   id: string;
   userId: string;
   title: string;
   visibility: VisibilityType;
   videoId?: string | null;
+  collectionId?: string | null;
+  scopeVideoIds?: string[] | null;
 }) {
   try {
     return await db.insert(chat).values({
@@ -92,6 +96,8 @@ export async function saveChat({
       title,
       userId,
       videoId: videoId ?? null,
+      collectionId: collectionId ?? null,
+      scopeVideoIds: scopeVideoIds?.length ? scopeVideoIds : null,
       visibility,
     });
   } catch (error) {

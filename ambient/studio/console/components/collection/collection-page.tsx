@@ -41,11 +41,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -208,9 +203,11 @@ export function CollectionPage({ id }: { id: string }) {
                 Add videos
               </Link>
             </Button>
-            <Disabled hint="Collection chats are the next step" primary>
-              Ask the agent
-            </Disabled>
+            <Button asChild className="h-10 rounded-xl px-4">
+              <Link href={`/?collection=${encodeURIComponent(id)}`}>
+                Ask the agent
+              </Link>
+            </Button>
           </>
         }
         breadcrumb={
@@ -376,34 +373,6 @@ function Shell({ children }: { children: React.ReactNode }) {
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-5 px-4 pt-7 pb-10 md:px-9">
       {children}
     </div>
-  );
-}
-
-// A button for an action whose screen isn't built yet: shown, disabled, explained.
-function Disabled({
-  children,
-  hint,
-  primary,
-}: {
-  children: React.ReactNode;
-  hint: string;
-  primary?: boolean;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span className="flex">
-          <Button
-            className="h-10 rounded-xl px-4"
-            disabled
-            variant={primary ? "default" : "outline"}
-          >
-            {children}
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{hint}</TooltipContent>
-    </Tooltip>
   );
 }
 

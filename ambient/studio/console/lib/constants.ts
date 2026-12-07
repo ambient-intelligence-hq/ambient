@@ -39,3 +39,11 @@ export const suggestions = [
   "List the key moments with timestamps.",
   "Describe the main people and objects on screen.",
 ];
+
+// For a chat about a collection or several videos.
+export const collectionSuggestions = [
+  "What happens across these videos? Give the main activities.",
+  "Find the moments where something goes wrong, with citations.",
+  "In how many videos does this happen? List each one.",
+  "Compare how two different episodes do the same task.",
+];

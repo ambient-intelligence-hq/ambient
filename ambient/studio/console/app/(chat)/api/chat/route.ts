@@ -46,6 +46,7 @@ import {
   createSession as createEngineSession,
   DEFAULT_AGENT_IDS,
 } from "@/lib/ambient/engine";
+import type { SessionScope } from "@/lib/ambient/index-types";
 import { setChatSession } from "@/lib/ambient/session-map";
 import { resolveChatVideoId } from "@/lib/ambient/chat-video";
 import { ambientMessageMetadata } from "@/lib/ambient/turn";
@@ -136,6 +137,8 @@ export async function POST(request: Request) {
       selectedChatModel,
       selectedVisibilityType,
       videoId,
+      collectionId,
+      videoIds,
       ambientMode: ambientModeInput,
       agentDef,
     } = requestBody;
@@ -153,6 +156,23 @@ export async function POST(request: Request) {
       (existingChat ? await resolveChatVideoId(existingChat) : null) ??
       videoId ??
       undefined;
+    // Or the videos it covers: a collection, or chosen videos. Recorded on the
+    // chat like its video, so a follow-up always runs against the same scope.
+    const turnScope: SessionScope | null = existingChat
+      ? existingChat.collectionId
+        ? { collectionId: existingChat.collectionId, kind: "collection" }
+        : existingChat.scopeVideoIds?.length
+          ? { kind: "videos", videoIds: existingChat.scopeVideoIds }
+          : turnVideoId
+            ? { kind: "video", videoId: turnVideoId }
+            : null
+      : collectionId
+        ? { collectionId, kind: "collection" }
+        : videoIds?.length
+          ? { kind: "videos", videoIds }
+          : turnVideoId
+            ? { kind: "video", videoId: turnVideoId }
+            : null;
 
     const [botIdResult, session] = await Promise.all([
       checkBotId().catch(() => null),
@@ -202,7 +222,10 @@ export async function POST(request: Request) {
         id,
         title: "New chat",
         userId: session.user.id,
-        videoId: turnVideoId ?? null,
+        videoId: turnScope?.kind === "video" ? turnScope.videoId : null,
+        collectionId:
+          turnScope?.kind === "collection" ? turnScope.collectionId : null,
+        scopeVideoIds: turnScope?.kind === "videos" ? turnScope.videoIds : null,
         visibility: selectedVisibilityType,
       });
       titlePromise = generateTitleFromUserMessage({ message });
@@ -213,14 +236,14 @@ export async function POST(request: Request) {
     // so any request — a follow-up after a restart, another worker, a resume —
     // finds it. Resolved only now: after auth (an unauthenticated request never
     // creates engine sessions) and once the chat row exists to record it on.
-    let ambientSessionId: string | undefined = turnVideoId
+    let ambientSessionId: string | undefined = turnScope
       ? (existingChat?.engineSessionId ?? undefined)
       : undefined;
-    if (turnVideoId && !ambientSessionId) {
+    if (turnScope && !ambientSessionId) {
       // Bind the session to a custom engine agent when the active definition
       // sets a model; otherwise the engine uses its default seeded agent.
       const engineAgentId = await resolveEngineAgentId(agentDef, ambientMode);
-      const s = await createEngineSession(turnVideoId, ambientMode, engineAgentId);
+      const s = await createEngineSession(turnScope, ambientMode, engineAgentId);
       ambientSessionId = s.id;
       await setChatSession(id, ambientSessionId);
     }

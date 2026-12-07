@@ -3,7 +3,8 @@
 import type { UseChatHelpers } from "@ai-sdk/react";
 import { motion } from "framer-motion";
 import { memo, useCallback } from "react";
-import { suggestions } from "@/lib/constants";
+import { useActiveVideo } from "@/hooks/use-active-chat";
+import { collectionSuggestions, suggestions } from "@/lib/constants";
 import type { ChatMessage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Suggestion } from "../ai-elements/suggestion";
@@ -22,7 +23,9 @@ function PureSuggestedActions({
   sendMessage,
   disabled = false,
 }: SuggestedActionsProps) {
-  const suggestedActions = suggestions;
+  const { collectionId, scopeVideoIds } = useActiveVideo();
+  const suggestedActions =
+    collectionId || scopeVideoIds?.length ? collectionSuggestions : suggestions;
   const handleSuggestionClick = useCallback(
     (suggestion: string) => {
       if (disabled) {

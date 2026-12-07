@@ -3,7 +3,7 @@
 import type { UseChatHelpers } from "@ai-sdk/react";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   createContext,
   type Dispatch,
@@ -70,6 +70,11 @@ type ActiveVideoContextValue = {
   // True once the chat has started (so its video is fixed and picking another
   // opens a new chat).
   boundToVideo: boolean;
+  // A chat about many videos instead of one: a whole collection, or chosen
+  // videos. From the saved chat, or for a new chat from the URL
+  // (/?collection=<id>, /?videos=<id>,<id>). Null for a single-video chat.
+  collectionId: string | null;
+  scopeVideoIds: string[] | null;
 };
 
 const ActiveVideoContext = createContext<ActiveVideoContextValue | null>(null);
@@ -87,6 +92,7 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
 
   const chatIdFromUrl = extractChatId(pathname);
   const isNewChat = !chatIdFromUrl;
+  const searchParams = useSearchParams();
   const newChatIdRef = useRef(generateUUID());
   const prevPathnameRef = useRef(pathname);
 
@@ -148,6 +154,51 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
     chatId: string;
     videoId: string;
   } | null>(null);
+  // A multi-video scope: the saved chat's, or a new chat's from the URL. The
+  // URL scope only applies while no single video has been picked. It is also
+  // kept per chat id, so the moment the first message turns "/" into
+  // "/chat/<id>" (and the URL scope is gone) the stage doesn't flash empty
+  // before the saved chat loads.
+  const urlCollection = isNewChat ? searchParams.get("collection") : null;
+  const urlVideosKey = isNewChat ? (searchParams.get("videos") ?? "") : "";
+  const urlScopeActive =
+    isNewChat &&
+    draftVideo?.chatId !== chatId &&
+    Boolean(urlCollection || urlVideosKey);
+  const [draftScope, setDraftScope] = useState<{
+    chatId: string;
+    collectionId: string | null;
+    videoIds: string[] | null;
+  } | null>(null);
+  useEffect(() => {
+    if (urlScopeActive) {
+      setDraftScope({
+        chatId,
+        collectionId: urlCollection,
+        videoIds: urlCollection
+          ? null
+          : urlVideosKey.split(",").filter(Boolean),
+      });
+    }
+  }, [chatId, urlCollection, urlVideosKey, urlScopeActive]);
+  const keptScope = draftScope?.chatId === chatId ? draftScope : null;
+  const collectionId: string | null = isNewChat
+    ? urlScopeActive
+      ? urlCollection
+      : null
+    : (chatData?.collectionId ?? keptScope?.collectionId ?? null);
+  const scopeVideoIdsRaw: string[] | null = isNewChat
+    ? urlScopeActive && !urlCollection
+      ? urlVideosKey.split(",").filter(Boolean)
+      : null
+    : (chatData?.scopeVideoIds ?? keptScope?.videoIds ?? null);
+  const scopeKey = scopeVideoIdsRaw?.join(",") ?? "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the ids, not the array
+  const scopeVideoIds = useMemo(() => scopeVideoIdsRaw, [scopeKey]);
+  const collectionIdRef = useRef(collectionId);
+  collectionIdRef.current = collectionId;
+  const scopeVideoIdsRef = useRef(scopeVideoIds);
+  scopeVideoIdsRef.current = scopeVideoIds;
   const videoId =
     chatVideoId ?? (draftVideo?.chatId === chatId ? draftVideo.videoId : null);
   // Read by the chat transport at send time and by selectVideo.
@@ -275,6 +326,9 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
             selectedChatModel: currentModelIdRef.current,
             selectedVisibilityType: visibility,
             videoId: pageVideoId,
+            // Ambient: or the many videos it covers (only read for a new chat).
+            collectionId: collectionIdRef.current ?? undefined,
+            videoIds: scopeVideoIdsRef.current ?? undefined,
             ...request.body,
           },
         };
@@ -308,9 +362,20 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
 
   const boundToVideo = messages.length > 0 || chatVideoId !== null;
   const videoValue = useMemo<ActiveVideoContextValue>(
-    () => ({ boundToVideo, selectVideo, videoId }),
-    [boundToVideo, selectVideo, videoId]
+    () => ({ boundToVideo, collectionId, scopeVideoIds, selectVideo, videoId }),
+    [boundToVideo, collectionId, scopeVideoIds, selectVideo, videoId]
   );
+
+  // /?…&ask=<text> (e.g. "Ask the agent about these" in Search) prefills the
+  // first message of a new chat; the person still reviews and sends it.
+  const askText = isNewChat ? searchParams.get("ask") : null;
+  const askAppliedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (askText && askAppliedRef.current !== `${chatId}:${askText}`) {
+      askAppliedRef.current = `${chatId}:${askText}`;
+      setInput(askText);
+    }
+  }, [askText, chatId]);
 
   useEffect(() => {
     if (status === "submitted" || status === "ready" || status === "error") {

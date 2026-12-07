@@ -4,11 +4,16 @@ import { PanelLeftIcon } from "lucide-react";
 import { memo } from "react";
 import { Button } from "@/components/ui/button";
 import { useSidebar } from "@/components/ui/sidebar";
+import { useActiveVideo } from "@/hooks/use-active-chat";
 import { ModeToggle } from "./mode-toggle";
 import { VideoSelector } from "./video-selector";
 
 function PureChatHeader() {
   const { toggleSidebar } = useSidebar();
+  // A chat about a collection or chosen videos has no single video to pick;
+  // its scope shows on the stage instead.
+  const { collectionId, scopeVideoIds } = useActiveVideo();
+  const multi = Boolean(collectionId || scopeVideoIds?.length);
 
   // Always render: the video selector must be reachable even when the sidebar is
   // collapsed (the original template hid the whole header in that state).
@@ -18,7 +23,7 @@ function PureChatHeader() {
         <PanelLeftIcon className="size-4" />
       </Button>
 
-      <VideoSelector />
+      {multi ? null : <VideoSelector />}
 
       {/* Global run-mode pill, centered over the stage. */}
       <div className="-translate-x-1/2 pointer-events-none absolute left-1/2 hidden sm:block">

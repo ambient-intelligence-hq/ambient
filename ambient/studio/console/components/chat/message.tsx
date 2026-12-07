@@ -5,6 +5,7 @@ import type { Vote } from "@/lib/db/schema";
 import type { ChatMessage } from "@/lib/types";
 import { cn, sanitizeText } from "@/lib/utils";
 import { MessageContent, MessageResponse } from "../ai-elements/message";
+import { SearchToolCard } from "./search-tool-card";
 import { linkifyTimestamps, seekComponents } from "./seek";
 import { Shimmer } from "../ai-elements/shimmer";
 import {
@@ -226,6 +227,17 @@ const PurePreviewMessage = ({
     // Engine tools surface as AI-SDK dynamic (provider-executed) tools. We show
     // the arguments as key/value rows and the result as readable preformatted
     // text (the engine's tool output is plain text, not JSON).
+    if (type === "dynamic-tool" && part.toolName === "search_moments") {
+      return (
+        <SearchToolCard
+          input={part.input}
+          key={part.toolCallId}
+          output={part.output}
+          state={part.state}
+        />
+      );
+    }
+
     if (type === "dynamic-tool") {
       const { toolCallId, toolName, state } = part;
       const args =

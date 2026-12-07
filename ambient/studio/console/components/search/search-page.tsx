@@ -1,6 +1,7 @@
 "use client";
 
 import { DownloadIcon, Loader2Icon, SearchIcon, XIcon } from "lucide-react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   type ChangeEvent,
@@ -24,11 +25,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -173,6 +169,22 @@ async function runSearch(
     ms: performance.now() - t0,
     pending: ok.reduce((n, r) => n + r.pending_files, 0),
   };
+}
+
+// A new chat about the selected moments. Moments from one collection open a
+// chat on that collection (the agent can look around them); from several, a
+// chat on just their videos. The moment ids prefill the first message, which
+// the person reviews before sending.
+function askHref(selected: Map<string, Moment>): string {
+  const moments = [...selected.values()];
+  const cols = new Set(moments.map((m) => m.collection_id).filter(Boolean));
+  const videos = [...new Set(moments.map((m) => m.video_id))];
+  const ask = `Look at these moments: ${moments.map((m) => m.moment_id).join(", ")}. `;
+  const scope =
+    cols.size === 1
+      ? `collection=${encodeURIComponent([...cols][0] as string)}`
+      : `videos=${videos.map(encodeURIComponent).join(",")}`;
+  return `/?${scope}&ask=${encodeURIComponent(ask)}`;
 }
 
 export function SearchPage() {
@@ -468,21 +480,12 @@ export function SearchPage() {
               <span className="font-medium text-sm">
                 {selected.size} moment{selected.size > 1 ? "s" : ""} selected
               </span>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="flex">
-                    <Button
-                      className="h-10 rounded-xl bg-background text-foreground hover:bg-background/90"
-                      disabled
-                    >
-                      Ask the agent about these
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  Collection chats are the next step
-                </TooltipContent>
-              </Tooltip>
+              <Button
+                asChild
+                className="h-10 rounded-xl bg-background text-foreground hover:bg-background/90"
+              >
+                <Link href={askHref(selected)}>Ask the agent about these</Link>
+              </Button>
               <Button
                 className="h-10 rounded-xl border-background/30 bg-transparent text-background hover:bg-background/10 hover:text-background"
                 onClick={exportSelection}

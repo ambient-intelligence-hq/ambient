@@ -14,9 +14,15 @@ export async function resolveChatVideoId(chat: {
   id: string;
   videoId: string | null;
   engineSessionId: string | null;
+  collectionId?: string | null;
+  scopeVideoIds?: string[] | null;
 }): Promise<string | null> {
   if (chat.videoId) {
     return chat.videoId;
+  }
+  // A chat about a collection or several videos has no single video.
+  if (chat.collectionId || chat.scopeVideoIds?.length) {
+    return null;
   }
   try {
     const sessionId = chat.engineSessionId;

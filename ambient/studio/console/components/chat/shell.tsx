@@ -29,8 +29,10 @@ import { Artifact } from "./artifact";
 import { AssistantPanelHeader } from "./assistant-panel-header";
 import { ChatHeader } from "./chat-header";
 import { DataStreamHandler } from "./data-stream-handler";
+import { EvidenceStage } from "./evidence-stage";
 import { submitEditedMessage } from "./message-editor";
 import { Messages } from "./messages";
+import { MomentEvidenceProvider } from "./moment-evidence";
 import { MultimodalInput } from "./multimodal-input";
 import { SandboxTerminal } from "./sandbox-terminal";
 import { StageDropZone } from "./stage-drop-zone";
@@ -62,7 +64,10 @@ export function ChatShell() {
     showCreditCardAlert,
     setShowCreditCardAlert,
   } = useActiveChat();
-  const { videoId } = useActiveVideo();
+  const { videoId, collectionId, scopeVideoIds } = useActiveVideo();
+  // A chat about a collection or chosen videos: an evidence stage instead of
+  // one video, and the composer is ready without picking a video.
+  const multi = Boolean(collectionId || scopeVideoIds?.length);
 
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(
     null
@@ -174,7 +179,7 @@ export function ChatShell() {
   }, []);
 
   return (
-    <>
+    <MomentEvidenceProvider messages={messages}>
       <div className="flex h-dvh w-full flex-row overflow-hidden bg-sidebar">
         {/* Center stage: the video is the hero, with the sandbox terminal docked
             right beneath it. Both are centered in one scroll column so they read
@@ -188,9 +193,11 @@ export function ChatShell() {
                   when it fits (my-auto rather than justify-center, so a taller
                   stack still scrolls from its top instead of being clipped). */}
               <div className="my-auto flex w-full flex-col gap-4">
-                <VideoStage />
+                {multi ? <EvidenceStage /> : <VideoStage />}
                 {/* Nothing to show in the terminal until there's a video. */}
-                {videoId ? <SandboxTerminal messages={messages} /> : null}
+                {videoId && !multi ? (
+                  <SandboxTerminal messages={messages} />
+                ) : null}
               </div>
             </div>
           </StageDropZone>
@@ -253,7 +260,7 @@ export function ChatShell() {
                   setMessages={setMessages}
                   status={status}
                   stop={stop}
-                  videoReady={videoId !== null}
+                  videoReady={videoId !== null || multi}
                 />
               )}
             </div>
@@ -303,6 +310,6 @@ export function ChatShell() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </MomentEvidenceProvider>
   );
 }
