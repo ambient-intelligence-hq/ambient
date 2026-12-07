@@ -187,7 +187,9 @@ async def collection_videos(collection_id: str, request: Request,
                             sort: str = Query("created", pattern="^(created|name)$"),
                             offset: int = Query(0, ge=0), limit: int = Query(100000, ge=1, le=100000)) -> dict:
     """The collection's videos with their index state, newest first (or by name).
-    ``facets`` summarises metadata values over all the collection's videos, unfiltered."""
+    ``meta.<key>=<value>`` query parameters keep videos whose metadata matches
+    exactly (e.g. ``meta.camera=cam_high``). ``facets`` summarises metadata values
+    over all the collection's videos, unfiltered."""
     rec = await _get_collection_or_404(request, collection_id)
     store = request.app.state.store
     files = await store.find_files(collection_id=rec["id"], limit=100000)
@@ -195,6 +197,10 @@ async def collection_videos(collection_id: str, request: Request,
     if index_status:
         wanted = {"pending", "processing"} if index_status == "indexing" else {index_status}
         files = [f for f in files if (f.get("index_status") or "none") in wanted]
+    meta_eq = {k[5:]: v for k, v in request.query_params.items() if k.startswith("meta.") and len(k) > 5}
+    if meta_eq:
+        files = [f for f in files
+                 if all(str((f.get("metadata") or {}).get(k)) == v for k, v in meta_eq.items())]
     if q:
         needle = q.lower()
         files = [f for f in files if needle in (f.get("filename") or "").lower()

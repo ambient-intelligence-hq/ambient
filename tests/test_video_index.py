@@ -416,6 +416,36 @@ class TestImportPreview(unittest.IsolatedAsyncioTestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    async def test_collection_videos_filters(self):
+        from types import SimpleNamespace
+        from ambient.server.routes.index import collection_videos
+        files = [{"video_id": f"v{i}", "filename": f"ep{i // 2}_{cam}.mp4", "index_status": st,
+                  "metadata": {"camera": cam, "episode_index": i // 2}, "index_timings": {"total": 3.0}}
+                 for i, (cam, st) in enumerate([("top", "ready"), ("wrist", "failed"),
+                                                ("top", "ready"), ("wrist", "ready")])]
+
+        class Store:
+            async def find_files(self, **kw):
+                return list(files)
+
+        class Index:
+            async def get_collection(self, cid):
+                return {"id": cid, "name": cid}
+
+        def req(query):
+            return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(store=Store(), index=Index())),
+                                   query_params=query)
+
+        call = lambda query, **kw: collection_videos("c", req(query), **{  # noqa: E731
+            "index_status": None, "q": None, "sort": "name", "offset": 0, "limit": 100000, **kw})
+        out = await call({"meta.camera": "wrist"})
+        self.assertEqual([v["video_id"] for v in out["data"]], ["v1", "v3"])
+        self.assertEqual(out["facets"]["camera"]["distinct"], 2)  # facets ignore filters
+        out = await call({"meta.camera": "wrist"}, index_status="failed")
+        self.assertEqual([v["video_id"] for v in out["data"]], ["v1"])
+        out = await call({}, limit=1)
+        self.assertEqual((out["total"], out["has_more"], out["data"][0]["index_seconds"]), (4, True, 3.0))
+
     def test_capabilities(self):
         from ambient.index.registry import capabilities
         caps = capabilities()
