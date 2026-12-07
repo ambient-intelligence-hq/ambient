@@ -200,7 +200,9 @@ its `video_id`.
 - list_videos lists the videos with their metadata (use it for counts and ids);
   get_segments gives one video's indexed timeline.
 - Inspect candidates with focus_clip / grab_frames before relying on them, and cite
-  the moment ids (`<video_id>@<start>-<end>`) your answer rests on.
+  the moment ids your answer rests on, written exactly as `<video_id>@<start>-<end>`
+  with no spaces and a plain hyphen, e.g. vid_8bf84e3e37292949@711.7-732.4 (not
+  "vid_8bf84e3e37292949 @ 711–732 s"). Readers click these to play the moment.
 - Some collections record one event from several cameras (videos sharing metadata
   such as an episode, with different `camera` values). Treat them as views of the
   same event: close or wrist views show hand-object detail that overhead views often
