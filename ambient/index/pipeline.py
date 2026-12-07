@@ -18,7 +18,7 @@ from ambient.index.registry import (build_captioner, build_embedder, build_segme
 from ambient.index.segmenters import (DEFAULT_INSTRUCTION, FixedSegmenter, normalize_segments,
                                       split_long_segments)
 from ambient.index.transcriber import slice_transcript
-from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment
+from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment, error_text
 
 log = logging.getLogger(__name__)
 
@@ -39,8 +39,17 @@ class IndexPipeline:
         stages[stage] = status
         fields: dict[str, Any] = {"index_stages": stages}
         if status == "failed":
-            fields["index_error"] = f"{stage}: {error}"
+            fields["index_error"] = f"{stage}: {error or 'unknown error'}"
         await self.files.update(video_id, fields)
+
+    async def _cancel_running(self, video_id: str) -> None:
+        """After a stage fails the video, mark the stages still shown as running."""
+        rec = await self.files.get(video_id) or {}
+        stages = dict(rec.get("index_stages") or {})
+        running = [k for k, v in stages.items() if v == "processing"]
+        if running:
+            stages.update({k: "cancelled" for k in running})
+            await self.files.update(video_id, {"index_stages": stages})
 
     async def run(self, video_id: str, cfg: IndexConfig, *, collection_id: Optional[str],
                   meta: Optional[dict] = None, duration_s: Optional[float] = None,
@@ -54,7 +63,9 @@ class IndexPipeline:
             tm[key] = round(time.monotonic() - since, 2)
 
         # index_started_at - the file's created_at = time spent waiting in the ingest queue.
+        warnings: list[str] = []  # non-fatal problems, kept on the file row as index_warnings
         await self.files.update(video_id, {"index_status": "processing", "index_error": None,
+                                           "index_warnings": [],
                                            "index_config": cfg.to_dict(), "index_stages": {},
                                            "index_started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         t = time.monotonic()
@@ -85,7 +96,7 @@ class IndexPipeline:
                 if isinstance(segmenter, FixedSegmenter):
                     raise
                 log.warning("segmenter %s failed for %s (%s); falling back to fixed", cfg.segmenter, video_id, exc)
-                fallback = f"{cfg.segmenter} failed: {str(exc)[:300]}"
+                fallback = f"{cfg.segmenter} failed: {error_text(exc)[:300]}"
                 segmenter = FixedSegmenter(cfg.segment_seconds)
                 segs = normalize_segments(await segmenter.segment(video_id, duration_s=duration), duration)
             took("segment", t)
@@ -118,26 +129,43 @@ class IndexPipeline:
                     return await transcriber.transcribe(video_id)
                 except Exception as exc:  # noqa: BLE001 - speech is optional
                     log.warning("transcription failed for %s: %s", video_id, exc)
-                    await self._stage(video_id, "transcribe", "failed", str(exc)[:300])
+                    await self._stage(video_id, "transcribe", "failed", error_text(exc)[:300])
                     return None
                 finally:
                     took("transcribe", tt)
 
-            _, words = await asyncio.gather(do_caption(), do_transcribe())
-            await self._stage(video_id, "caption", "skipped" if skip_caption else "ready")
+            # Wait for both, so a caption failure never leaves transcribe shown as running.
+            cap_res, words = await asyncio.gather(do_caption(), do_transcribe(), return_exceptions=True)
+            if isinstance(words, BaseException):
+                words = None
             if words is not None:
                 slice_transcript(words, segs)
                 await self._stage(video_id, "transcribe", "ready" if words else "skipped")
+            if isinstance(cap_res, BaseException):
+                raise cap_res
+            uncaptioned = [s for s in segs if s.extra.get("caption_error")]
+            if uncaptioned:
+                warnings.append(f"caption: {len(uncaptioned)} of {len(segs)} segments left uncaptioned "
+                                f"({uncaptioned[0].extra['caption_error']})")
+            await self._stage(video_id, "caption",
+                              "skipped" if skip_caption else "partial" if uncaptioned else "ready")
 
-            # 3. roll-ups (level 1 spans + level 2 whole-video summary)
+            # 3. roll-ups (level 1 spans + level 2 whole-video summary). Optional:
+            # a failed summary call leaves the video indexed without a summary.
             stage = "rollup"
             await self._stage(video_id, stage, "processing")
             t = time.monotonic()
-            rollups = await captioner.rollup(video_id, segs, duration, context=context)
+            try:
+                rollups = await captioner.rollup(video_id, segs, duration, context=context)
+                await self._stage(video_id, stage, "ready")
+            except Exception as exc:  # noqa: BLE001 - summaries are optional
+                log.warning("rollup failed for %s: %s", video_id, error_text(exc))
+                rollups = []
+                warnings.append(f"rollup: {error_text(exc)[:300]}")
+                await self._stage(video_id, stage, "failed", error_text(exc)[:300])
             took("rollup", t)
             all_segs = segs + rollups
             summary = next((s.caption for s in rollups if s.level == 2), None)
-            await self._stage(video_id, stage, "ready")
 
             # 4. persist + embed
             stage = "embed"
@@ -148,15 +176,18 @@ class IndexPipeline:
             await self._embed(video_id, cfg, all_segs, ids, duration, tm)
             await self._stage(video_id, stage, "ready")
         except Exception as exc:
-            await self._stage(video_id, stage, "failed", str(exc)[:500])
+            await self._stage(video_id, stage, "failed", error_text(exc)[:500])
+            await self._cancel_running(video_id)
             tm["total"] = round(time.monotonic() - t0, 2)
-            await self.files.update(video_id, {"index_status": "failed", "index_timings": tm})
+            await self.files.update(video_id, {"index_status": "failed", "index_timings": tm,
+                                               "index_warnings": warnings})
             raise
 
         elapsed = round(time.monotonic() - t0, 1)
         tm["total"] = elapsed
         result = {"index_status": "ready", "segments_count": len(segs), "summary": summary,
-                  "duration": duration, "index_seconds": elapsed, "index_timings": tm}
+                  "duration": duration, "index_seconds": elapsed, "index_timings": tm,
+                  "index_warnings": warnings, "index_error": None}
         if summary:
             # The roll-up summary replaces the old get_video_description output.
             result.update({"description": summary, "description_status": "ready"})

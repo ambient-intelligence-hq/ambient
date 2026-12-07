@@ -14,7 +14,7 @@ from ambient.index.connectors import build_connector, materialize, video_id_for
 from ambient.index.pipeline import IndexPipeline
 from ambient.index.registry import resolve_collection, resolve_index_config
 from ambient.index.store.base import new_id, now
-from ambient.index.types import IndexConfig
+from ambient.index.types import IndexConfig, error_text
 from ambient.server.store import Store
 
 log = logging.getLogger(__name__)
@@ -97,8 +97,10 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
         cur = await store.get_file(video_id) or {}
         attempts = int(cur.get("index_attempts") or 0)
         terminal = attempts >= max_attempts
+        # Keep the pipeline's stage-prefixed message ("caption: TimeoutError ...") when it set one.
+        message = cur.get("index_error") or error_text(exc)
         await store.update_file(video_id, lambda r: {**r, "index_status": "failed" if terminal else "pending",
-                                                     "index_error": str(exc)[:1000]})
+                                                     "index_error": message[:1000]})
         return None if terminal else "retry"
     finally:
         if box is not None:
@@ -221,7 +223,7 @@ class ImportRunner:
             except Exception as exc:  # noqa: BLE001
                 counts["failed_to_queue"] += 1
                 if len(errors) < 20:
-                    errors.append({"uri": ref.uri, "message": str(exc)[:300]})
+                    errors.append({"uri": ref.uri, "message": error_text(exc)[:300]})
                 log.warning("import %s: could not queue %s: %s", import_id, ref.uri, exc)
             if n % 10 == 0:
                 await self._save_counts(import_id, counts, errors)

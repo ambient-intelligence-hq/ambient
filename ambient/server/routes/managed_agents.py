@@ -279,6 +279,7 @@ def _file_metadata(rec: dict, *, include_description: bool = False) -> dict:
         "index_status": rec.get("index_status"),
         "index_stages": rec.get("index_stages") or {},
         "index_error": rec.get("index_error"),
+        "index_warnings": rec.get("index_warnings") or [],
         "segments_count": rec.get("segments_count"),
     }
     if include_description:

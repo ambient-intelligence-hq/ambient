@@ -14,11 +14,24 @@ from ambient import Clip, Frame
 __all__ = [
     "Clip", "Frame", "SourceRef", "SourceHandle", "Segment", "Word", "MMDoc",
     "EmbeddingModelInfo", "Moment", "SearchQuery", "IndexConfig", "Hit",
-    "StoredSegment", "format_moment_id", "parse_moment_id", "STAGES",
+    "StoredSegment", "format_moment_id", "parse_moment_id", "STAGES", "STAGE_STATUSES",
+    "error_text",
 ]
 
 # Pipeline stages in execution order (caption and transcribe run concurrently).
 STAGES = ("segment", "caption", "transcribe", "rollup", "embed")
+
+# Values a stage takes in a file's ``index_stages``. "partial": the stage ran but
+# some items failed (e.g. a few caption batches); the video is still indexed.
+# "cancelled": the stage was running when another stage failed the video.
+STAGE_STATUSES = ("processing", "ready", "partial", "skipped", "failed", "cancelled")
+
+
+def error_text(exc: BaseException) -> str:
+    """A readable error message: the exception type plus its text. Some
+    exceptions (TimeoutError, CancelledError) have an empty ``str()``."""
+    msg = str(exc).strip()
+    return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
 
 
 @dataclass(frozen=True)

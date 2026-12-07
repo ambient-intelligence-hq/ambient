@@ -267,6 +267,117 @@ class TestPipelineAndSearch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await self.index.list_segments("vid_a", level=0)), 3)
 
 
+class FlakyCaptioner(FakeCaptioner):
+    """Fails the way a timed-out caption model does: TimeoutError has an empty str()."""
+    def __init__(self, fail_caption=False, fail_rollup=False, partial=False):
+        self.fail_caption, self.fail_rollup, self.partial = fail_caption, fail_rollup, partial
+
+    async def caption(self, video_id, segments, *, duration_s=None):
+        await asyncio.sleep(0)
+        if self.fail_caption:
+            raise TimeoutError()
+        await super().caption(video_id, segments, duration_s=duration_s)
+        if self.partial:
+            segments[-1].caption = None
+            segments[-1].extra["caption_error"] = "TimeoutError"
+        return segments
+
+    async def rollup(self, video_id, segments, duration_s, *, context=None):
+        if self.fail_rollup:
+            raise TimeoutError()
+        return await super().rollup(video_id, segments, duration_s, context=context)
+
+
+class TestErrorText(unittest.TestCase):
+    def test_empty_messages_keep_the_type(self):
+        from ambient.index.types import error_text
+        self.assertEqual(error_text(TimeoutError()), "TimeoutError")
+        self.assertEqual(error_text(ValueError("bad")), "ValueError: bad")
+
+
+class TestCaptionerBatches(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_batch_leaves_segments_uncaptioned(self):
+        from ambient.index.captioner import LLMCaptioner
+        cap = LLMCaptioner(batch_size=2)
+        segs = [Segment(i * 10.0, i * 10.0 + 10) for i in range(4)]
+
+        async def batch(video_id, segments, idx, duration_s):
+            if 0 in idx:
+                raise TimeoutError()
+            for i in idx:
+                segments[i].caption = f"caption {i}"
+
+        with mock.patch.object(cap, "_caption_batch", batch):
+            out = await cap.caption("v", segs)
+        self.assertEqual([s.caption for s in out], [None, None, "caption 2", "caption 3"])
+        self.assertEqual(out[0].extra["caption_error"], "TimeoutError")
+        self.assertNotIn("caption_error", out[2].extra)
+
+    async def test_every_batch_failing_with_nothing_to_fall_back_on_raises(self):
+        from ambient.index.captioner import LLMCaptioner
+        cap = LLMCaptioner(batch_size=2)
+
+        async def batch(*a):
+            raise TimeoutError()
+
+        with mock.patch.object(cap, "_caption_batch", batch):
+            with self.assertRaises(TimeoutError):
+                await cap.caption("v", [Segment(0, 10), Segment(10, 20)])
+            labelled = [Segment(0, 10, label="Open bag"), Segment(10, 20)]
+            out = await cap.caption("v", labelled)  # a label is enough to keep the video
+            self.assertEqual(out[1].extra["caption_error"], "TimeoutError")
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
+class TestPipelineFailures(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old_folder = settings.video_folder
+        settings.video_folder = self.tmp
+        _make_video(os.path.join(self.tmp, "vid_f.mp4"), 30)
+        self.index = SqliteSegmentIndex(os.path.join(self.tmp, "idx.sqlite"))
+        await self.index.connect()
+
+    async def asyncTearDown(self):
+        await self.index.close()
+        settings.video_folder = self._old_folder
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    async def _run(self, captioner, transcribe=False):
+        from ambient.index import pipeline as pl
+        from ambient.index.transcriber import NoTranscriber
+        files = MemFiles()
+        cfg = IndexConfig(segmenter="fixed", segment_seconds=10, transcribe=transcribe,
+                          embedding_provider="hash", embedding_model="hash", embedding_dimensions=64)
+        with mock.patch.object(pl, "build_captioner", lambda: captioner), \
+                mock.patch.object(pl, "build_transcriber", lambda enabled: NoTranscriber()):
+            try:
+                res = await pl.IndexPipeline(self.index, files).run("vid_f", cfg, collection_id=None)
+            except Exception as exc:  # noqa: BLE001
+                return exc, files.rows["vid_f"]
+        return res, files.rows["vid_f"]
+
+    async def test_caption_failure_is_named_and_stops_no_stage_mid_run(self):
+        res, row = await self._run(FlakyCaptioner(fail_caption=True), transcribe=True)
+        self.assertIsInstance(res, TimeoutError)
+        self.assertEqual(row["index_status"], "failed")
+        self.assertEqual(row["index_error"], "caption: TimeoutError")
+        self.assertEqual(row["index_stages"]["caption"], "failed")
+        self.assertNotIn("processing", row["index_stages"].values())
+
+    async def test_partial_captions_and_failed_rollup_still_index(self):
+        res, row = await self._run(FlakyCaptioner(partial=True, fail_rollup=True))
+        self.assertEqual(res["index_status"], "ready")
+        self.assertEqual(row["index_stages"]["caption"], "partial")
+        self.assertEqual(row["index_stages"]["rollup"], "failed")
+        self.assertEqual(row["index_stages"]["embed"], "ready")
+        self.assertIsNone(row["index_error"])
+        self.assertEqual(len(row["index_warnings"]), 2)
+        self.assertIn("1 of 3 segments", row["index_warnings"][0])
+        self.assertIsNone(res["summary"])
+        self.assertEqual(len(await self.index.list_segments("vid_f", level=0)), 3)
+
+
 class TestLeRobotConnector(unittest.IsolatedAsyncioTestCase):
     async def test_v3_local(self):
         try:

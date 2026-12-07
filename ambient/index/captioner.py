@@ -6,7 +6,7 @@ import logging
 from typing import Optional, Protocol, Sequence
 
 from ambient.index import llm, media
-from ambient.index.types import Segment
+from ambient.index.types import Segment, error_text
 
 log = logging.getLogger(__name__)
 
@@ -48,15 +48,31 @@ class LLMCaptioner:
 
     async def caption(self, video_id: str, segments: list[Segment], *,
                       duration_s: Optional[float] = None) -> list[Segment]:
+        """Caption the segments that have no caption yet.
+
+        A failed batch leaves its segments uncaptioned and marks them with
+        ``extra["caption_error"]``; the video is still indexed (labels, speech and
+        frame embeddings still make those segments findable). Raises only when
+        every batch failed and no segment has a caption or label to fall back on."""
         todo = [i for i, s in enumerate(segments) if not s.caption]
         batches = [todo[i:i + self.batch_size] for i in range(0, len(todo), self.batch_size)]
         sem = asyncio.Semaphore(self.concurrency)
 
-        async def run(batch: list[int]) -> None:
+        async def run(batch: list[int]) -> Optional[BaseException]:
             async with sem:
-                await self._caption_batch(video_id, segments, batch, duration_s)
+                try:
+                    await self._caption_batch(video_id, segments, batch, duration_s)
+                    return None
+                except Exception as exc:  # noqa: BLE001 - recorded per segment
+                    log.warning("caption batch failed for %s (%d segments): %s", video_id, len(batch),
+                                error_text(exc))
+                    for i in batch:
+                        segments[i].extra["caption_error"] = error_text(exc)[:300]
+                    return exc
 
-        await asyncio.gather(*(run(b) for b in batches))
+        errors = [e for e in await asyncio.gather(*(run(b) for b in batches)) if e is not None]
+        if errors and len(errors) == len(batches) and not any(s.caption or s.label for s in segments):
+            raise errors[0]
         return segments
 
     async def _caption_batch(self, video_id: str, segments: list[Segment], batch: list[int],
