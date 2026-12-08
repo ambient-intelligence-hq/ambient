@@ -90,10 +90,14 @@ class SqliteSegmentIndex:
         return await self._run(lambda db: [json.loads(r["payload"]) for r in
                                            db.execute("SELECT payload FROM collections ORDER BY name")])
 
-    async def delete_collection(self, collection_id: str) -> None:
+    async def delete_collection(self, collection_id: str, move_segments_to: Optional[str] = None) -> None:
         def fn(db):
-            ids = [r[0] for r in db.execute("SELECT id FROM segments WHERE collection_id = ?", [collection_id])]
-            self._delete_segment_ids(db, ids)
+            if move_segments_to:
+                db.execute("UPDATE segments SET collection_id = ? WHERE collection_id = ?",
+                           [move_segments_to, collection_id])
+            else:
+                ids = [r[0] for r in db.execute("SELECT id FROM segments WHERE collection_id = ?", [collection_id])]
+                self._delete_segment_ids(db, ids)
             db.execute("DELETE FROM collections WHERE id = ?", [collection_id])
             db.commit()
         await self._run(fn)

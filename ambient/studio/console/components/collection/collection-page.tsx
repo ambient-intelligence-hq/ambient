@@ -167,6 +167,24 @@ export function CollectionPage({ id }: { id: string }) {
     },
     [c, refresh]
   );
+  const remove = useCallback(
+    async (v: CollectionVideo) => {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/api/ambient/files/${encodeURIComponent(v.video_id)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        toast.error(body?.error ?? `Could not remove the video (${res.status})`);
+        return;
+      }
+      toast.success(`Removed ${v.filename ?? v.video_id}`);
+      setOpenId(null);
+      await refresh();
+    },
+    [refresh]
+  );
+
   const retryFailed = useCallback(async () => {
     if (!c) {
       return;
@@ -404,6 +422,7 @@ export function CollectionPage({ id }: { id: string }) {
 
       <VideoSheet
         onClose={() => setOpenId(null)}
+        onRemove={isAdmin ? remove : undefined}
         onRetry={isAdmin ? (v) => retry([v.video_id]) : undefined}
         retrying={retrying}
         video={open}

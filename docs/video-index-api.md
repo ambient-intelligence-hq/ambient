@@ -53,7 +53,7 @@ fully locally (C).
 | `GET` | `/v1/collections` | `?visibility=public` or `private` filters the list. |
 | `GET` | `/v1/collections/{id}` | |
 | `PATCH` | `/v1/collections/{id}` | `name`, `index`, visibility and details. Changing the segmenter or embedding model returns `409` unless `"reindex": true`, which starts a background re-index. |
-| `DELETE` | `/v1/collections/{id}` | Deletes segments and vectors. Files are kept and moved to `default` unless `?delete_files=true`. |
+| `DELETE` | `/v1/collections/{id}` | Deletes the collection. Its videos move to `default` and stay searchable: their index entries move with them, unless `default` embeds with a different model, in which case they are indexed again (`reindexed: true`). `?delete_files=true` deletes the videos too, as `DELETE /v1/files/{id}` does. |
 | `POST` | `/v1/collections/{id}/reindex` | Body: optional `stages` (for example `["embed"]`), optional `file_ids`. Returns an import-style job. |
 
 A `default` collection always exists.

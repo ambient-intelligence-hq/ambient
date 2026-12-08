@@ -1,11 +1,21 @@
 "use client";
 
-import { AlertTriangleIcon, RotateCcwIcon } from "lucide-react";
-import { useCallback, useRef } from "react";
+import { AlertTriangleIcon, RotateCcwIcon, Trash2Icon } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import useSWR from "swr";
 import { Eyebrow } from "@/components/ds";
 import { formatDuration } from "@/components/library/labels";
 import { contentPath, fmtSpan, visibleMeta } from "@/components/search/clip";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -28,14 +38,31 @@ export function VideoSheet({
   video,
   onClose,
   onRetry,
+  onRemove,
   retrying,
 }: {
   video: CollectionVideo | null;
   onClose: () => void;
   onRetry?: (v: CollectionVideo) => void;
+  // Admins only: remove the video from the library for good.
+  onRemove?: (v: CollectionVideo) => Promise<void>;
   retrying: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const remove = useCallback(async () => {
+    if (!(video && onRemove)) {
+      return;
+    }
+    setRemoving(true);
+    try {
+      await onRemove(video);
+    } finally {
+      setRemoving(false);
+      setConfirming(false);
+    }
+  }, [video, onRemove]);
   const { data, isLoading } = useSWR<{ data: IndexedSegment[] }>(
     video
       ? indexPath(`files/${encodeURIComponent(video.video_id)}/segments`)
@@ -179,7 +206,44 @@ export function VideoSheet({
                   </ol>
                 )}
               </section>
+              {onRemove ? (
+                <div className="flex items-center justify-between gap-4 border-line border-t pt-4">
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    Removes the video, its index entries and stored copies.
+                    Search and the agent stop returning it.
+                  </p>
+                  <Button
+                    className="shrink-0"
+                    disabled={removing}
+                    onClick={() => setConfirming(true)}
+                    size="sm"
+                    variant="outline"
+                  >
+                    <Trash2Icon />
+                    Remove video
+                  </Button>
+                </div>
+              ) : null}
             </div>
+            <AlertDialog onOpenChange={setConfirming} open={confirming}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Remove this video?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {video.filename ?? video.video_id} will be removed from
+                    the library for everyone, with its index entries and
+                    stored copies. This can't be undone. Existing chats about
+                    it will stop working.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={removing}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction disabled={removing} onClick={remove}>
+                    Remove video
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </>
         ) : null}
       </SheetContent>

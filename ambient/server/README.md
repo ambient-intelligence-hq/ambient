@@ -207,7 +207,7 @@ curl -N "http://127.0.0.1:8080/v1/sessions/ses_xxx/events/stream?after_seq=0" \
 | `GET` | `/v1/environments/{id}` | retrieve |
 | `POST` | `/v1/files` | upload a video → file id (`client.beta.files.upload`) |
 | `GET` | `/v1/files/{id}` · `/v1/files` | retrieve metadata · list |
-| `DELETE` | `/v1/files/{id}` | delete (removes local cache) |
+| `DELETE` | `/v1/files/{id}` | delete the video: its row, its index segments and vectors, the engine's copy under `VIDEO_FOLDER` and its copy in object storage |
 | `POST` | `/v1/sessions` | create session (`agent` + `environment_id` + `metadata.video_id` or file resource) |
 | `GET` | `/v1/sessions/{id}` | retrieve |
 | `POST` | `/v1/sessions/{id}/events` | send events (`{"events":[...]}`) |

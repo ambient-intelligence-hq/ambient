@@ -47,6 +47,7 @@ from ambient.server.auth import require_api_key
 from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
                                   require_scope_allows)
 from ambient.server.endpoints import check_base_url
+from ambient.server.file_cleanup import purge_file
 from ambient.server.errors import bad_request, conflict, not_found
 from ambient.server import concurrency, run_caps, spend
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
@@ -491,12 +492,8 @@ async def delete_file(file_id: str, request: Request) -> dict:
     rec = await request.app.state.store.delete_file(file_id)
     if rec is None:
         raise not_found("file", file_id)
-    local_path = rec.get("local_path")
-    if local_path and os.path.exists(local_path):
-        try:
-            os.remove(local_path)
-        except OSError:
-            pass
+    # The row is gone; take its index entries and stored copies with it.
+    await purge_file(getattr(request.app.state, "index", None), {"video_id": file_id, **rec})
     return {"type": "file_deleted", "id": file_id}
 
 

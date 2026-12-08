@@ -90,9 +90,13 @@ class PostgresSegmentIndex:
         return [json.loads(r["payload"]) for r in
                 await self.pool.fetch("SELECT payload FROM index_collections ORDER BY name")]
 
-    async def delete_collection(self, collection_id: str) -> None:
+    async def delete_collection(self, collection_id: str, move_segments_to: Optional[str] = None) -> None:
         async with self.pool.acquire() as c, c.transaction():
-            await c.execute("DELETE FROM segments WHERE collection_id = $1", collection_id)
+            if move_segments_to:
+                await c.execute("UPDATE segments SET collection_id = $2 WHERE collection_id = $1",
+                                collection_id, move_segments_to)
+            else:
+                await c.execute("DELETE FROM segments WHERE collection_id = $1", collection_id)
             await c.execute("DELETE FROM index_collections WHERE id = $1", collection_id)
 
     async def put_import(self, rec: dict) -> dict:
