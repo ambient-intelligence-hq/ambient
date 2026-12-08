@@ -177,6 +177,10 @@ class Settings(BaseSettings):
 
     # Server / agent API
     api_key: str = "dev-token"
+    # The default key is fine on loopback (local dev). Listening on any other
+    # address with it is refused at start unless this is set (ALLOW_DEFAULT_API_KEY=1),
+    # e.g. for a throwaway docker compose stack on a private machine.
+    allow_default_api_key: bool = False
     server_host: str = "127.0.0.1"
     server_port: int = 8080
     server_db_path: str = "ambient_server.sqlite"
