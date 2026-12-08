@@ -167,6 +167,13 @@ With `dry_run: true` the status is `estimated` and nothing is queued. The
 estimate uses the per-minute rates of the configured providers; local models
 are costed at zero.
 
+An import survives a restart: its record is the state, and whichever engine
+worker next looks (within about two minutes) lists the source again and
+queues what is left. Files the import had already queued are counted, not
+queued again. Starting a second import over the same source leaves files that
+are still being indexed alone (`counts.skipped_in_flight`) and skips finished
+ones whose content has not changed (`counts.skipped_duplicate`).
+
 ### Search
 
 `POST /v1/search`

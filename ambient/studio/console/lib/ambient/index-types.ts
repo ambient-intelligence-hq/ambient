@@ -136,6 +136,8 @@ export interface ImportRecord {
   counts: {
     listed: number;
     skipped_duplicate: number;
+    // Files another import was already indexing (left alone, not re-queued).
+    skipped_in_flight?: number;
     queued: number;
     failed_to_queue: number;
     indexed: number;

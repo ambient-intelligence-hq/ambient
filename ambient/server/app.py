@@ -43,6 +43,9 @@ async def _lifespan(app: FastAPI):
     app.state.index = index
     app.state.search = search
     app.state.imports = ImportRunner(store, index, ingest) if index is not None else None
+    if app.state.imports is not None:
+        # Carries on imports that a restart interrupted.
+        app.state.imports.start_resumer()
     app.state.store = store
     app.state.broker = broker
     app.state.ingest = ingest
@@ -58,6 +61,8 @@ async def _lifespan(app: FastAPI):
         yield
     finally:
         await reaper.stop()
+        if app.state.imports is not None:
+            await app.state.imports.stop()
         for runner in list(app.state.runners.values()):
             await runner.terminate()
         await ingest.stop()

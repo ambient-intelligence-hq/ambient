@@ -118,7 +118,7 @@ POST /v1/imports
 
 POST /v1/imports   (same body, "dry_run": false, "max_cost_usd": 10)
 GET  /v1/imports/{id}   # poll until status == "completed"
-# counts: listed, queued, skipped_duplicate, failed_to_queue, indexed, failed, indexing
+# counts: listed, queued, skipped_duplicate, skipped_in_flight, failed_to_queue, indexed, failed, indexing
 ```
 
 Each (episode, camera) becomes one video with metadata
