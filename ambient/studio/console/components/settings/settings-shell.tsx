@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeftIcon, InfoIcon, UsersIcon } from "lucide-react";
+import { ArrowLeftIcon, InfoIcon, UsersIcon, WalletIcon } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import {
@@ -12,8 +12,9 @@ import {
 } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { AgentsPanel } from "./agents-panel";
+import { UsagePanel } from "./usage-panel";
 
-type SectionId = "agents" | "about";
+type SectionId = "agents" | "spend" | "about";
 
 const SECTIONS: {
   id: SectionId;
@@ -27,6 +28,12 @@ const SECTIONS: {
     description:
       "Define the model, LLM endpoint, and system prompt each agent runs with.",
     icon: UsersIcon,
+  },
+  {
+    id: "spend",
+    label: "Spend",
+    description: "Today's model spend, the daily cap, and the pause switch.",
+    icon: WalletIcon,
   },
   {
     id: "about",
@@ -92,6 +99,7 @@ export function SettingsShell() {
           </div>
 
           {section === "agents" && <AgentsPanel />}
+          {section === "spend" && <UsagePanel />}
           {section === "about" && <AboutPanel />}
         </main>
       </div>

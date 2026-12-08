@@ -653,6 +653,8 @@ periods (single source — no app-level ping event).
 | `404` | `not_found` | Session / agent / environment doesn't exist |
 | `400` | `bad_request` | Malformed body, missing `video_id`, unknown agent/env |
 | `409` | `conflict` | Run already in flight |
+| `429` | `daily_spend_cap_reached` | The server is at `DAILY_SPEND_CAP_USD`; new sessions and messages are refused until the next UTC day (`details.resets_at`) |
+| `503` | `paused` | An operator paused new runs and imports (`POST /v1/admin/pause`, undone by `/v1/admin/resume`; `GET /v1/admin/status` reports the pause and today's spend) |
 
 ### Tool execution & media backends
 

@@ -17,6 +17,7 @@ from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, E
 from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
+from ambient.server import spend
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.indexing import metadata_summary
@@ -25,6 +26,10 @@ from ambient.server.scope import (VISIBILITIES, check_collection, check_file, ch
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key), Depends(require_scope_allows)])
+
+
+def _broker(request: Request):
+    return getattr(request.app.state, "broker", None)
 
 _PINNED = ("segmenter", "segment_seconds", "embedding_provider", "embedding_model", "embedding_dimensions")
 
@@ -214,6 +219,7 @@ async def delete_collection(collection_id: str, request: Request,
 
 
 async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -> dict:
+    await spend.require_imports_allowed(_broker(request))
     store, ingest = request.app.state.store, request.app.state.ingest
     files = await store.find_files(collection_id=rec["id"], limit=100000)
     if file_ids:
@@ -286,6 +292,8 @@ async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> d
         _clean_index(body["index"])
     if body.get("metadata") is not None and not isinstance(body["metadata"], dict):
         raise bad_request("metadata must be an object")
+    if not body.get("dry_run"):
+        await spend.require_imports_allowed(_broker(request))
     try:
         rec = await runner.start(body)
     except LookupError:
@@ -400,9 +408,13 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         group_by = [group_by]
     if group_by is not None and (not isinstance(group_by, list) or not all(isinstance(g, str) for g in group_by)):
         raise bad_request("group_by must be a metadata key or a list of keys")
+    # Reranking is the one paid step in search: skip it while runs are refused.
+    rerank = body.get("rerank")
+    if rerank is not False and not await spend.paid_search_allowed(_broker(request)):
+        rerank = False
     q = SearchQuery(text=text, collection_id=collection_id, video_ids=video_ids,
                     time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
-                    k=k, level=level, rerank=body.get("rerank"),
+                    k=k, level=level, rerank=rerank,
                     group_by=tuple(group_by) if group_by else None)
     try:
         moments = await service.search(q)
@@ -410,6 +422,7 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         raise _search_error(exc)
     except ValueError as exc:
         raise bad_request(str(exc))
+    await spend.add(_broker(request), sum(float((m.why or {}).get("rerank_cost_usd") or 0) for m in moments))
     return {"data": [m.to_dict() for m in moments], "has_more": False, "pending_files": pending}
 
 

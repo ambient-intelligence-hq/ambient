@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from ambient.config import settings
 from ambient.server.broker import Broker
 from ambient.server.ingest import IngestWorker
-from ambient.server.routes import health, index as index_routes, managed_agents
+from ambient.server.routes import admin, health, index as index_routes, managed_agents
 from ambient.server.routes.managed_agents import seed_defaults
 from ambient.server.store import Store
 import logging
@@ -68,5 +68,7 @@ app.include_router(health.router)
 app.include_router(managed_agents.router)
 # Video index: collections, imports, search, moments.
 app.include_router(index_routes.router)
+# Operator controls: pause/resume and today's spend.
+app.include_router(admin.router)
 # No same-origin UI is served here: the Studio console (ambient/studio/console) is
 # the single UI and deploys separately, talking to these /v1 routes over the API.

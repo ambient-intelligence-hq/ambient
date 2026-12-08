@@ -258,7 +258,9 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
         // long"); show it, since the generic message alone isn't actionable.
         // A quota refusal says which limit and when it resets.
         const detail =
-          (error.type === "bad_request" || error.type === "rate_limit") &&
+          (error.type === "bad_request" ||
+            error.type === "rate_limit" ||
+            error.type === "offline") &&
           typeof error.cause === "string"
             ? error.cause
             : null;

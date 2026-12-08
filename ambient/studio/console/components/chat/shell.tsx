@@ -29,6 +29,7 @@ import { Artifact } from "./artifact";
 import { AssistantPanelHeader } from "./assistant-panel-header";
 import { ChatHeader } from "./chat-header";
 import { DataStreamHandler } from "./data-stream-handler";
+import { EngineStatusNote } from "./engine-status-note";
 import { EvidenceStage } from "./evidence-stage";
 import { submitEditedMessage } from "./message-editor";
 import { Messages } from "./messages";
@@ -241,6 +242,7 @@ export function ChatShell() {
             />
 
             <div className="sticky bottom-0 z-1 flex w-full flex-col gap-1.5 bg-bg-subtle px-2 pb-3 md:px-3 md:pb-3">
+              {isReadonly ? null : <EngineStatusNote />}
               {!isReadonly && (
                 <MultimodalInput
                   attachments={attachments}

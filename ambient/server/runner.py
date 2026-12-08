@@ -29,7 +29,7 @@ from ambient.prompt import get_system_prompt
 from ambient.server.broker import Broker
 from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
 from ambient.server.pricing import estimate_cost
-from ambient.server import run_caps
+from ambient.server import run_caps, spend
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
 from ambient.tools import TOOLS
@@ -251,6 +251,8 @@ class SessionRunner:
         # Ceiling for the current run (run_caps.public_ceiling() for a public-scope
         # caller, else None), and the caps that run ends up with.
         self._run_ceiling: Optional[dict] = None
+        # Cost not yet added to the server's daily total (flushed with the usage).
+        self._spend_pending = 0.0
         self._run_caps: dict = {}
         self._run_started = time.monotonic()
         self._run_tool_call_count = 0
@@ -1566,6 +1568,7 @@ class SessionRunner:
             cost = estimate_cost(model, norm)
         # Totals.
         _add_usage_bucket(self.usage, norm, cost)
+        self._spend_pending += float(cost or 0)
         # Rollups by source (agent / tool:<name>) and by model.
         by_source = self.usage.setdefault("by_source", {})
         _add_usage_bucket(by_source.setdefault(source, {}), norm, cost)
@@ -1584,6 +1587,9 @@ class SessionRunner:
     async def _persist_usage(self) -> None:
         if not settings.track_usage:
             return
+        if self._spend_pending:
+            pending, self._spend_pending = self._spend_pending, 0.0
+            await spend.add(self.broker, pending)
         snapshot = dict(self.usage)
         try:
             await self.store.update_session(

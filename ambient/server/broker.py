@@ -58,6 +58,11 @@ class Broker:
                                         socket_timeout=30, health_check_interval=30)
         self._release = self._redis.register_script(_RELEASE_LUA)
 
+    @property
+    def redis(self) -> Optional[aioredis.Redis]:
+        """The shared client, for small cross-worker state (ambient/server/spend.py)."""
+        return self._redis
+
     async def close(self) -> None:
         if self._redis is not None:
             await self._redis.aclose()
