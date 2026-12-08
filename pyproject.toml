@@ -15,6 +15,9 @@ dependencies = [
     "boto3>=1.42.73",
     "fastapi>=0.115",
     "httpx>=0.28",
+    # The SQLite video index (the fallback when Postgres has no pgvector)
+    # scores vectors with it.
+    "numpy>=2.0",
     "pillow>=10",
     "pydantic>=2.12.5",
     "pydantic-settings>=2.13.1",
