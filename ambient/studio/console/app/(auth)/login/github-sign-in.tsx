@@ -4,7 +4,10 @@ import { signInWithGithub } from "../actions";
 const MESSAGES: Record<string, string> = {
   AccessDenied:
     "This GitHub account doesn't have access yet. Ask an admin to add it.",
-  Configuration: "GitHub sign-in isn't set up on this server.",
+  // Auth.js reports any failure on the server this way, not only missing keys.
+  Configuration:
+    "Sign-in failed on the server. The Studio's log has the reason.",
+  NotConfigured: "GitHub sign-in isn't set up on this server.",
 };
 
 // The only way in on a GitHub-only install (STUDIO_ACCESS=github).
@@ -17,7 +20,7 @@ export function GithubSignIn({
 }) {
   const message = configured
     ? error && (MESSAGES[error] ?? "Sign-in failed. Please try again.")
-    : MESSAGES.Configuration;
+    : MESSAGES.NotConfigured;
   return (
     <>
       <h1 className="font-semibold text-2xl tracking-tight">Sign in</h1>
