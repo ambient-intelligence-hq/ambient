@@ -396,6 +396,30 @@ password and restarting rotates it. With the install script, add these to the
 shares the same engine and video library, and login attempts aren't rate limited,
 so use a long random password.
 
+**GitHub mode** signs people in with GitHub only (no guests, no passwords) and
+gives them one of two roles:
+
+```dotenv
+STUDIO_ACCESS=github
+AUTH_GITHUB_ID=<OAuth app client ID>
+AUTH_GITHUB_SECRET=<OAuth app client secret>
+STUDIO_ADMIN_GITHUB_LOGINS=alice,bob
+# Optional: only these logins (and the admins) may sign in.
+STUDIO_GITHUB_ALLOWLIST=carol,dave
+```
+
+Create the OAuth app under GitHub → Settings → Developer settings → OAuth Apps,
+with the callback URL `https://<your studio>/api/auth/callback/github`.
+
+| Role | Who | Can |
+|---|---|---|
+| Member | Anyone who signs in (or only the allow-list, when set) | Browse collections and videos, search, ask the agent |
+| Admin | Logins in `STUDIO_ADMIN_GITHUB_LOGINS` | Everything a member can, plus upload and import videos, create, index and delete collections, pick the agent, change settings |
+
+Roles are read from the environment on every request, so changing the admin
+list takes effect on restart, with no new sign-in. In open and closed mode every
+signed-in user is an admin, as before.
+
 [Caddy](https://caddyserver.com/docs/install) handles TLS automatically.
 `/etc/caddy/Caddyfile`:
 
@@ -476,7 +500,8 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `AGENT_MODEL` | `google/gemini-3.1-pro-preview` | Model that plans and answers (Agent mode) |
 | `LLM_MODEL` | `qwen/qwen3.5-27b` | Video model: watches clips; Fast mode; descriptions |
 | `AGENT_BASE_URL`, `AGENT_API_KEY` | = `LLM_*` | Separate endpoint for the agent model |
-| `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it.** |
+| `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it**: the server refuses to start on a public address with the default. |
+| `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
 | `SERVER_WORKERS` | `1` | Worker processes per container |
@@ -498,7 +523,10 @@ Studio settings:
 | `POSTGRES_URL` | Studio database (created on first start) |
 | `AUTH_SECRET` | Session encryption (`openssl rand -base64 32`) |
 | `ENGINE_URL`, `ENGINE_API_KEY` | How the Studio reaches the engine (server-side only) |
-| `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. Unset = guest sessions |
+| `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. `github` signs in with GitHub only, with member and admin roles. Unset = guest sessions |
+| `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
+| `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |
+| `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |
 | `NEXT_PUBLIC_BASE_PATH` | Serve under a sub-path (build-time) |

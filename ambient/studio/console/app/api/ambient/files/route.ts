@@ -1,22 +1,15 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/app/(auth)/auth";
 import { listFiles, uploadFileStream } from "@/lib/ambient/engine";
-import { isClosedAccess } from "@/lib/constants";
+import { requireRole } from "@/lib/auth-guard";
 
 // This path is excluded from the proxy (see POST below), so both handlers have to
 // check sign-in themselves, including a guest cookie left from before closing.
-async function isSignedIn() {
-  const session = await auth();
-  if (!session?.user) {
-    return false;
-  }
-  return !(isClosedAccess() && session.user.type === "guest");
-}
 
 // GET /api/ambient/files — list videos in the engine.
 export async function GET() {
-  if (!(await isSignedIn())) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const guard = await requireRole("member");
+  if (!guard.ok) {
+    return guard.response;
   }
   try {
     const data = await listFiles();
@@ -29,10 +22,12 @@ export async function GET() {
 // POST /api/ambient/files — upload a video (multipart) to the engine.
 // Excluded from the proxy (see proxy.ts): the proxy would buffer the body in
 // memory and cut it off at 10MB. So sign-in is checked here, and the body is
-// streamed through to the engine untouched.
+// streamed through to the engine untouched. Admins only: an upload adds to the
+// shared library and starts indexing.
 export async function POST(request: Request) {
-  if (!(await isSignedIn())) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const guard = await requireRole("admin");
+  if (!guard.ok) {
+    return guard.response;
   }
   const contentType = request.headers.get("content-type") ?? "";
   if (!contentType.startsWith("multipart/form-data") || !request.body) {

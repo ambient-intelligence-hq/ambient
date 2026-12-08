@@ -46,6 +46,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
+import { useIsAdmin } from "@/hooks/use-role";
 import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -127,8 +128,11 @@ export function CollectionPage({ id }: { id: string }) {
   const rows = videos.data?.data ?? [];
   const cameras = videos.data?.facets.camera?.values.map((x) => x.value) ?? [];
 
+  // Members see the videos and can search and ask; managing the collection
+  // (adding videos, retries, the recipe, imports) is for admins.
+  const isAdmin = useIsAdmin();
   const imports = useSWR<{ data: ImportRecord[] }>(
-    indexPath("imports"),
+    isAdmin ? indexPath("imports") : null,
     indexFetcher,
     { refreshInterval: indexing ? 5000 : 0 }
   );
@@ -204,11 +208,15 @@ export function CollectionPage({ id }: { id: string }) {
       <PageHeader
         actions={
           <>
-            <Button asChild variant="outline">
-              <Link href={`/library/new?collection=${encodeURIComponent(id)}`}>
-                Add videos
-              </Link>
-            </Button>
+            {isAdmin ? (
+              <Button asChild variant="outline">
+                <Link
+                  href={`/library/new?collection=${encodeURIComponent(id)}`}
+                >
+                  Add videos
+                </Link>
+              </Button>
+            ) : null}
             <Button asChild>
               <Link href={`/?collection=${encodeURIComponent(id)}`}>
                 Ask the agent
@@ -236,7 +244,7 @@ export function CollectionPage({ id }: { id: string }) {
             Search
           </Link>
           <TabsTrigger value="recipe">Recipe</TabsTrigger>
-          <TabsTrigger value="imports">Imports</TabsTrigger>
+          {isAdmin ? <TabsTrigger value="imports">Imports</TabsTrigger> : null}
         </TabsList>
 
         <TabsContent className="flex flex-col gap-5" value="videos">
@@ -244,7 +252,7 @@ export function CollectionPage({ id }: { id: string }) {
             <ProgressCard
               cancelImport={running ? cancelImport : undefined}
               collection={c}
-              onRetryFailed={retryFailed}
+              onRetryFailed={isAdmin ? retryFailed : undefined}
               retrying={retrying}
             />
           ) : (
@@ -313,7 +321,7 @@ export function CollectionPage({ id }: { id: string }) {
               <VideosTable
                 loading={videos.isLoading}
                 onOpen={(v) => setOpenId(v.video_id)}
-                onRetry={(v) => retry([v.video_id])}
+                onRetry={isAdmin ? (v) => retry([v.video_id]) : undefined}
                 retrying={retrying}
                 rows={rows}
               />
@@ -363,7 +371,7 @@ export function CollectionPage({ id }: { id: string }) {
 
       <VideoSheet
         onClose={() => setOpenId(null)}
-        onRetry={(v) => retry([v.video_id])}
+        onRetry={isAdmin ? (v) => retry([v.video_id]) : undefined}
         retrying={retrying}
         video={open}
       />
@@ -386,7 +394,7 @@ function ProgressCard({
   cancelImport,
 }: {
   collection: Collection;
-  onRetryFailed: () => void;
+  onRetryFailed?: () => void;
   retrying: boolean;
   cancelImport?: () => void;
 }) {
@@ -448,15 +456,17 @@ function ProgressCard({
         {failed > 0 ? (
           <>
             <Count n={failed} tone="text-bad" word="failed" />
-            <button
-              className="inline-flex items-center gap-1.5 text-text-secondary uppercase underline underline-offset-[3px] hover:text-foreground disabled:opacity-50"
-              disabled={retrying}
-              onClick={onRetryFailed}
-              type="button"
-            >
-              <RotateCcwIcon className="size-3" />
-              Retry failed
-            </button>
+            {onRetryFailed ? (
+              <button
+                className="inline-flex items-center gap-1.5 text-text-secondary uppercase underline underline-offset-[3px] hover:text-foreground disabled:opacity-50"
+                disabled={retrying}
+                onClick={onRetryFailed}
+                type="button"
+              >
+                <RotateCcwIcon className="size-3" />
+                Retry failed
+              </button>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -483,7 +493,7 @@ function VideosTable({
   loading: boolean;
   retrying: boolean;
   onOpen: (v: CollectionVideo) => void;
-  onRetry: (v: CollectionVideo) => void;
+  onRetry?: (v: CollectionVideo) => void;
 }) {
   if (loading && rows.length === 0) {
     return <Skeleton className="h-96 rounded-none" />;
@@ -543,14 +553,16 @@ function VideosTable({
                     {v.index_status === "failed" ? (
                       <div className="mt-1 flex max-w-[440px] flex-wrap items-baseline gap-x-2 font-ds-mono text-[11.5px] text-bad">
                         <span className="line-clamp-2">{errorText(v)}</span>
-                        <button
-                          className="relative z-10 text-text-secondary underline underline-offset-2 hover:text-foreground disabled:opacity-50"
-                          disabled={retrying}
-                          onClick={() => onRetry(v)}
-                          type="button"
-                        >
-                          Retry
-                        </button>
+                        {onRetry ? (
+                          <button
+                            className="relative z-10 text-text-secondary underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                            disabled={retrying}
+                            onClick={() => onRetry(v)}
+                            type="button"
+                          >
+                            Retry
+                          </button>
+                        ) : null}
                       </div>
                     ) : v.index_warnings?.length ? (
                       <div className="mt-1 line-clamp-1 max-w-[440px] font-ds-mono text-[11.5px] text-muted-foreground">

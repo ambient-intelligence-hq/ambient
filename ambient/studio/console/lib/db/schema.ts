@@ -15,6 +15,10 @@ export const user = pgTable("User", {
   createdAt: timestamp("createdAt").notNull().defaultNow(),
   email: varchar("email", { length: 64 }).notNull(),
   emailVerified: boolean("emailVerified").notNull().default(false),
+  // Set for accounts that sign in with GitHub. The id is GitHub's numeric user
+  // id (stable across renames); the login is refreshed at each sign-in.
+  githubId: varchar("githubId", { length: 32 }).unique(),
+  githubLogin: varchar("githubLogin", { length: 64 }),
   id: uuid("id").primaryKey().notNull().defaultRandom(),
   image: text("image"),
   isAnonymous: boolean("isAnonymous").notNull().default(false),

@@ -1,3 +1,4 @@
+import { accessMode } from "./access";
 import { generateDummyPassword } from "./db/utils";
 
 export const isProductionEnvironment = process.env.NODE_ENV === "production";
@@ -10,10 +11,11 @@ export const isTestEnvironment = Boolean(
 
 export const guestRegex = /^guest-\d+$/;
 
-// STUDIO_ACCESS=closed: sign-in is required and there are no guests or public
-// sign-ups. Read at runtime, so the same image serves open and closed installs.
+// True when the install does not hand out guest sessions or public sign-ups
+// (STUDIO_ACCESS=closed or github; see lib/access.ts). Read at runtime, so the
+// same image serves every kind of install.
 export function isClosedAccess(): boolean {
-  return process.env.STUDIO_ACCESS === "closed";
+  return accessMode() !== "open";
 }
 
 // Whether the session cookie for this request is the HTTPS-only

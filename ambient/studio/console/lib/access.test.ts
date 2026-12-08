@@ -1,0 +1,128 @@
+// Unit tests for access modes, roles and which index routes need an admin.
+// Run: pnpm exec tsx --test lib/access.test.ts
+import assert from "node:assert/strict";
+import { afterEach, describe, it } from "node:test";
+import {
+  accessMode,
+  engineKeyProblem,
+  isGithubLoginAllowed,
+  roleFor,
+} from "./access";
+import { roleNeeded } from "./ambient/index-access";
+
+const KEYS = [
+  "STUDIO_ACCESS",
+  "STUDIO_ADMIN_GITHUB_LOGINS",
+  "STUDIO_GITHUB_ALLOWLIST",
+  "ENGINE_API_KEY",
+  "ALLOW_DEFAULT_API_KEY",
+  "NODE_ENV",
+] as const;
+const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+const env = process.env as Record<string, string | undefined>;
+// Assigning undefined would store the string "undefined" in process.env.
+const unset = (key: string) => Reflect.deleteProperty(env, key);
+
+afterEach(() => {
+  for (const k of KEYS) {
+    if (saved[k] === undefined) {
+      unset(k);
+    } else {
+      env[k] = saved[k];
+    }
+  }
+});
+
+describe("access mode", () => {
+  it("is open unless set to closed or github", () => {
+    unset("STUDIO_ACCESS");
+    assert.equal(accessMode(), "open");
+    env.STUDIO_ACCESS = "something";
+    assert.equal(accessMode(), "open");
+    env.STUDIO_ACCESS = "closed";
+    assert.equal(accessMode(), "closed");
+    env.STUDIO_ACCESS = "github";
+    assert.equal(accessMode(), "github");
+  });
+});
+
+describe("roles", () => {
+  it("open and closed installs have one trust level", () => {
+    unset("STUDIO_ACCESS");
+    assert.equal(roleFor(undefined), "admin");
+    env.STUDIO_ACCESS = "closed";
+    assert.equal(roleFor(undefined), "admin");
+  });
+
+  it("github installs make only listed logins admins", () => {
+    env.STUDIO_ACCESS = "github";
+    env.STUDIO_ADMIN_GITHUB_LOGINS = "Alice, bob";
+    assert.equal(roleFor("alice"), "admin");
+    assert.equal(roleFor("BOB"), "admin");
+    assert.equal(roleFor("carol"), "member");
+    assert.equal(roleFor(undefined), "member");
+    unset("STUDIO_ADMIN_GITHUB_LOGINS");
+    assert.equal(roleFor("alice"), "member");
+  });
+});
+
+describe("github allow-list", () => {
+  it("lets anyone in when unset", () => {
+    unset("STUDIO_GITHUB_ALLOWLIST");
+    assert.equal(isGithubLoginAllowed("anyone"), true);
+  });
+
+  it("limits sign-in to listed logins and admins", () => {
+    env.STUDIO_GITHUB_ALLOWLIST = "carol";
+    env.STUDIO_ADMIN_GITHUB_LOGINS = "alice";
+    assert.equal(isGithubLoginAllowed("Carol"), true);
+    assert.equal(isGithubLoginAllowed("alice"), true);
+    assert.equal(isGithubLoginAllowed("mallory"), false);
+  });
+});
+
+describe("index routes", () => {
+  it("members may read and search", () => {
+    assert.equal(roleNeeded("GET", "collections"), "member");
+    assert.equal(roleNeeded("GET", "collections/col_1/videos"), "member");
+    assert.equal(roleNeeded("GET", "files/f_1/transcript"), "member");
+    assert.equal(roleNeeded("POST", "search"), "member");
+  });
+
+  it("anything that changes the library or spends money needs an admin", () => {
+    assert.equal(roleNeeded("POST", "collections"), "admin");
+    assert.equal(roleNeeded("PATCH", "collections/col_1"), "admin");
+    assert.equal(roleNeeded("POST", "collections/col_1/reindex"), "admin");
+    assert.equal(roleNeeded("POST", "imports"), "admin");
+    assert.equal(roleNeeded("POST", "imports/estimate"), "admin");
+    assert.equal(roleNeeded("POST", "imports/imp_1/cancel"), "admin");
+    assert.equal(roleNeeded("GET", "imports"), "admin");
+    assert.equal(roleNeeded("DELETE", "collections/col_1"), "admin");
+  });
+});
+
+describe("engine key", () => {
+  it("is only checked in production", () => {
+    env.NODE_ENV = "development";
+    unset("ENGINE_API_KEY");
+    assert.equal(engineKeyProblem(), null);
+  });
+
+  it("refuses a missing or default key in production", () => {
+    env.NODE_ENV = "production";
+    unset("ALLOW_DEFAULT_API_KEY");
+    unset("ENGINE_API_KEY");
+    assert.match(engineKeyProblem() ?? "", /ENGINE_API_KEY/);
+    env.ENGINE_API_KEY = "dev-token";
+    assert.match(engineKeyProblem() ?? "", /ENGINE_API_KEY/);
+    env.ENGINE_API_KEY = "a-long-random-value";
+    assert.equal(engineKeyProblem(), null);
+  });
+
+  it("allows the default key when opted in", () => {
+    env.NODE_ENV = "production";
+    env.ENGINE_API_KEY = "dev-token";
+    env.ALLOW_DEFAULT_API_KEY = "1";
+    assert.equal(engineKeyProblem(), null);
+  });
+});

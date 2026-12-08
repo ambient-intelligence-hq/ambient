@@ -1,6 +1,11 @@
 "use client";
 
-import { BotIcon, CheckIcon, ChevronDownIcon, SettingsIcon } from "lucide-react";
+import {
+  BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  SettingsIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,6 +15,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useIsAdmin } from "@/hooks/use-role";
 import { setActiveAgentDefId, useAgentDefs } from "@/lib/ai/agent-defs";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +24,12 @@ import { cn } from "@/lib/utils";
 // (setActiveAgentDefId persists it, and it's the default next session).
 export function AgentSelector() {
   const { defs, activeId, active } = useAgentDefs();
+  // Custom agents (own model, prompt, endpoint) are for admins; everyone else
+  // runs the default agent, and the server ignores any definition they send.
+  const isAdmin = useIsAdmin();
+  if (!isAdmin) {
+    return null;
+  }
 
   return (
     <DropdownMenu>

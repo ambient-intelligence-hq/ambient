@@ -58,6 +58,43 @@ export async function createUser(email: string, password: string) {
   }
 }
 
+// Find or create the account for a GitHub sign-in, keyed by GitHub's numeric id.
+export async function upsertGithubUser({
+  githubId,
+  login,
+  email,
+  name,
+  image,
+}: {
+  githubId: string;
+  login: string;
+  email?: string | null;
+  name?: string | null;
+  image?: string | null;
+}) {
+  // The email column is required and 64 characters wide; GitHub emails can be
+  // hidden or longer, so fall back to the account's noreply address.
+  const fallback = `${login}@users.noreply.github.com`.slice(-64);
+  const safeEmail = email && email.length <= 64 ? email : fallback;
+  const values = {
+    email: safeEmail,
+    githubLogin: login,
+    image: image ?? null,
+    name: name ?? login,
+    updatedAt: new Date(),
+  };
+  try {
+    const [row] = await db
+      .insert(user)
+      .values({ ...values, emailVerified: Boolean(email), githubId })
+      .onConflictDoUpdate({ set: values, target: user.githubId })
+      .returning({ email: user.email, id: user.id });
+    return row;
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", { cause: error });
+  }
+}
+
 export async function createGuestUser() {
   const email = `guest-${Date.now()}`;
   const password = generateHashedPassword(generateUUID());

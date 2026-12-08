@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
+import { adminPageFallback, roleFor } from "./lib/access";
 import { guestRegex, isClosedAccess, isSecureRequest } from "./lib/constants";
 
 export async function proxy(request: NextRequest) {
@@ -44,6 +45,16 @@ export async function proxy(request: NextRequest) {
 
   if (token && !isGuest && ["/login", "/register"].includes(pathname)) {
     return NextResponse.redirect(new URL(`${base}/`, request.url));
+  }
+
+  // Admin-only pages get a real redirect here. The pages check the role again,
+  // but from inside a streamed render, where a redirect arrives as a 200.
+  const fallback = adminPageFallback(pathname);
+  if (
+    fallback &&
+    roleFor(token.githubLogin as string | undefined) !== "admin"
+  ) {
+    return NextResponse.redirect(new URL(`${base}${fallback}`, request.url));
   }
 
   return NextResponse.next();
