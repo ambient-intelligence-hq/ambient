@@ -216,3 +216,27 @@ Tools: `search_moments`, `inspect_moment`, `get_frames`, `get_transcript`,
 - Uploads still run the old description job alongside the index job; the index
   summary fills `description` only when none exists.
 - Transcription chunking for audio over 24 MB is not built.
+
+## Importing an open dataset
+
+`datasets/open_datasets.json` lists the open datasets worth importing, with the
+licence, attribution, source and sample questions each collection should carry.
+`scripts/import_open_dataset.py` uses it against a running engine
+(`AMBIENT_URL`, `AMBIENT_API_KEY`). Run it from a workstation pointed at the
+engine you want the videos in.
+
+```bash
+uv run python scripts/import_open_dataset.py list
+# What it would bring in and cost. Saves nothing, costs nothing.
+uv run python scripts/import_open_dataset.py estimate comma2k19 --uri file:///data/comma2k19
+# Start it. The engine refuses when its estimate is over the cap.
+uv run python scripts/import_open_dataset.py import comma2k19 --uri file:///data/comma2k19 --max-cost-usd 20
+uv run python scripts/import_open_dataset.py status comma2k19
+# After checking search results and the licence:
+uv run python scripts/import_open_dataset.py publish comma2k19 --checked
+```
+
+The collection is created private. `publish` refuses while videos are still
+indexing or have failed, when nothing was indexed, when no licence is recorded,
+and without `--checked`. Try a small `--limit` first to see the real cost per
+hour before a full import.
