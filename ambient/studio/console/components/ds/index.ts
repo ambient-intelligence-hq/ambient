@@ -5,3 +5,4 @@ export { CornerBox } from "./corner-box";
 export { Eyebrow } from "./eyebrow";
 export { SpecList } from "./spec-list";
 export { type StatusTone, StatusPill } from "./status-pill";
+export { thumbPath, thumbTime, VideoThumb } from "./video-thumb";

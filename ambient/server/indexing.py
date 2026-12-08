@@ -17,6 +17,7 @@ from ambient.index.registry import collection_index, resolve_collection, resolve
 from ambient.index.store.base import new_id, now
 from ambient.index.types import IndexConfig, error_text
 from ambient.server.store import Store
+from ambient.server import thumbnails
 from ambient.server.video_store import upload_source
 
 log = logging.getLogger(__name__)
@@ -89,6 +90,9 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
             await pipeline.run(video_id, cfg, collection_id=(collection or {}).get("id"),
                                meta=rec.get("metadata") or {}, duration_s=rec.get("duration"),
                                context=context)
+            if settings.index_thumbnails:
+                spans = [(s.start, s.end) for s in await index.list_segments(video_id, level=0)]
+                await thumbnails.prewarm(video_id, spans, (await store.get_file(video_id) or {}).get("duration"))
         finally:
             if token is not None:
                 from ambient.tools.video_backend import current_media_box
@@ -273,6 +277,7 @@ class ImportRunner:
                 }
                 if existing:
                     await self.index.delete_video(vid)
+                    await thumbnails.remove_all(vid)   # the source may have changed
                 await self.store.put_file(file_rec)
                 await self.ingest.enqueue(vid, job="index")
                 counts["queued"] += 1

@@ -87,7 +87,8 @@ export async function proxy(request: NextRequest) {
 // the visitor pages, and the read-only calls those pages make. The routes
 // behind them ask the engine for public collections only.
 const INDEX_API = "/api/ambient/index/";
-const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/content$/;
+// A video's bytes and its still images.
+const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/(content|thumbnail)$/;
 
 function isVisitorRequest(method: string, pathname: string): boolean {
   if (

@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     # Copy imported videos to object storage when a bucket is configured, so
     # any replica (and the browser) can read them.
     import_store_sources: bool = True
+    # Still images written at index time: a poster per video and a thumbnail per
+    # segment (see ambient/server/thumbnails.py).
+    index_thumbnails: bool = True
+    thumbnail_max_dim: int = 480
+    thumbnail_max_per_video: int = 400
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
 

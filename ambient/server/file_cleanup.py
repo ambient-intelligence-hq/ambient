@@ -7,7 +7,8 @@ object storage. ``purge_file`` removes the rest:
   returning it;
 - the engine's own copy under ``VIDEO_FOLDER`` (a link made by an import is
   removed, the file it points at is not; nothing outside that folder is touched);
-- the engine's copy in object storage (keys under ``S3_VIDEO_BASE_KEY`` only).
+- the engine's copy in object storage (keys under ``S3_VIDEO_BASE_KEY`` only);
+- its poster and thumbnails.
 
 Each step is best-effort: a failure is logged and the rest still runs.
 """
@@ -57,7 +58,7 @@ def _remove_object(key: Optional[str]) -> bool:
 async def purge_file(index: Any, rec: dict) -> dict:
     """Remove everything kept for a deleted file row. Returns what was removed."""
     video_id = rec.get("video_id") or rec.get("id")
-    removed = {"index": False, "local": False, "object": False}
+    removed = {"index": False, "local": False, "object": False, "thumbnails": False}
     if index is not None and video_id:
         try:
             await index.delete_video(video_id)
@@ -66,4 +67,7 @@ async def purge_file(index: Any, rec: dict) -> dict:
             log.exception("could not remove %s from the index", video_id)
     removed["local"] = _remove_local(rec.get("local_path"))
     removed["object"] = await asyncio.to_thread(_remove_object, rec.get("r2_key"))
+    if video_id:
+        from ambient.server import thumbnails
+        removed["thumbnails"] = await thumbnails.remove_all(video_id)
     return removed

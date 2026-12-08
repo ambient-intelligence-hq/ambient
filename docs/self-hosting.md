@@ -352,7 +352,8 @@ AWS_SECRET_ACCESS_KEY=...
 - Any S3-compatible store with SigV4. Cloudflare R2 is the tested path (no
   egress fees, which matters for video). For AWS S3, use the regional endpoint
   (`https://s3.<region>.amazonaws.com`) and set `AWS_DEFAULT_REGION`.
-- Layout: `videos/<video_id>.mp4` (sources), `<video_id>/tiles/…` (pre-cut
+- Layout: `videos/<video_id>.mp4` (sources), `thumbs/<video_id>/…` (posters
+  and thumbnails), `<video_id>/tiles/…` (pre-cut
   clips), `artifacts/<video_id>/…` (files the agent exports, shared as presigned
   links valid for `ARTIFACT_URL_TTL_SECONDS`, default 7 days),
   `session-media/<session_id>/…` (clips and frames kept for resuming sessions).
@@ -371,6 +372,12 @@ AWS_SECRET_ACCESS_KEY=...
   served from it with plain, cacheable URLs; private collections keep signed
   URLs. Anything reachable under that base can be fetched by whoever knows its
   key, so point it only at storage you are willing to expose that way.
+- **Posters and thumbnails.** Indexing writes one poster per video and one
+  thumbnail per segment (`thumbs/<video_id>/…` in the bucket, or
+  `VIDEO_FOLDER/.thumbs/` without one). `GET /v1/files/{id}/thumbnail?t=`
+  serves them, and search results say which one belongs to each moment
+  (`thumbnail_url`), so a results page loads small images and no video. A
+  video indexed before this gets its images the first time they are asked for.
 - The engine no longer reads its key from the URL (`?api_key=`): send
   `x-api-key` or `Authorization: Bearer`.
 - With `inprocess`, S3 is optional: videos are always kept in the engine's
@@ -601,6 +608,9 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `MEDIA_PUBLIC_BASE` | unset | Base URL of a public bucket or CDN; videos in public collections are served from it |
 | `MEDIA_URL_TTL_SECONDS` | `3600` | How long a signed video URL stays valid |
 | `IMPORT_STORE_SOURCES` | `true` | Copy imported videos to the bucket when one is configured |
+| `INDEX_THUMBNAILS` | `true` | Write a poster and per-segment thumbnails when indexing |
+| `THUMBNAIL_MAX_DIM` | `480` | Longest side of those images, in pixels |
+| `THUMBNAIL_MAX_PER_VIDEO` | `400` | Most thumbnails written per video at index time (the rest are made when asked for) |
 | `USAGE_LOG` | `true` | Keep one row per search and question in `usage_events` |
 | `USAGE_LOG_QUERIES` | `true` | Store the query text in those rows |
 | `SESSION_IDLE_TTL_SECONDS` | `1800` | Stop a chat's sandbox and drop it from memory after this long without activity. `0` turns it off |

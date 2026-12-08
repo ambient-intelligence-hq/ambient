@@ -17,6 +17,7 @@ import {
   Eyebrow,
   SpecList,
   StatusPill,
+  VideoThumb,
 } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -45,9 +46,6 @@ import {
   sourceLabel,
 } from "./labels";
 import { PageHeader, PromptField } from "./page-header";
-
-const contentPath = (id: string) =>
-  `${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/api/ambient/files/${encodeURIComponent(id)}/content`;
 
 // Library: every collection with its indexing state, recipe and a peek at its
 // videos, plus the recent bulk imports. Polls while anything is still indexing.
@@ -305,14 +303,7 @@ function Thumbnails({ videos }: { videos: CollectionVideo[] }) {
             key={v?.video_id ?? i}
           >
             {v ? (
-              <video
-                className="size-full object-cover"
-                muted
-                playsInline
-                preload="metadata"
-                src={`${contentPath(v.video_id)}#t=1`}
-                tabIndex={-1}
-              />
+              <VideoThumb videoId={v.video_id} />
             ) : null}
             {camera === undefined || camera === null ? null : (
               <span className="dark absolute bottom-1 left-1 max-w-[calc(100%-8px)] truncate rounded-[3px] bg-media/70 px-1 font-ds-mono text-[10px] text-foreground">

@@ -2,11 +2,11 @@
 
 import { CheckIcon, PlayIcon, PlusIcon } from "lucide-react";
 import { memo, useCallback } from "react";
-import { Chip, Eyebrow } from "@/components/ds";
+import { Chip, Eyebrow, VideoThumb } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import type { Moment } from "@/lib/ambient/index-types";
 import { cn } from "@/lib/utils";
-import { contentPath, fmtSpan, uniqueLabel } from "./clip";
+import { fmtSpan, uniqueLabel } from "./clip";
 
 // Ranking signals as a short line: which retrievers found it and where.
 function whyLine(m: Moment): string {
@@ -26,11 +26,6 @@ function whyLine(m: Moment): string {
   parts.push(`score ${m.score.toFixed(4)}`);
   return parts.join(" · ");
 }
-
-// The thumbnail frame: just inside the moment, since many recordings open on a
-// black frame at exactly 0:00.
-const thumbTime = (m: Moment) =>
-  (m.start + Math.min(0.5, (m.end - m.start) / 2)).toFixed(2);
 
 function PureResultCard({
   moment: m,
@@ -73,14 +68,7 @@ function PureResultCard({
         aria-hidden="true"
         className="relative h-[112px] w-[168px] shrink-0 overflow-hidden rounded-sm bg-media"
       >
-        <video
-          className="size-full object-cover"
-          muted
-          playsInline
-          preload="metadata"
-          src={`${contentPath(m.video_id)}#t=${thumbTime(m)}`}
-          tabIndex={-1}
-        />
+        <VideoThumb end={m.end} start={m.start} videoId={m.video_id} />
         <span className="dark absolute top-1.5 left-1.5 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
           #{rank}
           {md.camera ? ` · ${String(md.camera)}` : ""}
