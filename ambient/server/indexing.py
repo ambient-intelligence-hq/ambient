@@ -353,6 +353,21 @@ class ImportRunner:
     async def _queue_all(self, import_id: str, connector, refs, collection: dict, body: dict) -> None:
         override = body.get("index") or {}
         extra_meta = body.get("metadata") or {}
+        # One file can take longer than the lock lasts (a large download or
+        # upload), so the lock is also renewed on a timer while this runs.
+        keeper = asyncio.create_task(self._keep_lock(import_id), name=f"import-lock-{import_id}")
+        try:
+            await self._queue_refs(import_id, connector, refs, collection, override, extra_meta)
+        finally:
+            keeper.cancel()
+
+    async def _keep_lock(self, import_id: str) -> None:
+        while True:
+            await asyncio.sleep(_IMPORT_LOCK_SECONDS / 4)
+            await self._hold(import_id)
+
+    async def _queue_refs(self, import_id: str, connector, refs, collection: dict, override: dict,
+                          extra_meta: dict) -> None:
         counts = {"skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0, "failed_to_queue": 0}
         errors: list[dict] = []
         for n, ref in enumerate(refs):

@@ -565,6 +565,19 @@ test("a question that is refused or fails is not charged", async () => {
   assert.deepEqual(env.refunded, ["question:fast"]);
 });
 
+test("a question that runs out of time stays counted", async () => {
+  const env = fake({
+    ask: () =>
+      Promise.reject(
+        Object.assign(new Error("timed out"), { name: "TimeoutError" })
+      ),
+  });
+  const out = await run("analyze_video", { question: "q", video_id: "v" }, env);
+  assert.equal(out.isError, true);
+  assert.match(textOf(out), /did not finish in time/);
+  assert.deepEqual(env.refunded, []);
+});
+
 test("report_result records the answer and whether it was found", async () => {
   const out = await run(
     "report_result",

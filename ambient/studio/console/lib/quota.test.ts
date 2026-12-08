@@ -22,6 +22,7 @@ const KEYS = [
   "QUOTA_COLLECTION_PER_DAY",
   "QUOTA_SEARCH_PER_MINUTE",
   "QUOTA_IP_HEADER",
+  "QUOTA_TRUSTED_PROXIES",
 ];
 const env = process.env as Record<string, string | undefined>;
 afterEach(() => {
@@ -145,7 +146,13 @@ describe("who is counted", () => {
       "cf-connecting-ip": "9.9.9.9",
       "x-forwarded-for": "1.2.3.4, 10.0.0.1",
     });
+    // The last entry is the one the proxy added; earlier ones the caller sent.
+    assert.equal(clientIp(h), "10.0.0.1");
+    env.QUOTA_TRUSTED_PROXIES = "2";
     assert.equal(clientIp(h), "1.2.3.4");
+    env.QUOTA_TRUSTED_PROXIES = "5";
+    assert.equal(clientIp(h), "1.2.3.4");
+    Reflect.deleteProperty(env, "QUOTA_TRUSTED_PROXIES");
     env.QUOTA_IP_HEADER = "CF-Connecting-IP";
     assert.equal(clientIp(h), "9.9.9.9");
     assert.equal(clientIp(new Headers()), null);

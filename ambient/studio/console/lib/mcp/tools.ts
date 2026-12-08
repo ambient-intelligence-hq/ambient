@@ -667,6 +667,14 @@ async function ask(
       mode,
     });
   } catch (error) {
+    // Out of time: the question did start and the engine is still working on
+    // it, so it stays counted. Anything else never produced an answer.
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return fail(
+        "The agent did not finish in time. The question was counted. Ask something narrower, or use fast mode.",
+        "timeout"
+      );
+    }
     await taken.refund();
     return engineFailure(error);
   }

@@ -13,6 +13,7 @@ import base64
 import logging
 import os
 import shutil
+import time
 from collections import OrderedDict
 from typing import Any, Iterable, Optional
 
@@ -22,8 +23,12 @@ from ambient.index import media
 log = logging.getLogger(__name__)
 
 BASE_KEY = "thumbs"
-_known: "OrderedDict[str, bool]" = OrderedDict()   # object keys seen to exist
+# Object keys seen to exist -> when. Each worker keeps its own, and another
+# worker may delete the object (re-import, delete), so an entry is believed
+# only for a while.
+_known: "OrderedDict[str, float]" = OrderedDict()
 _KNOWN_MAX = 50_000
+_KNOWN_SECONDS = 300.0
 
 
 def thumb_time(start: float, end: float) -> float:
@@ -61,7 +66,7 @@ def _s3():
 
 
 def _remember(key: str) -> None:
-    _known[key] = True
+    _known[key] = time.monotonic()
     _known.move_to_end(key)
     while len(_known) > _KNOWN_MAX:
         _known.popitem(last=False)
@@ -91,21 +96,24 @@ def _write_local(path: str, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-async def _exists(video_id: str, t: float) -> bool:
+async def _exists(video_id: str, t: float, fresh: bool = False) -> bool:
+    """``fresh`` asks storage even when this worker remembers the object."""
     if not in_bucket():
         return os.path.exists(_local_path(video_id, t))
     key = object_key(video_id, t)
-    if key in _known:
+    seen = _known.get(key)
+    if seen is not None and not fresh and time.monotonic() - seen < _KNOWN_SECONDS:
         return True
+    _known.pop(key, None)
     if await asyncio.to_thread(lambda: _s3().object_exists(key)):
         _remember(key)
         return True
     return False
 
 
-async def ensure(video_id: str, t: float, duration: Optional[float] = None) -> bool:
+async def ensure(video_id: str, t: float, duration: Optional[float] = None, fresh: bool = False) -> bool:
     """Make sure the thumbnail at ``t`` is stored. True when this call made it."""
-    if await _exists(video_id, t):
+    if await _exists(video_id, t, fresh=fresh):
         return False
     data = await render(video_id, t, duration)
     if in_bucket():
@@ -139,7 +147,9 @@ async def prewarm(video_id: str, spans: Iterable[tuple[float, float]], duration:
         nonlocal made
         async with gate:
             try:
-                new = await ensure(video_id, t, duration)
+                # Indexing follows a delete or re-import, maybe done by another
+                # worker: don't trust what this one remembers.
+                new = await ensure(video_id, t, duration, fresh=True)
                 made += int(new)
             except Exception as exc:  # noqa: BLE001 - thumbnails never fail indexing
                 log.warning("thumbnail %s@%.1f failed: %s", video_id, t, exc)

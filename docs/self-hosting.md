@@ -460,8 +460,11 @@ A question counts against one of the first three only. Past a limit the Studio
 answers `429` with a `Retry-After` header and says which limit ran out and when
 it resets; the chat shows members what they have left. Visitors are counted by
 address, read from the header named in `QUOTA_IP_HEADER` (default
-`x-forwarded-for`; behind Cloudflare set `cf-connecting-ip`). If that header is
-missing, all visitors share one count. Counts live in the Studio's database.
+`x-forwarded-for`; behind Cloudflare set `cf-connecting-ip`). In a list of
+addresses the last one is used, since that is the one your proxy added and the
+rest are the caller's own claim; with more than one proxy in front, set
+`QUOTA_TRUSTED_PROXIES` to how many. If the header is missing, all visitors
+share one count. Counts live in the Studio's database.
 
 Roles are read from the environment on every request, so changing the admin
 list takes effect on restart, with no new sign-in. In open and closed mode every

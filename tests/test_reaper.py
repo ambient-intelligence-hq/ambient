@@ -175,7 +175,10 @@ class SandboxRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self._boxes():
             await r.attach_sandbox({"backend": "e2b", "id": None, "status": "stopped"})
         self.assertEqual(r.sandbox_id, "box_new_1")
-        self.assertEqual(store.sessions["ses_a"]["sandbox"], {"backend": "e2b", "id": "box_new_1", "status": "ready"})
+        sandbox = dict(store.sessions["ses_a"]["sandbox"])
+        # The hard lifetime counts from when this sandbox started.
+        self.assertRegex(sandbox.pop("started_at"), r"^\d{4}-\d\d-\d\dT[\d:.]+Z$")
+        self.assertEqual(sandbox, {"backend": "e2b", "id": "box_new_1", "status": "ready"})
 
     async def test_a_sandbox_that_cannot_be_reached_is_replaced(self):
         store = Store([_session("ses_a", "box_old")])

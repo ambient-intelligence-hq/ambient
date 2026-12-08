@@ -37,16 +37,34 @@ def _matches(entry: str, host: str, port: Optional[int]) -> bool:
     return host == want_host and (want_port is None or want_port == port)
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _origin(url: str) -> tuple[str, Optional[int]]:
+    """Host and the port actually connected to (the scheme's default when none is written)."""
+    parts = urlsplit(url if "//" in url else f"//{url}")
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return (parts.hostname or "").lower(), port or _DEFAULT_PORTS.get(parts.scheme.lower())
+
+
 def allowed(base_url: str) -> bool:
     parts = urlsplit(base_url)
-    host, port = (parts.hostname or "").lower(), parts.port
+    try:
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:      # a port that is not a number
+        return False
     if parts.scheme not in ("http", "https") or not host:
         return False
     entries = _entries()
     if "*" in entries:
         return True
+    # The engine's own endpoints: the same host on the same port, not every
+    # service that happens to run on that host.
     own = [u for u in (settings.llm_base_url, settings.agent_base_url) if u]
-    if any(_host_port(u)[0] == host for u in own):
+    if any(_origin(u) == _origin(base_url) for u in own):
         return True
     return any(_matches(e, host, port) for e in entries)
 

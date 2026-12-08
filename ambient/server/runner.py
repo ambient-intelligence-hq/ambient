@@ -21,6 +21,7 @@ import json
 import time
 import uuid
 import os
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from ambient.config import settings
@@ -454,9 +455,13 @@ class SessionRunner:
         self._dispatcher.media_box = box
         self.sandbox_id = box.id
         self._sandbox_ready.set()
+        # The reaper's hard lifetime counts from here, not from the session's creation.
+        started_at = (datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                      .replace("+00:00", "Z"))
         try:
             await self.store.update_session(self.session_id, lambda r: {
-                **r, "sandbox": {**(r.get("sandbox") or {}), "id": box.id, "status": "ready"}})
+                **r, "sandbox": {**(r.get("sandbox") or {}), "id": box.id, "status": "ready",
+                                 "started_at": started_at}})
         except KeyError:
             pass
 
@@ -617,6 +622,7 @@ class SessionRunner:
             self.messages.append({"role": "user", "content": [{"type": "text", "text": content}]})
             await self.store.save_messages(self.session_id, self.messages)
             self._run_task = asyncio.create_task(self._run_fast(model), name=f"fast-{self.session_id}")
+            self._keep_slots_alive(self._run_task)
             return
 
         text = content
@@ -638,6 +644,13 @@ class SessionRunner:
         # this run is interrupted before producing an assistant turn.
         await self.store.save_messages(self.session_id, self.messages)
         self._run_task = asyncio.create_task(self._run_until_done(model), name=f"run-{self.session_id}")
+        self._keep_slots_alive(self._run_task)
+
+    def _keep_slots_alive(self, run_task: asyncio.Task) -> None:
+        """Renew this run's concurrency slots on a timer for as long as it runs."""
+        keeper = asyncio.create_task(concurrency.keep_alive(self.broker, self.session_id),
+                                     name=f"slots-{self.session_id}")
+        run_task.add_done_callback(lambda _t: keeper.cancel())
 
     def is_running(self) -> bool:
         return self._run_task is not None and not self._run_task.done()
@@ -1637,7 +1650,7 @@ class SessionRunner:
     ) -> None:
         """Attribute one LLM request's usage to the session totals and emit a
         `span.model_request_end` event carrying its per-request token usage."""
-        if not settings.track_usage or not raw_usage:
+        if not raw_usage:
             return
         norm = normalize_usage(raw_usage)
         # Prefer the provider-reported cost (OpenRouter returns actual USD in the
@@ -1645,9 +1658,12 @@ class SessionRunner:
         cost = norm.pop("cost", None)
         if cost is None:
             cost = estimate_cost(model, norm)
+        # The daily spend cap counts every request, whether or not usage is tracked.
+        self._spend_pending += float(cost or 0)
+        if not settings.track_usage:
+            return
         # Totals.
         _add_usage_bucket(self.usage, norm, cost)
-        self._spend_pending += float(cost or 0)
         # Rollups by source (agent / tool:<name>) and by model.
         by_source = self.usage.setdefault("by_source", {})
         _add_usage_bucket(by_source.setdefault(source, {}), norm, cost)
@@ -1664,11 +1680,11 @@ class SessionRunner:
         })
 
     async def _persist_usage(self) -> None:
-        if not settings.track_usage:
-            return
         if self._spend_pending:
             pending, self._spend_pending = self._spend_pending, 0.0
             await spend.add(self.broker, pending)
+        if not settings.track_usage:
+            return
         snapshot = dict(self.usage)
         try:
             await self.store.update_session(

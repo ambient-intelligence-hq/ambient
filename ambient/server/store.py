@@ -227,14 +227,16 @@ class Store:
     async def list_sessions_with_idle_sandbox(self, idle_cutoff: Optional[str], hard_cutoff: Optional[str],
                                               limit: int = 200) -> list[dict[str, Any]]:
         """Sessions that still hold an e2b sandbox, are not running, and were last
-        touched before ``idle_cutoff`` or created before ``hard_cutoff`` (for the
-        reaper). Cutoffs are ISO-8601 UTC strings; None skips that test."""
+        touched before ``idle_cutoff`` or whose sandbox was started before
+        ``hard_cutoff`` (for the reaper). A sandbox with no recorded start time
+        counts from the session's creation. Cutoffs are ISO-8601 UTC strings;
+        None skips that test."""
         rows = await self._pool.fetch(
             "SELECT payload_json FROM sessions "
             "WHERE payload_json->'sandbox'->>'backend' = 'e2b' "
             "AND payload_json->'sandbox'->>'id' IS NOT NULL "
             "AND status <> 'running' "
-            "AND (($1::text IS NOT NULL AND updated_at < $1) OR ($2::text IS NOT NULL AND created_at < $2)) "
+            "AND (($1::text IS NOT NULL AND updated_at < $1) OR ($2::text IS NOT NULL AND COALESCE(payload_json->'sandbox'->>'started_at', created_at) < $2)) "
             "ORDER BY updated_at ASC LIMIT $3",
             idle_cutoff, hard_cutoff, limit,
         )
