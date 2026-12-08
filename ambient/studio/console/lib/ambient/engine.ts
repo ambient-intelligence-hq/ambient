@@ -6,6 +6,7 @@
 
 import type {
   Collection,
+  CollectionDetails,
   CollectionVideosPage,
   CollectionVideosQuery,
   EstimateRequest,
@@ -29,15 +30,44 @@ function headers(extra: Record<string, string> = {}): Record<string, string> {
   return { "x-api-key": ENGINE_API_KEY, ...extra };
 }
 
-async function json(method: string, path: string, body?: unknown) {
+// "public" makes the engine answer as it would to someone who is not an admin:
+// only public collections and their videos, and no changes. Pass it on every
+// call made for a member with ids that came from the browser (see
+// engineScopeFor in lib/auth-guard.ts). Leave it out for admins.
+export type EngineScope = "public" | undefined;
+const scoped = (scope: EngineScope): Record<string, string> =>
+  scope ? { "x-ambient-scope": scope } : {};
+
+// The engine's HTTP status travels on the error, so a route can tell a 404
+// (not there, or not visible in this scope) from the engine being down.
+export class EngineError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function json(
+  method: string,
+  path: string,
+  body?: unknown,
+  scope?: EngineScope
+) {
   const res = await fetch(`${ENGINE_URL}/v1${path}`, {
     method,
-    headers: body ? headers({ "content-type": "application/json" }) : headers(),
+    headers: headers({
+      ...(body ? { "content-type": "application/json" } : {}),
+      ...scoped(scope),
+    }),
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
   if (!res.ok) {
-    throw new Error(`engine ${method} ${path} -> ${res.status}: ${(await res.text()).slice(0, 300)}`);
+    throw new EngineError(
+      res.status,
+      `engine ${method} ${path} -> ${res.status}: ${(await res.text()).slice(0, 300)}`
+    );
   }
   return res.status === 204 ? null : res.json();
 }
@@ -72,7 +102,8 @@ export interface EngineSession {
 }
 
 // ---- files -----------------------------------------------------------------
-export const listFiles = (): Promise<{ data: EngineFile[] }> => json("GET", "/files");
+export const listFiles = (scope?: EngineScope): Promise<{ data: EngineFile[] }> =>
+  json("GET", "/files", undefined, scope);
 export const getFile = (id: string): Promise<EngineFile> => json("GET", `/files/${id}`);
 export const deleteFile = (id: string) => json("DELETE", `/files/${id}`);
 
@@ -134,15 +165,18 @@ export const listCollections = (): Promise<{ data: Collection[] }> =>
   json("GET", "/collections");
 export const getCollection = (id: string): Promise<Collection> =>
   json("GET", `/collections/${seg(id)}`);
-export const createCollection = (body: {
-  name: string;
-  index?: IndexRecipe;
-}): Promise<Collection> => json("POST", "/collections", body);
+export const createCollection = (
+  body: { name: string; index?: IndexRecipe } & CollectionDetails
+): Promise<Collection> => json("POST", "/collections", body);
 // Changing a pinned recipe key (segmenter, embedding model, …) on a collection
 // with videos needs `reindex: true`; the engine answers 409 otherwise.
 export const updateCollection = (
   id: string,
-  body: { name?: string; index?: IndexRecipe; reindex?: boolean }
+  body: {
+    name?: string;
+    index?: IndexRecipe;
+    reindex?: boolean;
+  } & CollectionDetails
 ): Promise<Collection> => json("PATCH", `/collections/${seg(id)}`, body);
 export const reindexCollection = (
   id: string,
@@ -188,11 +222,15 @@ export const getFileTranscript = (
 export function engineFetch(
   method: string,
   pathAndQuery: string,
-  body?: string
+  body?: string,
+  scope?: EngineScope
 ): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1${pathAndQuery}`, {
     method,
-    headers: body ? headers({ "content-type": "application/json" }) : headers(),
+    headers: headers({
+      ...(body ? { "content-type": "application/json" } : {}),
+      ...scoped(scope),
+    }),
     body,
     cache: "no-store",
   });
@@ -249,7 +287,8 @@ export function createAgent(cfg: {
 export function createSession(
   scope: string | SessionScope,
   mode: "agent" | "fast" = "agent",
-  agentId?: string
+  agentId?: string,
+  engineScope?: EngineScope
 ): Promise<EngineSession> {
   const s: SessionScope =
     typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
@@ -268,7 +307,7 @@ export function createSession(
   // Engine defaults the agent + environment when omitted; pass `agent` only for
   // a custom Studio definition.
   if (agentId) body.agent = agentId;
-  return json("POST", "/sessions", body);
+  return json("POST", "/sessions", body, engineScope);
 }
 
 // `seq` is the persisted user.message event's position in the session log — the
@@ -325,9 +364,13 @@ export async function openEventStream(
 
 // Server-side proxy for video bytes with Range passthrough (used by the
 // /api/ambient/files/[id]/content route so <video> never sees the engine key).
-export async function proxyContent(id: string, range: string | null): Promise<Response> {
+export async function proxyContent(
+  id: string,
+  range: string | null,
+  scope?: EngineScope
+): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1/files/${id}/content`, {
-    headers: range ? headers({ range }) : headers(),
+    headers: headers({ ...(range ? { range } : {}), ...scoped(scope) }),
     cache: "no-store",
   });
 }

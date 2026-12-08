@@ -6,6 +6,7 @@
 
 import type {
   Collection,
+  CollectionDetails,
   CollectionVideosPage,
   CollectionVideosQuery,
   EstimateRequest,
@@ -89,7 +90,9 @@ export const indexApi = {
     call<Collection>("GET", indexPath(`collections/${seg(id)}`)),
   collections: () =>
     call<{ data: Collection[] }>("GET", indexPath("collections")),
-  createCollection: (body: { name: string; index?: IndexRecipe }) =>
+  createCollection: (
+    body: { name: string; index?: IndexRecipe } & CollectionDetails
+  ) =>
     call<Collection>("POST", indexPath("collections"), body),
   createImport: (body: ImportRequest) =>
     call<ImportRecord>("POST", indexPath("imports"), body),
@@ -121,7 +124,11 @@ export const indexApi = {
     ),
   updateCollection: (
     id: string,
-    body: { name?: string; index?: IndexRecipe; reindex?: boolean }
+    body: {
+      name?: string;
+      index?: IndexRecipe;
+      reindex?: boolean;
+    } & CollectionDetails
   ) => call<Collection>("PATCH", indexPath(`collections/${seg(id)}`), body),
   videos: (id: string, query: CollectionVideosQuery = {}) =>
     call<CollectionVideosPage>(

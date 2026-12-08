@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { engineFetch } from "@/lib/ambient/engine";
 import { roleNeeded } from "@/lib/ambient/index-access";
-import { requireRole } from "@/lib/auth-guard";
+import { engineScopeFor, requireRole } from "@/lib/auth-guard";
 
 // /api/ambient/index/<engine path> — the browser's way to the engine's video-index
 // routes (collections, imports, search, moments) without seeing the engine key.
@@ -54,7 +54,8 @@ async function forward(
     const upstream = await engineFetch(
       request.method,
       `/${joined}${request.nextUrl.search}`,
-      body
+      body,
+      engineScopeFor(guard.user)
     );
     const text = await upstream.text();
     return new Response(text, {

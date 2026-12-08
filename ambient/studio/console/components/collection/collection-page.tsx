@@ -55,6 +55,7 @@ import type {
   ImportRecord,
 } from "@/lib/ambient/index-types";
 import { cn } from "@/lib/utils";
+import { CollectionAbout } from "./details";
 import { errorText, StageChips, VideoStatusPill } from "./stages";
 import { VideoSheet } from "./video-sheet";
 
@@ -65,7 +66,7 @@ const STATUSES = [
   { label: "Indexing", value: "indexing" },
   { label: "Indexed", value: "ready" },
 ] as const;
-type Tab = "videos" | "recipe" | "imports";
+type Tab = "videos" | "about" | "recipe" | "imports";
 
 // A collection: indexing progress, every video with its stage status and
 // errors (retry from here), its recipe and its imports. Filters live in the URL
@@ -230,6 +231,24 @@ export function CollectionPage({ id }: { id: string }) {
             <Link href="/library">Library</Link> / {c?.name ?? "…"}
           </>
         }
+        description={
+          c && (c.description || isAdmin) ? (
+            <span className="flex flex-col items-start gap-2.5">
+              {c.description ? (
+                <span className="line-clamp-2">{c.description}</span>
+              ) : null}
+              {isAdmin ? (
+                <StatusPill
+                  tone={c.visibility === "public" ? "good" : "neutral"}
+                >
+                  {c.visibility === "public"
+                    ? "Public"
+                    : "Private · admins only"}
+                </StatusPill>
+              ) : null}
+            </span>
+          ) : undefined
+        }
         live={indexing}
         title={c?.name ?? "Collection"}
       />
@@ -243,6 +262,7 @@ export function CollectionPage({ id }: { id: string }) {
           >
             Search
           </Link>
+          <TabsTrigger value="about">About</TabsTrigger>
           <TabsTrigger value="recipe">Recipe</TabsTrigger>
           {isAdmin ? <TabsTrigger value="imports">Imports</TabsTrigger> : null}
         </TabsList>
@@ -354,6 +374,19 @@ export function CollectionPage({ id }: { id: string }) {
               ) : null}
             </aside>
           </div>
+        </TabsContent>
+
+        <TabsContent value="about">
+          {c ? (
+            <CollectionAbout
+              canEdit={isAdmin}
+              collection={c}
+              key={c.updated_at}
+              onSaved={(next) => collection.mutate(next, { revalidate: false })}
+            />
+          ) : (
+            <Skeleton className="h-64 rounded-none" />
+          )}
         </TabsContent>
 
         <TabsContent value="recipe">

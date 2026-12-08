@@ -219,7 +219,10 @@ function CollectionCell({
     imports.map((i) => i.uri),
     c.counts.files
   ).replace(/^from /, "");
+  // Members only ever see public collections, so the label is for admins.
+  const isAdmin = useIsAdmin();
   const chips = [
+    ...(isAdmin ? [c.visibility === "public" ? "Public" : "Private"] : []),
     ...recipeChips(c.index),
     ...(cameras > 1 ? [`${cameras} cameras`] : []),
   ];
@@ -237,6 +240,11 @@ function CollectionCell({
         </h2>
         <CollectionPill collection={c} />
       </div>
+      {c.description ? (
+        <p className="mt-1.5 line-clamp-2 text-muted-foreground text-sm">
+          {c.description}
+        </p>
+      ) : null}
 
       {state.kind === "indexing" ? (
         <div
