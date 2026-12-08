@@ -305,10 +305,25 @@ export async function POST(request: Request) {
       // Only admins may run a custom definition (their own model, system prompt
       // or endpoint). Anyone else gets the engine's default agent for the mode,
       // whatever the request carries.
-      const engineAgentId = await resolveEngineAgentId(
-        session.user.role === "admin" ? agentDef : undefined,
-        ambientMode
-      );
+      let engineAgentId: string;
+      try {
+        engineAgentId = await resolveEngineAgentId(
+          session.user.role === "admin" ? agentDef : undefined,
+          ambientMode
+        );
+      } catch (error) {
+        await refundQuestion?.();
+        refundQuestion = null;
+        // The engine turned the agent definition down (for one, an endpoint
+        // host it doesn't allow). Its sentence says what to change.
+        if (error instanceof EngineError && error.status === 400) {
+          return new ChatbotError(
+            "bad_request:api",
+            error.engineMessage ?? "The engine refused this agent definition."
+          ).toResponse();
+        }
+        throw error;
+      }
       let s: Awaited<ReturnType<typeof createEngineSession>>;
       try {
         s = await createEngineSession(

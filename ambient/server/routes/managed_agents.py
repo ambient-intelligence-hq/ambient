@@ -46,6 +46,7 @@ from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
 from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
                                   require_scope_allows)
+from ambient.server.endpoints import check_base_url
 from ambient.server.errors import bad_request, conflict, not_found
 from ambient.server import concurrency, run_caps, spend
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
@@ -183,6 +184,7 @@ async def create_agent(request: Request, body: dict[str, Any] = Body(...)) -> di
     # same pairing as the built-in agents (fast mode is one call on the vision model).
     mode = _mode_from_tools(tools) or "agent"
     model = body.get("model") or (settings.llm_model if mode == "fast" else settings.agent_model)
+    base_url = check_base_url(body.get("base_url"))
     rec = {
         "id": _new_id("agt"),
         "version": 1,
@@ -192,7 +194,7 @@ async def create_agent(request: Request, body: dict[str, Any] = Body(...)) -> di
         "system": body.get("system"),
         # Optional per-agent LLM endpoint override (Studio agent definitions).
         # None -> the runner falls back to the engine's global settings.
-        "base_url": body.get("base_url"),
+        "base_url": base_url,
         "api_key": body.get("api_key"),
         "tools": tools,
         "skills": body.get("skills") or [],
@@ -727,6 +729,8 @@ async def build_session_record(body: dict, store) -> dict:
     agent_rec = await _resolve_agent_ref(body.get("agent") or DEFAULT_AGENT_ID, store)
     if agent_rec is None:
         raise bad_request("session.agent must reference an existing agent (call agents.create first)")
+    # Checked again here: the allow-list may have changed since the agent was made.
+    check_base_url(agent_rec.get("base_url"))
     environment_id = body.get("environment_id") or DEFAULT_ENV_ID
     
     collection_id, video_ids = await _multi_scope_from_request(body, store)

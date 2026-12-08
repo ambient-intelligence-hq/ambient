@@ -256,6 +256,10 @@ class Settings(BaseSettings):
     public_max_tool_calls_per_run: int = 25
     public_max_input_tokens_per_run: int = 1_500_000
     public_max_seconds_per_run: int = 300
+    # Hosts an agent definition's base_url may point at, comma-separated ("*" = any).
+    # Unset: only the hosts of LLM_BASE_URL / AGENT_BASE_URL. See
+    # ambient/server/endpoints.py.
+    agent_base_url_allowlist: str | None = None
     # Runs in flight at once, counted in Redis across workers (0 = no limit). Past
     # MAX_CONCURRENT_RUNS a new message gets 429 "busy". MAX_RUNS_PER_USER applies
     # to sessions created with metadata.user_id. See ambient/server/concurrency.py.
