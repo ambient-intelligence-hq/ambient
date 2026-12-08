@@ -44,6 +44,8 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
+from ambient.server.scope import (check_collection, check_file, check_files, public_collection_ids,
+                                  public_only, require_scope_allows)
 from ambient.server.errors import bad_request, conflict, not_found
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
@@ -53,7 +55,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key), Depends(require_scope_allows)])
 
 # Stable IDs for the auto-seeded default agent/environment. Sessions fall back to
 # these when the client omits `agent` / `environment_id`, so callers can skip the
@@ -426,6 +428,7 @@ async def get_file(file_id: str, request: Request) -> dict:
     rec = await request.app.state.store.get_file(file_id)
     if rec is None:
         raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
     return _file_metadata(rec, include_description=True)
 
 
@@ -438,6 +441,9 @@ async def list_files(request: Request, collection_id: Optional[str] = Query(None
         recs = await store.find_files(collection_id=collection_id, index_status=index_status, limit=limit)
     else:
         recs = await store.list_files(limit)
+    if public_only(request):
+        public = await public_collection_ids(request)
+        recs = [r for r in recs if r.get("collection_id") in public]
     return {"data": [_file_metadata(r) for r in recs], "has_more": False}
 
 
@@ -524,6 +530,7 @@ async def file_content(
     rec = await request.app.state.store.get_file(file_id)
     if rec is None:
         raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
     path = _resolve_local_video(rec)
     if path is None:
         raise not_found("file content", file_id)
@@ -791,11 +798,26 @@ async def build_session_record(body: dict, store) -> dict:
     }
 
 
+async def _check_session_scope(request: Request, record: dict) -> None:
+    """A public-scope caller may only start a session over public videos."""
+    if not public_only(request):
+        return
+    if record.get("collection_id"):
+        index = getattr(request.app.state, "index", None)
+        col = await index.get_collection(record["collection_id"]) if index else None
+        check_collection(request, col or {"id": record["collection_id"]})
+    elif record.get("video_ids"):
+        await check_files(request, record["video_ids"])
+    else:
+        await check_file(request, record["video_id"])
+
+
 @router.post("/sessions", status_code=201)
 async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     store = request.app.state.store
     broker = request.app.state.broker
     record = await build_session_record(body, store)
+    await _check_session_scope(request, record)
     await store.create_session(record)
 
     runner = SessionRunner(

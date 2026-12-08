@@ -434,7 +434,7 @@ class TestImportPreview(unittest.IsolatedAsyncioTestCase):
 
         def req(query):
             return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(store=Store(), index=Index())),
-                                   query_params=query)
+                                   query_params=query, headers={})
 
         call = lambda query, **kw: collection_videos("c", req(query), **{  # noqa: E731
             "index_status": None, "q": None, "sort": "name", "offset": 0, "limit": 100000, **kw})
