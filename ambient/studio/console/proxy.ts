@@ -1,6 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import { adminPageFallback, roleFor } from "./lib/access";
+import {
+  accessMode,
+  adminPageFallback,
+  isVisitorPage,
+  roleFor,
+  visitorsAllowed,
+} from "./lib/access";
+import { roleNeeded } from "./lib/ambient/index-access";
 import { guestRegex, isClosedAccess, isSecureRequest } from "./lib/constants";
 
 export async function proxy(request: NextRequest) {
@@ -27,10 +34,26 @@ export async function proxy(request: NextRequest) {
     if (pathname === "/login") {
       return NextResponse.next();
     }
+    if (visitorsAllowed()) {
+      if (isVisitorRequest(request.method, pathname)) {
+        return NextResponse.next();
+      }
+      // The home page is the chat, which needs sign-in. A visitor who just
+      // arrives gets the library; one who came to ask something signs in.
+      if (pathname === "/" && !request.nextUrl.search) {
+        return NextResponse.redirect(new URL(`${base}/library`, request.url));
+      }
+    }
     if (pathname.startsWith("/api/")) {
       return NextResponse.json({ error: "unauthorized" }, { status: 401 });
     }
-    return NextResponse.redirect(new URL(`${base}/login`, request.url));
+    const login = new URL(`${base}/login`, request.url);
+    // GitHub sign-in comes back to the page that was asked for.
+    const asked = `${pathname}${request.nextUrl.search}`;
+    if (accessMode() === "github" && asked !== "/") {
+      login.searchParams.set("next", asked);
+    }
+    return NextResponse.redirect(login);
   }
 
   if (!token) {
@@ -58,6 +81,25 @@ export async function proxy(request: NextRequest) {
   }
 
   return NextResponse.next();
+}
+
+// What someone who is not signed in may request when visitors are allowed:
+// the visitor pages, and the read-only calls those pages make. The routes
+// behind them ask the engine for public collections only.
+const INDEX_API = "/api/ambient/index/";
+const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/content$/;
+
+function isVisitorRequest(method: string, pathname: string): boolean {
+  if (
+    method === "GET" &&
+    (isVisitorPage(pathname) || FILE_CONTENT.test(pathname))
+  ) {
+    return true;
+  }
+  if (pathname.startsWith(INDEX_API)) {
+    return roleNeeded(method, pathname.slice(INDEX_API.length)) === "member";
+  }
+  return false;
 }
 
 export const config = {

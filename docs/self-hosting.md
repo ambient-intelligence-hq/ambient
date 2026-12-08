@@ -416,6 +416,16 @@ with the callback URL `https://<your studio>/api/auth/callback/github`.
 | Member | Anyone who signs in (or only the allow-list, when set) | Browse collections and videos, search, ask the agent |
 | Admin | Logins in `STUDIO_ADMIN_GITHUB_LOGINS` | Everything a member can, plus upload and import videos, create, index and delete collections, pick the agent, change settings |
 
+A member sees public collections only. An admin makes a collection public on
+its About tab; until then a member's library is empty.
+
+Set `STUDIO_PUBLIC_BROWSE=1` to also let **visitors**, people who are not
+signed in, open the library, public collections and search, and play their
+videos. No account is created for them. Asking the agent sends them to sign in
+and brings them back to the page they asked from. Searches by visitors are not
+rate limited yet, so put a limit in front of the Studio before turning this on
+for the open internet.
+
 Roles are read from the environment on every request, so changing the admin
 list takes effect on restart, with no new sign-in. In open and closed mode every
 signed-in user is an admin, as before.
@@ -501,6 +511,7 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `LLM_MODEL` | `qwen/qwen3.5-27b` | Video model: watches clips; Fast mode; descriptions |
 | `AGENT_BASE_URL`, `AGENT_API_KEY` | = `LLM_*` | Separate endpoint for the agent model |
 | `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it**: the server refuses to start on a public address with the default. |
+| `API_KEY_READ` | — | Optional second key limited to public collections: read, search and run sessions over them, no changes. Must differ from `API_KEY` |
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
@@ -523,9 +534,11 @@ Studio settings:
 | `POSTGRES_URL` | Studio database (created on first start) |
 | `AUTH_SECRET` | Session encryption (`openssl rand -base64 32`) |
 | `ENGINE_URL`, `ENGINE_API_KEY` | How the Studio reaches the engine (server-side only) |
+| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for members use it instead of `ENGINE_API_KEY` |
 | `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. `github` signs in with GitHub only, with member and admin roles. Unset = guest sessions |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |
+| `STUDIO_PUBLIC_BROWSE` | `1` lets signed-out visitors browse and search public collections (GitHub mode) |
 | `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |

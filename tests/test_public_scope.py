@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -22,6 +23,11 @@ class MemStore:
 
     def __init__(self, rows):
         self.rows = {r["video_id"]: r for r in rows}
+        self.sessions = {"ses_open": {"session_id": "ses_open", "video_id": "vid_open"},
+                         "ses_shut": {"session_id": "ses_shut", "collection_id": "col_shut"}}
+
+    async def get_session(self, session_id):
+        return self.sessions.get(session_id)
 
     async def get_file(self, file_id):
         return self.rows.get(file_id)
@@ -148,7 +154,7 @@ class TestPublicScope(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 400)
 
     async def test_public_scope_sessions_need_public_videos(self):
-        check = managed_agents._check_session_scope
+        from ambient.server.scope import check_session as check
         req = SimpleNamespace(headers=PUBLIC, app=self.app)
         await check(req, {"collection_id": "col_open"})
         await check(req, {"video_id": "vid_open"})
@@ -160,6 +166,52 @@ class TestPublicScope(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ctx.exception.status_code, 404, record)
         # Without the scope header nothing is checked.
         await check(SimpleNamespace(headers={}, app=self.app), {"video_id": "vid_shut"})
+
+
+class TestReadKey(TestPublicScope):
+    """The read key is the public scope as a credential: no header needed."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self._patch = mock.patch.object(settings, "api_key_read", "read-key-for-tests")
+        self._patch.start()
+        self.read = TestClient(self.app, headers={"x-api-key": "read-key-for-tests"})
+
+    async def asyncTearDown(self):
+        self._patch.stop()
+        await super().asyncTearDown()
+
+    def test_read_key_sees_only_public_collections(self):
+        self.assertEqual(self._names(self.read.get("/v1/collections")), ["open"])
+        self.assertEqual(self.read.get("/v1/collections/col_shut").status_code, 404)
+        self.assertEqual(self.read.get("/v1/files/vid_shut").status_code, 404)
+
+    def test_read_key_cannot_write(self):
+        self.assertEqual(self.read.patch("/v1/collections/col_open", json={"name": "x"}).status_code, 403)
+        self.assertEqual(self.read.delete("/v1/files/vid_open").status_code, 403)
+        self.assertEqual(self.read.post("/v1/agents", json={}).status_code, 403)
+
+    def test_read_key_works_as_bearer_and_query(self):
+        plain = TestClient(self.app)
+        res = plain.get("/v1/collections", headers={"authorization": "Bearer read-key-for-tests"})
+        self.assertEqual(self._names(res), ["open"])
+        self.assertEqual(self._names(plain.get("/v1/collections?api_key=read-key-for-tests")), ["open"])
+
+    def test_read_key_reaches_only_sessions_over_public_videos(self):
+        # 404 from the scope check, before the handler runs.
+        self.assertEqual(self.read.get("/v1/sessions/ses_shut/events").status_code, 404)
+        self.assertEqual(self.read.get("/v1/sessions/ses_missing/events").status_code, 404)
+        self.assertEqual(self.client.get("/v1/sessions/ses_shut/events", headers=PUBLIC).status_code, 404)
+
+    def test_a_wrong_key_is_refused(self):
+        self.assertEqual(TestClient(self.app, headers={"x-api-key": "nope"}).get("/v1/collections").status_code, 401)
+        with mock.patch.object(settings, "api_key_read", None):
+            self.assertEqual(self.read.get("/v1/collections").status_code, 401)
+
+    def test_read_key_equal_to_the_full_key_is_a_config_error(self):
+        from ambient.server.auth import api_key_config_error
+        with mock.patch.multiple(settings, api_key="same-long-key", api_key_read="same-long-key"):
+            self.assertIn("API_KEY_READ", api_key_config_error())
 
 
 if __name__ == "__main__":

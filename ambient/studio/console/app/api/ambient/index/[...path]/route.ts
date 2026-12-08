@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { engineFetch } from "@/lib/ambient/engine";
 import { roleNeeded } from "@/lib/ambient/index-access";
-import { engineScopeFor, requireRole } from "@/lib/auth-guard";
+import { engineScopeFor, requireRole, requireViewer } from "@/lib/auth-guard";
 
 // /api/ambient/index/<engine path> — the browser's way to the engine's video-index
 // routes (collections, imports, search, moments) without seeing the engine key.
@@ -40,9 +40,21 @@ async function forward(
 ) {
   const { path } = await params;
   const joined = path.join("/");
-  const guard = await requireRole(roleNeeded(request.method, joined));
-  if (!guard.ok) {
-    return guard.response;
+  // Read routes are open to members and, where allowed, visitors; the rest
+  // need an admin.
+  let scope: ReturnType<typeof engineScopeFor>;
+  if (roleNeeded(request.method, joined) === "admin") {
+    const guard = await requireRole("admin");
+    if (!guard.ok) {
+      return guard.response;
+    }
+    scope = engineScopeFor(guard.user);
+  } else {
+    const viewer = await requireViewer();
+    if (!viewer.ok) {
+      return viewer.response;
+    }
+    scope = viewer.scope;
   }
   const allowed = (ROUTES[request.method] ?? []).some((re) => re.test(joined));
   if (!allowed) {
@@ -55,7 +67,7 @@ async function forward(
       request.method,
       `/${joined}${request.nextUrl.search}`,
       body,
-      engineScopeFor(guard.user)
+      scope
     );
     const text = await upstream.text();
     return new Response(text, {

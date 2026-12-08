@@ -181,6 +181,10 @@ class Settings(BaseSettings):
     # address with it is refused at start unless this is set (ALLOW_DEFAULT_API_KEY=1),
     # e.g. for a throwaway docker compose stack on a private machine.
     allow_default_api_key: bool = False
+    # Optional second key held to the public scope (ambient/server/scope.py):
+    # public collections and their videos, search and sessions over them, no
+    # changes. For a front end that serves people who are not admins.
+    api_key_read: str | None = None
     server_host: str = "127.0.0.1"
     server_port: int = 8080
     server_db_path: str = "ambient_server.sqlite"

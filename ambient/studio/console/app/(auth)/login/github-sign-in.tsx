@@ -14,9 +14,11 @@ const MESSAGES: Record<string, string> = {
 export function GithubSignIn({
   configured,
   error,
+  next,
 }: {
   configured: boolean;
   error?: string;
+  next: string;
 }) {
   const message = configured
     ? error && (MESSAGES[error] ?? "Sign-in failed. Please try again.")
@@ -33,6 +35,7 @@ export function GithubSignIn({
         </p>
       ) : null}
       <form action={signInWithGithub} className="mt-4 flex flex-col">
+        <input name="next" type="hidden" value={next} />
         <SubmitButton isSuccessful={false}>Continue with GitHub</SubmitButton>
       </form>
     </>

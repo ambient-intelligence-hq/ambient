@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
-import { accessMode, type Role } from "@/lib/access";
+import { accessMode, type Role, visitorsAllowed } from "@/lib/access";
 import type { EngineScope } from "@/lib/ambient/engine";
 
 // The signed-in user for an API route, or null. A guest cookie left over from
@@ -45,4 +45,29 @@ export async function requireRole(role: Role = "member"): Promise<Guard> {
     };
   }
   return { ok: true, user };
+}
+
+type Viewer =
+  | {
+      ok: true;
+      scope: EngineScope;
+      user: Awaited<ReturnType<typeof currentUser>>;
+    }
+  | { ok: false; response: NextResponse };
+
+// For routes that only read: a signed-in user, or a visitor when the install
+// allows them (STUDIO_PUBLIC_BROWSE). A visitor gets the public scope, like a
+// member. 401 otherwise.
+export async function requireViewer(): Promise<Viewer> {
+  const user = await currentUser();
+  if (user) {
+    return { ok: true, scope: engineScopeFor(user), user };
+  }
+  if (visitorsAllowed()) {
+    return { ok: true, scope: "public", user: null };
+  }
+  return {
+    ok: false,
+    response: NextResponse.json({ error: "unauthorized" }, { status: 401 }),
+  };
 }
