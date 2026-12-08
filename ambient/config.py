@@ -256,6 +256,13 @@ class Settings(BaseSettings):
     public_max_tool_calls_per_run: int = 25
     public_max_input_tokens_per_run: int = 1_500_000
     public_max_seconds_per_run: int = 300
+    # Runs in flight at once, counted in Redis across workers (0 = no limit). Past
+    # MAX_CONCURRENT_RUNS a new message gets 429 "busy". MAX_RUNS_PER_USER applies
+    # to sessions created with metadata.user_id. See ambient/server/concurrency.py.
+    max_concurrent_runs: int = 0
+    max_runs_per_user: int = 1
+    # ffmpeg jobs one worker process runs at once (0 = no limit); the rest wait.
+    max_concurrent_media_jobs: int = 16
     # Daily budget in USD for model calls made by agent runs and search reranking
     # (0 = no cap). At the cap, new agent runs are refused until the next UTC day;
     # search keeps working without the paid rerank step. See ambient/server/spend.py.

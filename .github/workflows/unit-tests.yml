@@ -1,7 +1,8 @@
 name: Unit tests
 
 # Runs on every PR to main, with no path filter, so it can be a required check.
-# Needs no secrets, services or .env, so it also runs on PRs from forks.
+# Needs no secrets or .env, so it also runs on PRs from forks. The one service
+# is a throwaway Redis for the run-limit tests (they skip without it).
 
 on:
   pull_request:
@@ -24,6 +25,13 @@ jobs:
     name: Python
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+    env:
+      REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - uses: actions/checkout@v4
 

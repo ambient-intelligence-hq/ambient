@@ -47,7 +47,7 @@ from ambient.server.auth import require_api_key
 from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
                                   require_scope_allows)
 from ambient.server.errors import bad_request, conflict, not_found
-from ambient.server import run_caps, spend
+from ambient.server import concurrency, run_caps, spend
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -937,7 +937,8 @@ async def _get_or_rehydrate_runner(session_id: str, request: Request) -> Optiona
 async def send_events(session_id: str, request: Request, body: dict[str, Any] = Body(...)) -> dict:
     store = request.app.state.store
     broker = request.app.state.broker
-    if await store.get_session(session_id) is None:
+    session_record = await store.get_session(session_id)
+    if session_record is None:
         raise not_found("session", session_id)
 
     events = body.get("events")
@@ -960,6 +961,9 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
         raise conflict("a run is already in flight for this session")
     try:
         log.info(f"Sending user message for session {session_id}")
+        # Server-wide and per-user run limits (429 when full). The runner gives
+        # the slots back when the run ends.
+        await concurrency.acquire(broker, session_id, concurrency.user_id_of(session_record))
         runner = await _get_or_rehydrate_runner(session_id, request)
         if runner is None:
             raise not_found("session", session_id)
@@ -970,9 +974,11 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
                                          caps_ceiling=ceiling)
     except SandboxNotReady:
         # Creator worker is still booting the sandbox; release and let the client retry.
+        await concurrency.release(broker, session_id)
         await broker.release(session_id)
         raise conflict("session sandbox is still starting; retry shortly")
     except Exception:
+        await concurrency.release(broker, session_id)
         await broker.release(session_id)
         raise
     return {"event_id": record["event_id"], "seq": record["seq"], "accepted_at": record["ts"]}

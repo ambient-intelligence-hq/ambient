@@ -26,6 +26,7 @@ from typing import List, Optional, Tuple
 
 from ambient import Clip, Frame
 from ambient.config import settings
+from ambient.tools import media_limit
 from ambient.utils.s3 import get_s3_client
 
 _RECONNECT = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"]
@@ -107,7 +108,7 @@ class RangeProxyVideoFrameTools:
                "-ss", f"{ts:.3f}", "-i", src, "-frames:v", "1", "-threads", "1",
                "-vf", _fit_filter(self.max_dim), "-pix_fmt", "yuvj420p", "-q:v", "3",
                out_path]
-        r = subprocess.run(cmd, capture_output=True)
+        r = media_limit.run(cmd, capture_output=True)
         return r.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 0
 
     def _fetch_frames_seek(self, start: float, end: float, n: int) -> List[Frame]:
@@ -174,7 +175,7 @@ class RangeProxyVideoFrameTools:
                "-vf", f"{_fit_filter(self.max_dim)},fps={fps}",
                "-c:v", "libx264", "-crf", str(crf if crf is not None else 28), "-an",
                "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]
-        proc = subprocess.run(cmd, capture_output=True)
+        proc = media_limit.run(cmd, capture_output=True)
         if proc.returncode != 0 or not proc.stdout:
             raise RuntimeError(f"range-proxy clip ffmpeg failed [{start},{end}]: "
                                f"{proc.stderr.decode('utf-8', 'replace')[:300]}")
@@ -227,7 +228,7 @@ class RangeProxyVideoFrameTools:
                    # make the mjpeg encoder abort ("Non full-range YUV is non-standard").
                    "-pix_fmt", "yuvj420p", "-q:v", "3",
                    os.path.join(tmpdir, "f_%04d.jpg")]
-            r = subprocess.run(cmd, capture_output=True)
+            r = media_limit.run(cmd, capture_output=True)
             if r.returncode != 0:
                 raise RuntimeError(f"range-proxy frames ffmpeg failed: {r.stderr.decode('utf-8', 'replace')[:200]}")
             paths = sorted(glob.glob(os.path.join(tmpdir, "f_*.jpg")))
@@ -268,7 +269,7 @@ class RangeProxyVideoFrameTools:
             cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", *reconnect,
                    "-ss", str(timestamp), "-i", src, "-frames:v", "1",
                    "-vf", _fit_filter(dim), "-pix_fmt", "yuvj420p", "-q:v", "2", out]
-            r = subprocess.run(cmd, capture_output=True)
+            r = media_limit.run(cmd, capture_output=True)
             if r.returncode != 0 or not os.path.exists(out):
                 raise RuntimeError(f"range-proxy annotate ffmpeg failed: {r.stderr.decode('utf-8', 'replace')[:200]}")
             img = Image.open(out).convert("RGB")

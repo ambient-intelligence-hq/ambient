@@ -344,6 +344,7 @@ Request:
 | `environment_id` | string | ✓ | Must reference an existing environment |
 | `metadata.video_id` | string | ✓ | The video to analyze (or a `resources[]` entry carrying `video_id`/`id`/`name`) |
 | `metadata.max_turns_per_run` | string | | Per-run turn budget (default `MAX_TURNS_PER_RUN`, 120) |
+| `metadata.user_id` | string | | Whose session this is. When set, the engine answers one message at a time for that user across all their sessions (`MAX_RUNS_PER_USER`) |
 | `metadata.max_tool_calls_per_run`, `metadata.max_input_tokens_per_run`, `metadata.max_seconds_per_run` | string | | Per-run caps on tool calls, input tokens and wall-clock seconds; `0` is no cap. Runs in the public scope are also held to the `PUBLIC_MAX_*_PER_RUN` ceiling |
 | `title`, `resources` | string / array | | |
 
@@ -653,6 +654,8 @@ periods (single source — no app-level ping event).
 | `404` | `not_found` | Session / agent / environment doesn't exist |
 | `400` | `bad_request` | Malformed body, missing `video_id`, unknown agent/env |
 | `409` | `conflict` | Run already in flight |
+| `429` | `busy` | `MAX_CONCURRENT_RUNS` runs are already in flight on the server |
+| `429` | `run_in_progress` | The session's user (`metadata.user_id`) already has a run in flight (`MAX_RUNS_PER_USER`) |
 | `429` | `daily_spend_cap_reached` | The server is at `DAILY_SPEND_CAP_USD`; new sessions and messages are refused until the next UTC day (`details.resets_at`) |
 | `503` | `paused` | An operator paused new runs and imports (`POST /v1/admin/pause`, undone by `/v1/admin/resume`; `GET /v1/admin/status` reports the pause and today's spend) |
 

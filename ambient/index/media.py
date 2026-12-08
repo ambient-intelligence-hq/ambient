@@ -17,6 +17,7 @@ from typing import Optional
 
 from ambient import Clip, Frame
 from ambient.config import settings
+from ambient.tools import media_limit
 from ambient.tools.video_backend import current_media_box
 
 log = logging.getLogger(__name__)
@@ -110,8 +111,8 @@ async def extract_audio(video_id: str) -> Optional[str]:
         return None
     out = tempfile.NamedTemporaryFile(prefix=f"{video_id}_", suffix=".mp3", delete=False).name
     def _run() -> Optional[str]:
-        r = subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", src, "-vn",
-                            "-ac", "1", "-ar", "16000", "-b:a", "48k", out], capture_output=True)
+        r = media_limit.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", src, "-vn",
+                             "-ac", "1", "-ar", "16000", "-b:a", "48k", out], capture_output=True)
         if r.returncode != 0 or not os.path.getsize(out):
             log.warning("audio extract failed for %s: %s", video_id, r.stderr[:200])
             return None
@@ -125,9 +126,9 @@ async def scene_cuts(video_id: str, threshold: float = 0.3) -> list[float]:
     if not src:
         return []
     def _run() -> list[float]:
-        r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", src, "-vf",
-                            f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-an", "-f", "null", "-"],
-                           capture_output=True, timeout=1800)
+        r = media_limit.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", src, "-vf",
+                             f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-an", "-f", "null", "-"],
+                            capture_output=True, timeout=1800)
         cuts = []
         for line in r.stderr.decode("utf-8", "replace").splitlines():
             if "pts_time:" in line:
