@@ -43,6 +43,9 @@ declare module "next-auth/jwt" {
   }
 }
 
+// As published at https://github.com/login/oauth/.well-known/openid-configuration
+const GITHUB_ISSUER = "https://github.com/login/oauth";
+
 type GithubProfile = {
   id?: number | string;
   login?: string;
@@ -107,7 +110,9 @@ export const {
   providers: [
     // Registered only when its keys are set; refused in signIn() unless
     // STUDIO_ACCESS=github.
-    ...(isGithubConfigured() ? [GitHub] : []),
+    // GitHub's callback carries an `iss` parameter. Without the issuer set here
+    // the library compares it with a placeholder and refuses every sign-in.
+    ...(isGithubConfigured() ? [GitHub({ issuer: GITHUB_ISSUER })] : []),
     Credentials({
       async authorize(credentials) {
         // GitHub-only installs have no passwords.
