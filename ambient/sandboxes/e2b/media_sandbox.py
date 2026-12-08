@@ -172,6 +172,13 @@ class E2BMediaSandbox(MediaSandbox):
                 return {"stdout": exc.stdout, "stderr": exc.stderr, "exit_code": exc.exit_code}
         return {"stdout": res.stdout, "stderr": res.stderr, "exit_code": res.exit_code}
 
+    def is_running(self) -> bool:
+        """False once the box is gone (killed, or e2b's idle timeout ended it)."""
+        try:
+            return bool(self.sandbox is not None and self.sandbox.is_running(request_timeout=10))
+        except Exception:  # noqa: BLE001
+            return False
+
     def kill(self) -> None:
         try:
             self.sandbox.kill()

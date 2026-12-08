@@ -485,7 +485,14 @@ To serve the Studio under a sub-path (e.g. `/studio`), build it with
 
 ## Operations
 
-- **Health:** `GET /v1/healthz` on the engine, `GET /ping` on the Studio.
+- **Health:** `GET /v1/healthz` on the engine says the process is up (use it
+  for restarts). `GET /v1/readyz` also checks Postgres, Redis and the search
+  index, and answers `503` naming the part that failed (use it to decide
+  whether to send traffic). `GET /ping` on the Studio.
+- **Idle chats:** a chat with no activity for `SESSION_IDLE_TTL_SECONDS` has
+  its sandbox stopped and leaves the engine's memory. The chat itself is kept:
+  the next message starts a fresh sandbox and carries on. Stuck description
+  and indexing jobs are picked up again by a background sweep.
 - **Logs:** `ambientctl logs engine` (Option A) or `docker compose logs -f engine`.
 - **Changing models or keys:** update the settings and restart the engine. On
   start, the engine re-syncs its built-in agents from `AGENT_MODEL` / `LLM_MODEL`,
@@ -561,6 +568,9 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `SANDBOX_BACKEND` | `inprocess` | `inprocess` (ffmpeg in the engine) or `e2b` |
 | `E2B_API_KEY`, `E2B_TEMPLATE` | —, `video-analysis-v1` | e2b backend |
 | `SANDBOX_WALL_SECONDS` | `1800` | Idle timeout for a session's e2b sandbox |
+| `SESSION_IDLE_TTL_SECONDS` | `1800` | Stop a chat's sandbox and drop it from memory after this long without activity. `0` turns it off |
+| `SESSION_HARD_TTL_SECONDS` | `86400` | Stop a chat's sandbox this long after the chat was created, even if active (never mid-answer). `0` turns it off |
+| `SESSION_REAP_SECONDS` | `60` | How often the engine looks for idle chats |
 | `ENABLE_BASH_TOOL` | `false` | Agent shell tool. Leave off on shared `inprocess` installs |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_VIDEO_BASE_KEY` | —, —, `videos` | Object storage |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | — | Object storage credentials |
