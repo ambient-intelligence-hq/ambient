@@ -49,7 +49,17 @@ export interface IndexRecipe {
   transcribe?: boolean;
 }
 
-export interface Collection {
+// What a collection says about itself. Members see public collections only.
+export interface CollectionDetails {
+  attribution?: string;
+  description?: string;
+  licence?: string;
+  sample_questions?: string[];
+  source_url?: string;
+  visibility?: "private" | "public";
+}
+
+export interface Collection extends Required<CollectionDetails> {
   counts: {
     files: number;
     indexed: number;

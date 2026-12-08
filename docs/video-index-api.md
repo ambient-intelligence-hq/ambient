@@ -25,6 +25,12 @@ fully locally (C).
   "type": "collection",
   "id": "col_01J…",
   "name": "kitchen-robots",
+  "visibility": "private",           // private | public
+  "description": "",
+  "licence": "",
+  "attribution": "",
+  "source_url": "",
+  "sample_questions": [],            // up to 10
   "index": {
     "segmenter": "fixed",              // fixed | shots | vlm
     "segment_instruction": null,       // null = server default
@@ -43,14 +49,31 @@ fully locally (C).
 
 | Method | Path | Notes |
 |---|---|---|
-| `POST` | `/v1/collections` | Body: `name`, optional `index` (omitted fields take server defaults), optional `credentials` (write-only, never returned). |
-| `GET` | `/v1/collections` | |
+| `POST` | `/v1/collections` | Body: `name`, optional `index` (omitted fields take server defaults), optional `credentials` (write-only, never returned), optional visibility and details (below). |
+| `GET` | `/v1/collections` | `?visibility=public` or `private` filters the list. |
 | `GET` | `/v1/collections/{id}` | |
-| `PATCH` | `/v1/collections/{id}` | `name`, `index`. Changing the segmenter or embedding model returns `409` unless `"reindex": true`, which starts a background re-index. |
+| `PATCH` | `/v1/collections/{id}` | `name`, `index`, visibility and details. Changing the segmenter or embedding model returns `409` unless `"reindex": true`, which starts a background re-index. |
 | `DELETE` | `/v1/collections/{id}` | Deletes segments and vectors. Files are kept and moved to `default` unless `?delete_files=true`. |
 | `POST` | `/v1/collections/{id}/reindex` | Body: optional `stages` (for example `["embed"]`), optional `file_ids`. Returns an import-style job. |
 
 A `default` collection always exists.
+
+**Visibility and details.** A collection is `private` until its `visibility` is
+set to `public`. `description`, `licence`, `attribution` and `source_url` are
+free text shown to people browsing the collection; `sample_questions` is a list
+of up to 10 questions to try.
+
+**Public scope.** A request with the header `X-Ambient-Scope: public` reads only
+public collections and their videos, and can't change the library:
+
+- Collections, files, segments, transcripts, moments and file content outside a
+  public collection return `404`, the same as if they didn't exist.
+- `POST /v1/search` and `POST /v1/sessions` need a public collection, or videos
+  that are all in public collections.
+- Every other write, and the import, agent and session lists, return `403`.
+
+The Studio sends the header for members. It narrows what a request may do; it is
+not a credential, so only a trusted server should be the one adding it.
 
 ### File (extended)
 

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { listFiles, uploadFileStream } from "@/lib/ambient/engine";
-import { requireRole } from "@/lib/auth-guard";
+import { engineScopeFor, requireRole } from "@/lib/auth-guard";
 
 // This path is excluded from the proxy (see POST below), so both handlers have to
 // check sign-in themselves, including a guest cookie left from before closing.
@@ -12,7 +12,7 @@ export async function GET() {
     return guard.response;
   }
   try {
-    const data = await listFiles();
+    const data = await listFiles(engineScopeFor(guard.user));
     return NextResponse.json(data);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });

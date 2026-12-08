@@ -37,6 +37,7 @@ import {
   updateMessage,
 } from "@/lib/db/queries";
 import type { DBMessage } from "@/lib/db/schema";
+import { engineScopeFor } from "@/lib/auth-guard";
 import { ChatbotError } from "@/lib/errors";
 import type { ChatMessage, WaitingStatusData } from "@/lib/types";
 import { convertToUIMessages, generateUUID } from "@/lib/utils";
@@ -44,6 +45,7 @@ import { generateTitleFromUserMessage } from "../../actions";
 import {
   createAgent as createEngineAgent,
   createSession as createEngineSession,
+  EngineError,
   DEFAULT_AGENT_IDS,
 } from "@/lib/ambient/engine";
 import type { SessionScope } from "@/lib/ambient/index-types";
@@ -249,7 +251,25 @@ export async function POST(request: Request) {
         session.user.role === "admin" ? agentDef : undefined,
         ambientMode
       );
-      const s = await createEngineSession(turnScope, ambientMode, engineAgentId);
+      let s: Awaited<ReturnType<typeof createEngineSession>>;
+      try {
+        s = await createEngineSession(
+          turnScope,
+          ambientMode,
+          engineAgentId,
+          engineScopeFor(session.user)
+        );
+      } catch (error) {
+        // The video or collection isn't there, or isn't one this user may see.
+        // Don't leave behind the chat row that was just made for it.
+        if (error instanceof EngineError && error.status === 404) {
+          if (!chat) {
+            await deleteChatById({ id });
+          }
+          return new ChatbotError("not_found:chat").toResponse();
+        }
+        throw error;
+      }
       ambientSessionId = s.id;
       await setChatSession(id, ambientSessionId);
     }

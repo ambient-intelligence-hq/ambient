@@ -1,0 +1,105 @@
+"""Public scope: what a caller sees when it acts for someone who is not an admin.
+
+A request that sends ``X-Ambient-Scope: public`` reads only public collections
+and their videos, and can't change the library. The Studio sends it for members;
+admins and direct API clients leave it out and see everything.
+
+This narrows what one API key may do on a given request. It is not a second
+credential: whoever holds the key can leave the header out.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import Request
+
+from ambient.server.errors import APIError, bad_request, not_found
+
+SCOPE_HEADER = "x-ambient-scope"
+VISIBILITIES = ("private", "public")
+
+# (method, route path) pairs a public-scope caller may use. Anything else that
+# these routers serve is refused, so a new route is closed until it is listed.
+_ALLOWED = {
+    ("GET", "/v1/index/capabilities"),
+    ("GET", "/v1/collections"),
+    ("GET", "/v1/collections/{collection_id}"),
+    ("GET", "/v1/collections/{collection_id}/videos"),
+    ("GET", "/v1/moments"),
+    ("GET", "/v1/moments/frames"),
+    ("GET", "/v1/files"),
+    ("GET", "/v1/files/{file_id}"),
+    ("GET", "/v1/files/{file_id}/content"),
+    ("GET", "/v1/files/{file_id}/segments"),
+    ("GET", "/v1/files/{file_id}/transcript"),
+    ("POST", "/v1/search"),
+    ("POST", "/v1/sessions"),
+    ("GET", "/v1/sessions/{session_id}"),
+    ("POST", "/v1/sessions/{session_id}/events"),
+    ("GET", "/v1/sessions/{session_id}/events"),
+    ("GET", "/v1/sessions/{session_id}/events/stream"),
+}
+
+
+def public_only(request: Request) -> bool:
+    value = (request.headers.get(SCOPE_HEADER) or "").strip().lower()
+    if value and value != "public":
+        # An unknown value must not fall back to seeing everything.
+        raise bad_request(f"{SCOPE_HEADER} must be 'public' when set")
+    return value == "public"
+
+
+def is_public(collection: Optional[dict]) -> bool:
+    return (collection or {}).get("visibility") == "public"
+
+
+async def require_scope_allows(request: Request) -> None:
+    """Router dependency: refuse routes a public-scope caller may not use."""
+    if not public_only(request):
+        return
+    route = request.scope.get("route")
+    if (request.method, getattr(route, "path", None)) not in _ALLOWED:
+        raise APIError(403, "forbidden", "this route is not available in the public scope")
+
+
+async def _collection(request: Request, collection_id: Optional[str]) -> Optional[dict]:
+    index = getattr(request.app.state, "index", None)
+    if index is None or not collection_id:
+        return None
+    return await index.get_collection(collection_id)
+
+
+async def public_collection_ids(request: Request) -> set[str]:
+    index = getattr(request.app.state, "index", None)
+    if index is None:
+        return set()
+    return {c["id"] for c in await index.list_collections() if is_public(c)}
+
+
+def check_collection(request: Request, collection: dict) -> None:
+    """404 when a public-scope caller asks for a private collection, the same
+    answer as for one that doesn't exist."""
+    if public_only(request) and not is_public(collection):
+        raise not_found("collection", collection.get("id") or "")
+
+
+async def check_file(request: Request, file_id: str, rec: Optional[dict] = None) -> None:
+    """404 when a public-scope caller asks for a video outside a public
+    collection. Pass ``rec`` when the file row is already loaded."""
+    if not public_only(request):
+        return
+    if rec is None:
+        rec = await request.app.state.store.get_file(file_id)
+    if rec is None or not is_public(await _collection(request, rec.get("collection_id"))):
+        raise not_found("file", file_id)
+
+
+async def check_files(request: Request, file_ids: list[str]) -> None:
+    if not public_only(request):
+        return
+    public = await public_collection_ids(request)
+    store = request.app.state.store
+    for file_id in file_ids:
+        rec = await store.get_file(file_id)
+        if rec is None or rec.get("collection_id") not in public:
+            raise not_found("file", file_id)

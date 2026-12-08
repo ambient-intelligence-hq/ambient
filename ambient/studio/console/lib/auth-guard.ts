@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
 import { accessMode, type Role } from "@/lib/access";
+import type { EngineScope } from "@/lib/ambient/engine";
 
 // The signed-in user for an API route, or null. A guest cookie left over from
 // before an install stopped allowing guests doesn't count.
@@ -15,6 +16,11 @@ export async function currentUser() {
   }
   return user;
 }
+
+// How the engine should answer a call made for this user: members see public
+// collections only, admins everything.
+export const engineScopeFor = (user: { role: Role }): EngineScope =>
+  user.role === "admin" ? undefined : "public";
 
 type Guard =
   | { ok: true; user: NonNullable<Awaited<ReturnType<typeof currentUser>>> }

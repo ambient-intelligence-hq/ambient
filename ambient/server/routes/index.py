@@ -20,9 +20,11 @@ from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.indexing import metadata_summary
+from ambient.server.scope import (VISIBILITIES, check_collection, check_file, check_files, is_public,
+                                  public_only, require_scope_allows)
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key)])
+router = APIRouter(prefix="/v1", dependencies=[Depends(require_api_key), Depends(require_scope_allows)])
 
 _PINNED = ("segmenter", "segment_seconds", "embedding_provider", "embedding_model", "embedding_dimensions")
 
@@ -53,12 +55,53 @@ def _clean_index(body_index: Any) -> dict:
     return {k: v for k, v in body_index.items()}
 
 
+# What a collection says about itself: shown to people browsing it.
+_TEXT_DETAILS = {"description": 2000, "licence": 300, "attribution": 300, "source_url": 500}
+_MAX_SAMPLE_QUESTIONS, _MAX_QUESTION_CHARS = 10, 300
+
+
+def _clean_details(body: dict) -> dict:
+    """The visibility and descriptive fields present in ``body``, validated."""
+    out: dict[str, Any] = {}
+    if "visibility" in body:
+        if body["visibility"] not in VISIBILITIES:
+            raise bad_request(f"visibility must be one of {', '.join(VISIBILITIES)}")
+        out["visibility"] = body["visibility"]
+    for key, limit in _TEXT_DETAILS.items():
+        if key not in body:
+            continue
+        value = body[key]
+        if value is None:
+            value = ""
+        if not isinstance(value, str) or len(value) > limit:
+            raise bad_request(f"{key} must be text of at most {limit} characters")
+        out[key] = value.strip()
+    url = out.get("source_url")
+    if url and not url.startswith(("https://", "http://")):
+        raise bad_request("source_url must start with https:// or http://")
+    if "sample_questions" in body:
+        qs = body["sample_questions"] or []
+        if (not isinstance(qs, list) or len(qs) > _MAX_SAMPLE_QUESTIONS
+                or not all(isinstance(q, str) and len(q) <= _MAX_QUESTION_CHARS for q in qs)):
+            raise bad_request(f"sample_questions must be a list of at most {_MAX_SAMPLE_QUESTIONS} "
+                              f"questions of at most {_MAX_QUESTION_CHARS} characters")
+        out["sample_questions"] = [q.strip() for q in qs if q.strip()]
+    return out
+
+
+def _details_view(rec: dict) -> dict:
+    return {"visibility": "public" if is_public(rec) else "private",
+            **{k: rec.get(k) or "" for k in _TEXT_DETAILS},
+            "sample_questions": rec.get("sample_questions") or []}
+
+
 async def _collection_view(request: Request, rec: dict) -> dict:
     store = request.app.state.store
     by_status = await store.count_files_by_status("collection_id", rec["id"])
     videos = await _index(request).list_videos(rec["id"])
     return {
         "type": "collection", "id": rec["id"], "name": rec.get("name"),
+        **_details_view(rec),
         "index": collection_index(rec),
         "counts": {"files": sum(by_status.values()), "indexed": by_status.get("ready", 0),
                    "failed": by_status.get("failed", 0),
@@ -79,21 +122,28 @@ async def create_collection(request: Request, body: dict[str, Any] = Body(...)) 
         raise conflict(f"a collection named {name!r} already exists")
     ts = now()
     rec = {"id": new_id("col"), "name": name, "index": _clean_index(body.get("index")),
-           "has_credentials": bool(body.get("credentials")), "created_at": ts, "updated_at": ts}
+           "has_credentials": bool(body.get("credentials")), **_clean_details(body),
+           "created_at": ts, "updated_at": ts}
     await idx.put_collection(rec)
     return await _collection_view(request, rec)
 
 
 @router.get("/collections")
-async def list_collections(request: Request) -> dict:
+async def list_collections(request: Request,
+                           visibility: Optional[str] = Query(None, pattern="^(private|public)$")) -> dict:
     idx = _index(request)
-    return {"data": [await _collection_view(request, c) for c in await idx.list_collections()], "has_more": False}
+    if public_only(request):
+        visibility = "public"
+    cols = [c for c in await idx.list_collections()
+            if visibility is None or is_public(c) == (visibility == "public")]
+    return {"data": [await _collection_view(request, c) for c in cols], "has_more": False}
 
 
 async def _get_collection_or_404(request: Request, collection_id: str) -> dict:
     rec = await _index(request).get_collection(collection_id)
     if rec is None:
         raise not_found("collection", collection_id)
+    check_collection(request, rec)
     return rec
 
 
@@ -123,6 +173,7 @@ def _stage_timings(files: list[dict]) -> dict[str, Any]:
 async def update_collection(collection_id: str, request: Request, body: dict[str, Any] = Body(...)) -> dict:
     idx = _index(request)
     rec = await _get_collection_or_404(request, collection_id)
+    details = _clean_details(body)
     new_index = {**(rec.get("index") or {}), **_clean_index(body.get("index"))}
     before, after = collection_index(rec), collection_index({**rec, "index": new_index})
     changed = [k for k in _PINNED if before.get(k) != after.get(k)]
@@ -132,6 +183,7 @@ async def update_collection(collection_id: str, request: Request, body: dict[str
                        "send \"reindex\": true", {"changed": changed})
     if body.get("name"):
         rec["name"] = body["name"].strip()
+    rec.update(details)
     rec["index"] = new_index
     rec["updated_at"] = now()
     await idx.put_collection(rec)
@@ -331,9 +383,7 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     collection_id = body.get("collection_id")
     pending = 0
     if collection_id:
-        col = await _index(request).get_collection(collection_id)
-        if col is None:
-            raise not_found("collection", collection_id)
+        col = await _get_collection_or_404(request, collection_id)
         collection_id = col["id"]
         by = await store.count_files_by_status("collection_id", collection_id)
         pending = by.get("pending", 0) + by.get("processing", 0)
@@ -341,6 +391,10 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         rec = await store.get_file(video_ids[0])
         if rec is not None and rec.get("index_status") not in ("ready", None):
             raise APIError(409, "index_not_ready", f"video {video_ids[0]} is {rec.get('index_status')}")
+    if video_ids:
+        if not isinstance(video_ids, list) or not all(isinstance(v, str) for v in video_ids):
+            raise bad_request("video_ids must be a list of video ids")
+        await check_files(request, video_ids)
     group_by = body.get("group_by")
     if isinstance(group_by, str):
         group_by = [group_by]
@@ -363,6 +417,7 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
 @router.get("/moments")
 async def get_moment(request: Request, id: str = Query(...)) -> dict:
     try:
+        await check_file(request, parse_moment_id(id)[0])
         return await request.app.state.search.get_moment(id)
     except SearchError as exc:
         raise _search_error(exc)
@@ -378,6 +433,7 @@ async def moment_frames(request: Request, id: str = Query(...), n: int = Query(8
     except ValueError as exc:
         raise bad_request(str(exc))
     rec = await request.app.state.store.get_file(video_id)
+    await check_file(request, video_id, rec)
     frames = await media.sample_frames(video_id, start, end, n, max_dim=max_dim,
                                        duration=(rec or {}).get("duration"))
     return {"moment_id": id, "frames": [{"t": f.timestamp, "url": f.frame_url} for f in frames]}
@@ -386,6 +442,7 @@ async def moment_frames(request: Request, id: str = Query(...), n: int = Query(8
 @router.get("/files/{file_id}/segments")
 async def file_segments(file_id: str, request: Request, level: Optional[int] = Query(None),
                         start: Optional[float] = Query(None), end: Optional[float] = Query(None)) -> dict:
+    await check_file(request, file_id)
     segs = await _index(request).list_segments(file_id, level=level, start=start, end=end)
     return {"data": [{**s.to_dict(), "moment_id": f"{s.video_id}@{s.start:.1f}-{s.end:.1f}"} for s in segs],
             "has_more": False}
@@ -394,6 +451,7 @@ async def file_segments(file_id: str, request: Request, level: Optional[int] = Q
 @router.get("/files/{file_id}/transcript")
 async def file_transcript(file_id: str, request: Request, start: Optional[float] = Query(None),
                           end: Optional[float] = Query(None)) -> dict:
+    await check_file(request, file_id)
     segs = await _index(request).list_segments(file_id, level=0, start=start, end=end)
     return {"video_id": file_id, "segments": [{"start": s.start, "end": s.end, "text": s.transcript}
                                               for s in segs if s.transcript]}
