@@ -53,10 +53,13 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     SERVER_HOST=0.0.0.0 \
     SERVER_PORT=8080 \
-    VIDEO_FOLDER=/data/videos
+    VIDEO_FOLDER=/data/videos \
+    INDEX_SQLITE_PATH=/data/index/index.sqlite
 
 USER appuser
 EXPOSE 8080
+# The video index uses Postgres when it has pgvector. Otherwise it falls back to
+# a SQLite file, kept under /data so it survives a restart.
 # Uploaded videos land in /data (the sqlite store is gone; sessions/events live in
 # Postgres). For the inprocess backend the tools read videos back from this dir, so
 # mount a volume there. No VOLUME instruction: Railway rejects it at build time, and
