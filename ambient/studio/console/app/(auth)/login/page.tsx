@@ -1,6 +1,6 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { accessMode, isGithubConfigured } from "@/lib/access";
+import { accessMode, isGithubConfigured, safeNextPath } from "@/lib/access";
 import { GithubSignIn } from "./github-sign-in";
 import { LoginForm } from "./login-form";
 
@@ -8,13 +8,19 @@ import { LoginForm } from "./login-form";
 async function LoginForAccess({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
   await connection();
   const mode = accessMode();
   if (mode === "github") {
-    const { error } = await searchParams;
-    return <GithubSignIn configured={isGithubConfigured()} error={error} />;
+    const { error, next } = await searchParams;
+    return (
+      <GithubSignIn
+        configured={isGithubConfigured()}
+        error={error}
+        next={safeNextPath(next)}
+      />
+    );
   }
   return <LoginForm openAccess={mode === "open"} />;
 }
@@ -22,7 +28,7 @@ async function LoginForAccess({
 export default function Page({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; next?: string }>;
 }) {
   return (
     <Suspense>

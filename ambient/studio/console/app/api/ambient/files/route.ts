@@ -1,18 +1,18 @@
 import { NextResponse } from "next/server";
 import { listFiles, uploadFileStream } from "@/lib/ambient/engine";
-import { engineScopeFor, requireRole } from "@/lib/auth-guard";
+import { requireRole, requireViewer } from "@/lib/auth-guard";
 
 // This path is excluded from the proxy (see POST below), so both handlers have to
 // check sign-in themselves, including a guest cookie left from before closing.
 
 // GET /api/ambient/files — list videos in the engine.
 export async function GET() {
-  const guard = await requireRole("member");
-  if (!guard.ok) {
-    return guard.response;
+  const viewer = await requireViewer();
+  if (!viewer.ok) {
+    return viewer.response;
   }
   try {
-    const data = await listFiles(engineScopeFor(guard.user));
+    const data = await listFiles(viewer.scope);
     return NextResponse.json(data);
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
