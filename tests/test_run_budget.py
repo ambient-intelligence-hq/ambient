@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from ambient import fast_mode as fm
+from ambient.server import run_caps
 from ambient.server import runner as runner_mod
 from ambient.server.runner import SessionRunner
 from ambient.server.sandbox import SandboxLimits
@@ -189,6 +190,128 @@ class RunBudgetTests(unittest.TestCase):
         _run(r, [_tool_turn(2, 3), _answer("second")])
         stops = [p["stop_reason"] for t, p in events if t == "run.completed"]
         self.assertEqual(stops, ["end_turn", "end_turn"])
+
+    def test_wall_clock_cap_forces_a_final_answer(self):
+        r, events = _runner({"max_tool_calls_per_run": 0, "max_seconds_per_run": 300})
+        # 10 s into the run after the first tool turn, past the cap after the second.
+        r._run_elapsed = lambda: 10.0 if len(r._dispatcher.calls) < 2 else 301.0
+        _run(r, [_tool_turn(1, 1), _tool_turn(2, 1), _answer("out of time")])
+        done = [p for t, p in events if t == "run.completed"][-1]
+        self.assertEqual(done["stop_reason"], "max_seconds")
+        self.assertEqual(done["answer"], "out of time")
+        self.assertEqual(len(r._dispatcher.calls), 2)
+
+    def test_agent_is_warned_when_time_is_running_out(self):
+        r, _ = _runner({"max_tool_calls_per_run": 0, "max_seconds_per_run": 300})
+        r._run_elapsed = lambda: 240.0
+        _run(r, [_tool_turn(1, 1), _answer("done")])
+        warnings = [t for t in _texts(r) if t.startswith("Run budget:")]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("240 of 300 seconds used", warnings[0])
+
+    def test_turn_cap_forces_a_final_answer(self):
+        r, events = _runner({"max_tool_calls_per_run": 0})
+        r.max_turns_per_run = 3
+        seen = _run(r, [_tool_turn(t, 1) for t in range(1, 4)] + [_answer("from what I have")])
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(seen[-1]["tools"], [])
+        done = [p for t, p in events if t == "run.completed"][-1]
+        self.assertEqual(done["stop_reason"], "max_turns")
+        self.assertEqual(done["answer"], "from what I have")
+
+
+class PublicCeilingTests(unittest.TestCase):
+    """A public-scope caller's run is held to the ceiling whatever the session asks for."""
+
+    CEILING = {"max_turns_per_run": 30, "max_tool_calls_per_run": 4,
+               "max_input_tokens_per_run": 1000, "max_seconds_per_run": 300}
+
+    def test_clamp_lowers_but_never_raises(self):
+        clamp = run_caps.clamp
+        asked = {"max_turns_per_run": 120, "max_tool_calls_per_run": 2,
+                 "max_input_tokens_per_run": 0, "max_seconds_per_run": 9999}
+        self.assertEqual(clamp(asked, self.CEILING), {
+            "max_turns_per_run": 30,          # raised past the ceiling: held to it
+            "max_tool_calls_per_run": 2,      # lowered: kept
+            "max_input_tokens_per_run": 1000,  # "no cap": held to the ceiling
+            "max_seconds_per_run": 300,
+        })
+        self.assertEqual(clamp(asked, None), asked)
+        # A ceiling of 0 lifts that cap.
+        self.assertEqual(clamp(asked, {**self.CEILING, "max_seconds_per_run": 0})
+                         ["max_seconds_per_run"], 9999)
+
+    def test_the_ceiling_comes_from_settings(self):
+        with mock.patch.object(run_caps.settings, "public_max_tool_calls_per_run", 7):
+            self.assertEqual(run_caps.public_ceiling()["max_tool_calls_per_run"], 7)
+
+    def test_a_session_that_asks_for_no_caps_is_still_capped(self):
+        r, events = _runner({"max_tool_calls_per_run": 0, "max_input_tokens_per_run": 0})
+        r._run_ceiling = self.CEILING
+        responses = [_tool_turn(t, 2) for t in range(1, 10)]
+        responses.insert(2, _answer("capped"))
+        _run(r, responses)
+        self.assertEqual(len(r._dispatcher.calls), 4)
+        done = [p for t, p in events if t == "run.completed"][-1]
+        self.assertEqual(done["stop_reason"], "max_tool_calls")
+        self.assertEqual(done["answer"], "capped")
+
+    def test_the_ceiling_holds_the_turn_count(self):
+        r, events = _runner({"max_tool_calls_per_run": 0})
+        r._run_ceiling = {**self.CEILING, "max_turns_per_run": 2, "max_tool_calls_per_run": 0,
+                          "max_input_tokens_per_run": 0}
+        _run(r, [_tool_turn(1, 1), _tool_turn(2, 1), _answer("two turns")])
+        done = [p for t, p in events if t == "run.completed"][-1]
+        self.assertEqual(done["stop_reason"], "max_turns")
+        self.assertEqual(done["answer"], "two turns")
+
+    def test_without_a_ceiling_the_session_caps_stand(self):
+        r, events = _runner({"max_tool_calls_per_run": 0})
+        _run(r, [_tool_turn(t, 3) for t in range(1, 6)] + [_answer("done")])
+        self.assertEqual(len(r._dispatcher.calls), 15)
+
+
+class SendEventsCeilingTests(unittest.IsolatedAsyncioTestCase):
+    """The events route applies the ceiling by the caller's scope, on every message."""
+
+    async def _send(self, headers: dict, read_only: bool = False):
+        from ambient.server.routes import managed_agents as ma
+
+        got = {}
+
+        class Runner:
+            async def submit_user_message(self, text, output_structure=None, caps_ceiling=None):
+                got["ceiling"] = caps_ceiling
+
+        class Store:
+            async def get_session(self, _sid):
+                return {"session_id": "ses_1"}
+
+            async def append_event(self, *_a):
+                return {"event_id": "evt_1", "seq": 1, "ts": "now"}
+
+        class Broker:
+            async def claim(self, _sid):
+                return True
+
+            async def release(self, _sid):
+                return None
+
+        state = SimpleNamespace(store=Store(), broker=Broker(), runners={"ses_1": Runner()})
+        request = SimpleNamespace(headers=headers, app=SimpleNamespace(state=state),
+                                  state=SimpleNamespace(read_only=read_only))
+        body = {"events": [{"type": "user.message", "content": [{"type": "text", "text": "hi"}]}]}
+        await ma.send_events("ses_1", request, body)
+        return got["ceiling"]
+
+    async def test_full_key_runs_have_no_ceiling(self):
+        self.assertIsNone(await self._send({}))
+
+    async def test_public_scope_runs_get_the_ceiling(self):
+        self.assertEqual(await self._send({"x-ambient-scope": "public"}), run_caps.public_ceiling())
+
+    async def test_read_key_runs_get_the_ceiling(self):
+        self.assertEqual(await self._send({}, read_only=True), run_caps.public_ceiling())
 
 
 if __name__ == "__main__":

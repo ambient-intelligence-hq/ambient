@@ -73,6 +73,11 @@ public collections and their videos, and can't change the library:
 - Every other write, and the import, agent and session lists, return `403`.
 
 - A session is reachable by id only while the videos it covers are public.
+- A question asked in the public scope is held to the `PUBLIC_MAX_*_PER_RUN`
+  ceiling (by default 30 turns, 25 tool calls, 1.5M input tokens and 5 minutes).
+  Session `metadata` can lower those caps, not raise them. At a cap the agent
+  answers from what it has gathered, and `run.completed` carries the cap as
+  `stop_reason`.
 
 On the full key (`API_KEY`) the header narrows one request and is not a
 credential: whoever holds that key can leave it out. Set `API_KEY_READ` to get

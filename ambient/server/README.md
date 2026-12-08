@@ -343,7 +343,8 @@ Request:
 | `agent` | string \| object | ✓ | Agent id, or `{ "id": ..., "version": ... }`. Must exist. |
 | `environment_id` | string | ✓ | Must reference an existing environment |
 | `metadata.video_id` | string | ✓ | The video to analyze (or a `resources[]` entry carrying `video_id`/`id`/`name`) |
-| `metadata.max_turns_per_run` | string | | Per-run turn budget (default `20`) |
+| `metadata.max_turns_per_run` | string | | Per-run turn budget (default `MAX_TURNS_PER_RUN`, 120) |
+| `metadata.max_tool_calls_per_run`, `metadata.max_input_tokens_per_run`, `metadata.max_seconds_per_run` | string | | Per-run caps on tool calls, input tokens and wall-clock seconds; `0` is no cap. Runs in the public scope are also held to the `PUBLIC_MAX_*_PER_RUN` ceiling |
 | `title`, `resources` | string / array | | |
 
 Boots the sandbox asynchronously. Response — `201` (status `pending` →
@@ -630,7 +631,7 @@ Each frame is `event: <type>` / `id: <seq>` / `data: <json>`. All events except
 | `tool.started` | `tool_use_id`, `name` | dispatcher began executing the tool |
 | `tool.result` | `analysis`, `attachments` | tool succeeded |
 | `tool.failed` | `error: {code, message, traceback}` | tool raised |
-| `run.completed` | `stop_reason`, `answer` | run ended (`end_turn`\|`max_turns`\|`cancelled`\|`error`) |
+| `run.completed` | `stop_reason`, `answer` | run ended (`end_turn`\|`max_turns`\|`max_tool_calls`\|`max_input_tokens`\|`max_seconds`\|`cancelled`\|`error`). At a `max_*` cap the answer is written from what the agent had gathered |
 | `error` | `code`, `message`, `fatal` | unrecoverable error |
 
 Heartbeat: sse-starlette emits a `: ping` comment every ~15s during quiet

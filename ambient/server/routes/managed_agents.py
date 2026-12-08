@@ -47,6 +47,7 @@ from ambient.server.auth import require_api_key
 from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
                                   require_scope_allows)
 from ambient.server.errors import bad_request, conflict, not_found
+from ambient.server import run_caps
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -747,10 +748,11 @@ async def build_session_record(body: dict, store) -> dict:
         max_turns = int(meta.get("max_turns_per_run") or settings.max_turns_per_run)
     except (TypeError, ValueError):
         max_turns = settings.max_turns_per_run
-    # Per-run spend caps (metadata.max_tool_calls_per_run / max_input_tokens_per_run;
-    # 0 disables one). Omitted -> the engine defaults at run time.
+    # Per-run caps (metadata.max_tool_calls_per_run / max_input_tokens_per_run /
+    # max_seconds_per_run; 0 disables one). Omitted -> the engine defaults at run
+    # time. A public-scope caller's runs are also held to run_caps.public_ceiling().
     run_budget = {}
-    for key in ("max_tool_calls_per_run", "max_input_tokens_per_run"):
+    for key in ("max_tool_calls_per_run", "max_input_tokens_per_run", "max_seconds_per_run"):
         if meta.get(key) is not None:
             try:
                 run_budget[key] = max(0, int(meta[key]))
@@ -958,7 +960,10 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
         if runner is None:
             raise not_found("session", session_id)
         record = await store.append_event(session_id, "user.message", {"content": text})
-        await runner.submit_user_message(text, output_structure=output_structure)
+        # A public-scope caller can lower the session's caps but not raise them.
+        ceiling = run_caps.public_ceiling() if public_only(request) else None
+        await runner.submit_user_message(text, output_structure=output_structure,
+                                         caps_ceiling=ceiling)
     except SandboxNotReady:
         # Creator worker is still booting the sandbox; release and let the client retry.
         await broker.release(session_id)
