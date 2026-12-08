@@ -31,6 +31,7 @@ _ALLOWED = {
     ("GET", "/v1/files"),
     ("GET", "/v1/files/{file_id}"),
     ("GET", "/v1/files/{file_id}/content"),
+    ("GET", "/v1/files/{file_id}/url"),
     ("GET", "/v1/files/{file_id}/segments"),
     ("GET", "/v1/files/{file_id}/transcript"),
     ("POST", "/v1/search"),

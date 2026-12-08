@@ -359,6 +359,20 @@ AWS_SECRET_ACCESS_KEY=...
 - The key needs `s3:GetObject`, `s3:PutObject` and `s3:ListBucket` on the
   bucket. Keep the bucket private — everything is served through the engine or
   presigned URLs.
+- **Playback.** When a video's source is in the bucket, browsers fetch it from
+  the bucket, not through the Studio or engine: `GET /v1/files/{id}/url`
+  returns a signed URL good for `MEDIA_URL_TTL_SECONDS`, and the Studio sends
+  the player there. Uploads and imports are both copied to the bucket
+  (`IMPORT_STORE_SOURCES=false` leaves imports on the engine's disk). A video
+  that is only on the engine's disk still plays, streamed through the Studio.
+- **Public collections without signing.** Set `MEDIA_PUBLIC_BASE` to the base
+  URL of a public bucket or CDN over the same keys
+  (`<base>/videos/<video_id>.mp4`). Videos in public collections are then
+  served from it with plain, cacheable URLs; private collections keep signed
+  URLs. Anything reachable under that base can be fetched by whoever knows its
+  key, so point it only at storage you are willing to expose that way.
+- The engine no longer reads its key from the URL (`?api_key=`): send
+  `x-api-key` or `Authorization: Bearer`.
 - With `inprocess`, S3 is optional: videos are always kept in the engine's
   `/data` volume and copied to S3 when it's configured. Without S3, keep a
   single engine host so every worker sees the same volume.
@@ -584,6 +598,9 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `SANDBOX_BACKEND` | `inprocess` | `inprocess` (ffmpeg in the engine) or `e2b` |
 | `E2B_API_KEY`, `E2B_TEMPLATE` | —, `video-analysis-v1` | e2b backend |
 | `SANDBOX_WALL_SECONDS` | `1800` | Idle timeout for a session's e2b sandbox |
+| `MEDIA_PUBLIC_BASE` | unset | Base URL of a public bucket or CDN; videos in public collections are served from it |
+| `MEDIA_URL_TTL_SECONDS` | `3600` | How long a signed video URL stays valid |
+| `IMPORT_STORE_SOURCES` | `true` | Copy imported videos to the bucket when one is configured |
 | `USAGE_LOG` | `true` | Keep one row per search and question in `usage_events` |
 | `USAGE_LOG_QUERIES` | `true` | Store the query text in those rows |
 | `SESSION_IDLE_TTL_SECONDS` | `1800` | Stop a chat's sandbox and drop it from memory after this long without activity. `0` turns it off |

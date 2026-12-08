@@ -1,9 +1,12 @@
 import type { NextRequest } from "next/server";
 import { proxyContent } from "@/lib/ambient/engine";
+import { mediaUrlFor } from "@/lib/ambient/media-url";
 import { requireViewer } from "@/lib/auth-guard";
 
-// GET /api/ambient/files/:id/content — proxy the engine's ranged video stream so
-// the browser <video> element can play/seek without ever seeing the engine key.
+// GET /api/ambient/files/:id/content — what a <video src> points at. When the
+// video is in object storage the browser is sent there (a public or signed
+// URL) and fetches the bytes itself. Otherwise the engine's ranged stream is
+// proxied, so the browser never sees the engine key.
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -13,6 +16,13 @@ export async function GET(
     return viewer.response;
   }
   const { id } = await params;
+  const direct = await mediaUrlFor(id, viewer.scope);
+  if (direct) {
+    return new Response(null, {
+      headers: { "cache-control": "private, no-store", location: direct },
+      status: 302,
+    });
+  }
   const range = request.headers.get("range");
   const upstream = await proxyContent(id, range, viewer.scope);
 

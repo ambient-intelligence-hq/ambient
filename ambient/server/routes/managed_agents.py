@@ -44,12 +44,12 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
-from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
+from ambient.server.scope import (check_file, check_session, is_public, public_collection_ids, public_only,
                                   require_scope_allows)
 from ambient.server.endpoints import check_base_url
 from ambient.server.file_cleanup import purge_file
 from ambient.server.errors import APIError, bad_request, conflict, not_found
-from ambient.server import concurrency, run_caps, spend, usage_log
+from ambient.server import concurrency, media_urls, run_caps, spend, usage_log
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -549,6 +549,25 @@ def _resolve_local_video(rec: dict) -> Optional[str]:
 _RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
+@router.get("/files/{file_id}/url")
+async def file_url(file_id: str, request: Request) -> dict:
+    """Where to fetch this video's bytes without going through this server: a
+    public or signed object-storage URL. ``url`` is null when the video only
+    exists on this host; use ``/files/{id}/content`` then."""
+    rec = await request.app.state.store.get_file(file_id)
+    if rec is None:
+        raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
+    index = getattr(request.app.state, "index", None)
+    collection = await index.get_collection(rec["collection_id"]) if index and rec.get("collection_id") else None
+    try:
+        out = await media_urls.url_for(rec, collection_public=is_public(collection))
+    except Exception as exc:  # noqa: BLE001 - storage misconfigured: the caller can still use /content
+        log.warning("could not make a media URL for %s: %s", file_id, exc)
+        out = {"url": None, "kind": "content", "expires_at": None}
+    return {"id": file_id, "mime_type": rec.get("mime_type") or "video/mp4", **out}
+
+
 @router.get("/files/{file_id}/content")
 async def file_content(
     file_id: str,
@@ -557,8 +576,8 @@ async def file_content(
 ):
     """Stream the raw video bytes for Studio's player, with HTTP Range support so
     the browser can seek. Serves the host-local file; 404 when the source only
-    lives on S3 / hasn't been ingested locally (e.g. a pending youtube import).
-    Auth accepts `?api_key=` (see require_api_key) so a bare `<video src>` works.
+    lives on S3 / hasn't been ingested locally (e.g. a pending youtube import):
+    `/files/{id}/url` gives a URL for those.
     """
     from fastapi.responses import Response, StreamingResponse
     import mimetypes
@@ -569,6 +588,9 @@ async def file_content(
     await check_file(request, file_id, rec)
     path = _resolve_local_video(rec)
     if path is None:
+        if media_urls.object_key(rec):
+            raise APIError(404, "not_on_this_host",
+                           f"video {file_id} is in object storage; get its address from /v1/files/{file_id}/url")
         raise not_found("file content", file_id)
 
     file_size = os.path.getsize(path)

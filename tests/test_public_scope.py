@@ -191,11 +191,11 @@ class TestReadKey(TestPublicScope):
         self.assertEqual(self.read.delete("/v1/files/vid_open").status_code, 403)
         self.assertEqual(self.read.post("/v1/agents", json={}).status_code, 403)
 
-    def test_read_key_works_as_bearer_and_query(self):
+    def test_read_key_works_as_bearer_but_not_in_the_url(self):
         plain = TestClient(self.app)
         res = plain.get("/v1/collections", headers={"authorization": "Bearer read-key-for-tests"})
         self.assertEqual(self._names(res), ["open"])
-        self.assertEqual(self._names(plain.get("/v1/collections?api_key=read-key-for-tests")), ["open"])
+        self.assertEqual(plain.get("/v1/collections?api_key=read-key-for-tests").status_code, 401)
 
     def test_read_key_reaches_only_sessions_over_public_videos(self):
         # 404 from the scope check, before the handler runs.

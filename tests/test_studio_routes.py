@@ -82,10 +82,10 @@ class FileContentTests(unittest.TestCase):
         r = self.client.get("/v1/files/v1/content", headers={**self.auth, "Range": "bytes=5000-6000"})
         self.assertEqual(r.status_code, 416)
 
-    def test_query_param_auth(self):
-        # A bare <video src> can't set headers; the ?api_key= form must work.
+    def test_a_key_in_the_url_is_not_accepted(self):
+        # Keys in URLs end up in logs and history; browsers use /files/{id}/url.
         r = self.client.get(f"/v1/files/v1/content?api_key={settings.api_key}")
-        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.status_code, 401)
 
     def test_missing_auth_rejected(self):
         r = self.client.get("/v1/files/v1/content")

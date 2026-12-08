@@ -147,6 +147,26 @@ def _pick_extension(filename: str | None, mime_type: str | None) -> str:
     return ".mp4"
 
 
+def upload_source(local_path: str, video_id: str, mime_type: str | None = None) -> str | None:
+    """Copy a video's source file to object storage; its key, or None when no
+    bucket is configured or the upload failed (the local copy still works)."""
+    ext = os.path.splitext(local_path)[1] or ".mp4"
+    try:
+        client = get_s3_client()
+        if not client.bucket:
+            return None
+        # Must match where the agent's media backend reads it from:
+        # the e2b sandbox resolves `<s3_video_base_key>/<video_id>.mp4`
+        # (ambient/sandboxes/e2b/templates/video-analysis-v1/main.py).
+        key = f"{settings.s3_video_base_key}/{video_id}{ext}"
+        client.upload_file(local_path, key,
+                           extra_args={"ContentType": mime_type or f"video/{ext.lstrip('.')}"})
+        return key
+    except Exception as exc:  # best-effort: the local copy is enough for one host
+        log.warning("R2 upload failed for %s: %s", video_id, exc)
+        return None
+
+
 def store_video(data: bytes, filename: str | None, mime_type: str | None,
                 video_id: str | None = None) -> dict:
     """``store_video_file`` for bytes already in memory."""
@@ -178,22 +198,7 @@ def store_video_file(fileobj: BinaryIO, filename: str | None, mime_type: str | N
         _faststart_in_place(local_path)
     duration = _probe_duration_local(local_path)
 
-    r2_key: str | None = None
-    try:
-        client = get_s3_client()
-        if client.bucket:
-            # Must match where the agent's media backend reads it from:
-            # the e2b sandbox resolves `<s3_video_base_key>/<video_id>.mp4`
-            # (ambient/sandboxes/e2b/templates/video-analysis-v1/main.py).
-            r2_key = f"{settings.s3_video_base_key}/{video_id}{ext}"
-            client.upload_file(
-                local_path,
-                r2_key,
-                extra_args={"ContentType": mime_type or f"video/{ext.lstrip('.')}"},
-            )
-    except Exception as exc:  # best-effort — local cache is enough for local sandbox
-        log.warning("R2 upload failed for %s: %s", video_id, exc)
-        r2_key = None
+    r2_key = upload_source(local_path, video_id, mime_type)
 
     from ambient.server.store import _now
 

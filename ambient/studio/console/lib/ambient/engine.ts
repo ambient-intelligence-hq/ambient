@@ -419,6 +419,17 @@ export async function openEventStream(
   return res;
 }
 
+// Where the browser can fetch a video's bytes itself: an object-storage URL
+// (public, or signed and expiring). url is null when the engine only has the
+// video on its own disk; proxyContent serves those.
+export type MediaUrl = {
+  url: string | null;
+  kind: "public" | "signed" | "content";
+  expires_at: string | null;
+};
+export const getFileUrl = (id: string, scope?: EngineScope): Promise<MediaUrl> =>
+  json("GET", `/files/${seg(id)}/url`, undefined, scope);
+
 // Server-side proxy for video bytes with Range passthrough (used by the
 // /api/ambient/files/[id]/content route so <video> never sees the engine key).
 export async function proxyContent(
