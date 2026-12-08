@@ -44,8 +44,8 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
-from ambient.server.scope import (check_collection, check_file, check_files, public_collection_ids,
-                                  public_only, require_scope_allows)
+from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
+                                  require_scope_allows)
 from ambient.server.errors import bad_request, conflict, not_found
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
@@ -798,26 +798,12 @@ async def build_session_record(body: dict, store) -> dict:
     }
 
 
-async def _check_session_scope(request: Request, record: dict) -> None:
-    """A public-scope caller may only start a session over public videos."""
-    if not public_only(request):
-        return
-    if record.get("collection_id"):
-        index = getattr(request.app.state, "index", None)
-        col = await index.get_collection(record["collection_id"]) if index else None
-        check_collection(request, col or {"id": record["collection_id"]})
-    elif record.get("video_ids"):
-        await check_files(request, record["video_ids"])
-    else:
-        await check_file(request, record["video_id"])
-
-
 @router.post("/sessions", status_code=201)
 async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     store = request.app.state.store
     broker = request.app.state.broker
     record = await build_session_record(body, store)
-    await _check_session_scope(request, record)
+    await check_session(request, record)
     await store.create_session(record)
 
     runner = SessionRunner(

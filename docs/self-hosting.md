@@ -501,6 +501,7 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `LLM_MODEL` | `qwen/qwen3.5-27b` | Video model: watches clips; Fast mode; descriptions |
 | `AGENT_BASE_URL`, `AGENT_API_KEY` | = `LLM_*` | Separate endpoint for the agent model |
 | `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it**: the server refuses to start on a public address with the default. |
+| `API_KEY_READ` | — | Optional second key limited to public collections: read, search and run sessions over them, no changes. Must differ from `API_KEY` |
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
@@ -523,6 +524,7 @@ Studio settings:
 | `POSTGRES_URL` | Studio database (created on first start) |
 | `AUTH_SECRET` | Session encryption (`openssl rand -base64 32`) |
 | `ENGINE_URL`, `ENGINE_API_KEY` | How the Studio reaches the engine (server-side only) |
+| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for members use it instead of `ENGINE_API_KEY` |
 | `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. `github` signs in with GitHub only, with member and admin roles. Unset = guest sessions |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |

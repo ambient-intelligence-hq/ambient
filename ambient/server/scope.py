@@ -4,8 +4,9 @@ A request that sends ``X-Ambient-Scope: public`` reads only public collections
 and their videos, and can't change the library. The Studio sends it for members;
 admins and direct API clients leave it out and see everything.
 
-This narrows what one API key may do on a given request. It is not a second
-credential: whoever holds the key can leave the header out.
+On the full key the header narrows one request and is not a credential:
+whoever holds that key can leave it out. The read key (``API_KEY_READ``) is the
+credential form: every request made with it is in the public scope.
 """
 from __future__ import annotations
 
@@ -42,6 +43,10 @@ _ALLOWED = {
 
 
 def public_only(request: Request) -> bool:
+    # The read key (ambient/server/auth.py) is always in the public scope,
+    # whatever the header says.
+    if getattr(getattr(request, "state", None), "read_only", False):
+        return True
     value = (request.headers.get(SCOPE_HEADER) or "").strip().lower()
     if value and value != "public":
         # An unknown value must not fall back to seeing everything.
@@ -60,6 +65,16 @@ async def require_scope_allows(request: Request) -> None:
     route = request.scope.get("route")
     if (request.method, getattr(route, "path", None)) not in _ALLOWED:
         raise APIError(403, "forbidden", "this route is not available in the public scope")
+    session_id = request.path_params.get("session_id")
+    if session_id:
+        # A session is reachable only while what it covers is public.
+        record = await request.app.state.store.get_session(session_id)
+        if record is None:
+            raise not_found("session", session_id)
+        try:
+            await check_session(request, record)
+        except APIError:
+            raise not_found("session", session_id)
 
 
 async def _collection(request: Request, collection_id: Optional[str]) -> Optional[dict]:
@@ -103,3 +118,16 @@ async def check_files(request: Request, file_ids: list[str]) -> None:
         rec = await store.get_file(file_id)
         if rec is None or rec.get("collection_id") not in public:
             raise not_found("file", file_id)
+
+
+async def check_session(request: Request, record: dict) -> None:
+    """A public-scope caller may only use a session over public videos."""
+    if not public_only(request):
+        return
+    if record.get("collection_id"):
+        col = await _collection(request, record["collection_id"])
+        check_collection(request, col or {"id": record["collection_id"]})
+    elif record.get("video_ids"):
+        await check_files(request, record["video_ids"])
+    else:
+        await check_file(request, record.get("video_id") or "")
