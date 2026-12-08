@@ -151,6 +151,13 @@ describe("visitors", () => {
     }
   });
 
+  it("lets anyone read the legal pages", async () => {
+    open();
+    for (const path of ["/terms", "/privacy", "/attributions"]) {
+      assert.ok(passedThrough(await visit(path, "GET")), path);
+    }
+  });
+
   it("refuses a visitor everything else", async () => {
     open();
     for (const [method, path] of [

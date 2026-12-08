@@ -637,6 +637,9 @@ Studio settings:
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |
 | `STUDIO_PUBLIC_BROWSE` | `1` lets signed-out visitors browse and search public collections (GitHub mode) |
 | `STUDIO_PUBLIC_URL` | The Studio's public address, e.g. `https://studio.example.com`. With `STUDIO_PUBLIC_BROWSE=1` it turns on `/sitemap.xml` and lets search engines index the library, search and public collection pages. Unset (falls back to `AUTH_URL`): `robots.txt` keeps crawlers out |
+| `STUDIO_OPERATOR_NAME` | Who runs this Studio, as `/terms` and `/privacy` name them. Unset: "the operator of this site" |
+| `STUDIO_CONTACT_EMAIL` | The address `/terms`, `/privacy` and `/attributions` give for takedown requests, abuse reports and privacy requests. Unset: the pages say no address has been set |
+| `STUDIO_LEGAL_PAGES` | `1` shows the Terms · Privacy · Attributions links in the sidebar and on the sign-in page, `0` hides them. Unset: shown when `STUDIO_ACCESS=github`. The three pages themselves are always readable without signing in. Their wording is a starting draft: have it reviewed before relying on it |
 | `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |
