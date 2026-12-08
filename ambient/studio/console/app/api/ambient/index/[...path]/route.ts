@@ -1,6 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { engineFetch } from "@/lib/ambient/engine";
 import { roleNeeded } from "@/lib/ambient/index-access";
+import { clientIp, isLimited, quotaSubject } from "@/lib/quota";
+import { takeQuota } from "@/lib/quota-server";
 import { engineScopeFor, requireRole, requireViewer } from "@/lib/auth-guard";
 
 // /api/ambient/index/<engine path> — the browser's way to the engine's video-index
@@ -43,6 +45,7 @@ async function forward(
   // Read routes are open to members and, where allowed, visitors; the rest
   // need an admin.
   let scope: ReturnType<typeof engineScopeFor>;
+  let refundSearch: (() => Promise<void>) | null = null;
   if (roleNeeded(request.method, joined) === "admin") {
     const guard = await requireRole("admin");
     if (!guard.ok) {
@@ -55,6 +58,24 @@ async function forward(
       return viewer.response;
     }
     scope = viewer.scope;
+    // Each search embeds its query, which costs money: limit how many a
+    // member or a visitor (by address) may run.
+    if (joined === "search" && isLimited(viewer.user?.role)) {
+      const taken = await takeQuota(
+        "search",
+        quotaSubject(viewer.user?.id, clientIp(request.headers))
+      );
+      if (!taken.ok) {
+        return NextResponse.json(
+          { error: taken.message },
+          {
+            headers: { "retry-after": String(taken.retryAfter) },
+            status: 429,
+          }
+        );
+      }
+      refundSearch = taken.refund;
+    }
   }
   const allowed = (ROUTES[request.method] ?? []).some((re) => re.test(joined));
   if (!allowed) {
@@ -78,6 +99,7 @@ async function forward(
       status: upstream.status,
     });
   } catch (e) {
+    await refundSearch?.();
     return NextResponse.json(
       { error: `engine unreachable: ${(e as Error).message}` },
       { status: 502 }

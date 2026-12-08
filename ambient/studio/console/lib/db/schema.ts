@@ -2,6 +2,7 @@ import type { InferSelectModel } from "drizzle-orm";
 import {
   boolean,
   foreignKey,
+  integer,
   json,
   pgTable,
   primaryKey,
@@ -159,3 +160,20 @@ export const stream = pgTable(
 );
 
 export type Stream = InferSelectModel<typeof stream>;
+
+// Usage counters for quotas (lib/quota.ts): one row per subject, bucket and
+// window. `subject` is "user:<id>" or "ip:<address>"; `window` names the fixed
+// window, e.g. "2026-12-08". Rows past `expiresAt` are dead and get deleted.
+export const quotaUsage = pgTable(
+  "QuotaUsage",
+  {
+    bucket: varchar("bucket", { length: 32 }).notNull(),
+    count: integer("count").notNull().default(0),
+    expiresAt: timestamp("expiresAt").notNull(),
+    subject: varchar("subject", { length: 128 }).notNull(),
+    window: varchar("window", { length: 32 }).notNull(),
+  },
+  (table) => ({
+    pk: primaryKey({ columns: [table.subject, table.bucket, table.window] }),
+  })
+);

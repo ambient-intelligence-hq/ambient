@@ -11,6 +11,7 @@ import {
   inArray,
   isNull,
   lt,
+  sql,
   type SQL,
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -26,6 +27,7 @@ import {
   type DBMessage,
   document,
   message,
+  quotaUsage,
   type Suggestion,
   stream,
   suggestion,
@@ -754,6 +756,92 @@ export async function getStreamIdsByChatId({ chatId }: { chatId: string }) {
       .execute();
 
     return streamIds.map(({ id }) => id);
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", { cause: error });
+  }
+}
+
+// ---- quotas (lib/quota.ts) ---------------------------------------------------
+
+// Count one use and return the new total for the window. One statement, so two
+// requests at once can't both read the same count.
+export async function addQuotaUse({
+  subject,
+  bucket,
+  window,
+  expiresAt,
+}: {
+  subject: string;
+  bucket: string;
+  window: string;
+  expiresAt: Date;
+}): Promise<number> {
+  try {
+    const [row] = await db
+      .insert(quotaUsage)
+      .values({ bucket, count: 1, expiresAt, subject, window })
+      .onConflictDoUpdate({
+        set: { count: sql`${quotaUsage.count} + 1` },
+        target: [quotaUsage.subject, quotaUsage.bucket, quotaUsage.window],
+      })
+      .returning({ count: quotaUsage.count });
+    // Now and then, clear windows that have ended.
+    if (Math.random() < 0.02) {
+      await db.delete(quotaUsage).where(lt(quotaUsage.expiresAt, new Date()));
+    }
+    return row?.count ?? 1;
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", { cause: error });
+  }
+}
+
+// Give a use back, e.g. when the question it was counted for never started.
+export async function removeQuotaUse({
+  subject,
+  bucket,
+  window,
+}: {
+  subject: string;
+  bucket: string;
+  window: string;
+}): Promise<void> {
+  try {
+    await db
+      .update(quotaUsage)
+      .set({ count: sql`greatest(${quotaUsage.count} - 1, 0)` })
+      .where(
+        and(
+          eq(quotaUsage.subject, subject),
+          eq(quotaUsage.bucket, bucket),
+          eq(quotaUsage.window, window)
+        )
+      );
+  } catch {
+    /* best-effort */
+  }
+}
+
+export async function getQuotaUse({
+  subject,
+  bucket,
+  window,
+}: {
+  subject: string;
+  bucket: string;
+  window: string;
+}): Promise<number> {
+  try {
+    const [row] = await db
+      .select({ count: quotaUsage.count })
+      .from(quotaUsage)
+      .where(
+        and(
+          eq(quotaUsage.subject, subject),
+          eq(quotaUsage.bucket, bucket),
+          eq(quotaUsage.window, window)
+        )
+      );
+    return row?.count ?? 0;
   } catch (error) {
     throw new ChatbotError("bad_request:database", { cause: error });
   }
