@@ -1,6 +1,12 @@
 "use client";
 
-import { ArrowLeftIcon, InfoIcon, UsersIcon, WalletIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  InboxIcon,
+  InfoIcon,
+  UsersIcon,
+  WalletIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import {
@@ -12,9 +18,10 @@ import {
 } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { AgentsPanel } from "./agents-panel";
+import { RequestsPanel } from "./requests-panel";
 import { UsagePanel } from "./usage-panel";
 
-type SectionId = "agents" | "spend" | "about";
+type SectionId = "agents" | "spend" | "requests" | "about";
 
 const SECTIONS: {
   id: SectionId;
@@ -34,6 +41,12 @@ const SECTIONS: {
     label: "Spend",
     description: "Today's model spend, the daily cap, and the pause switch.",
     icon: WalletIcon,
+  },
+  {
+    id: "requests",
+    label: "Requests",
+    description: "Datasets people asked to have added to the library.",
+    icon: InboxIcon,
   },
   {
     id: "about",
@@ -100,6 +113,7 @@ export function SettingsShell() {
 
           {section === "agents" && <AgentsPanel />}
           {section === "spend" && <UsagePanel />}
+          {section === "requests" && <RequestsPanel />}
           {section === "about" && <AboutPanel />}
         </main>
       </div>

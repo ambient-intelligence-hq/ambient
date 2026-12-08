@@ -177,3 +177,17 @@ export const quotaUsage = pgTable(
     pk: primaryKey({ columns: [table.subject, table.bucket, table.window] }),
   })
 );
+
+// "Request a dataset" (Library): what a signed-in person asked to have added.
+export const datasetRequest = pgTable("DatasetRequest", {
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  id: uuid("id").primaryKey().notNull().defaultRandom(),
+  name: varchar("name", { length: 120 }).notNull(),
+  reason: text("reason").notNull().default(""),
+  url: varchar("url", { length: 500 }).notNull().default(""),
+  userId: uuid("userId")
+    .notNull()
+    .references(() => user.id),
+});
+
+export type DatasetRequest = InferSelectModel<typeof datasetRequest>;

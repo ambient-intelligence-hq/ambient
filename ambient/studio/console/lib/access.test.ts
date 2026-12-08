@@ -131,12 +131,19 @@ describe("engine key", () => {
 
 describe("visitor pages", () => {
   it("covers the library, a collection and search only", () => {
-    for (const path of ["/library", "/library/col_1", "/search"]) {
+    for (const path of [
+      "/library",
+      "/library/col_1",
+      "/library/col_1/opengraph-image",
+      "/library/col_1/opengraph-image-10xmby",
+      "/search",
+    ]) {
       assert.ok(isVisitorPage(path), path);
     }
     for (const path of [
       "/",
       "/library/new",
+      "/library/new/opengraph-image",
       "/library/col_1/edit",
       "/settings",
       "/chat/1",

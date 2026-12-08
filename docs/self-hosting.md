@@ -636,6 +636,7 @@ Studio settings:
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |
 | `STUDIO_PUBLIC_BROWSE` | `1` lets signed-out visitors browse and search public collections (GitHub mode) |
+| `STUDIO_PUBLIC_URL` | The Studio's public address, e.g. `https://studio.example.com`. With `STUDIO_PUBLIC_BROWSE=1` it turns on `/sitemap.xml` and lets search engines index the library, search and public collection pages. Unset (falls back to `AUTH_URL`): `robots.txt` keeps crawlers out |
 | `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |

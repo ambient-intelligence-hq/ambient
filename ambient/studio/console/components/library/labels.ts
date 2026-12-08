@@ -121,3 +121,17 @@ export function importSource(uri: string): string {
       return uri;
   }
 }
+
+// "41 h", "2.5 h" or "38 min": how much video a collection holds.
+export function fmtHours(seconds: number | null | undefined): string {
+  const s = Math.max(0, seconds ?? 0);
+  if (s < 3600) {
+    return `${Math.max(1, Math.round(s / 60))} min`;
+  }
+  const h = s / 3600;
+  return `${h < 10 ? h.toFixed(1).replace(/\.0$/, "") : Math.round(h).toLocaleString()} h`;
+}
+
+// A new chat about a collection with the question typed in, ready to send.
+export const askHref = (collectionId: string, question: string) =>
+  `/?collection=${encodeURIComponent(collectionId)}&ask=${encodeURIComponent(question)}`;
