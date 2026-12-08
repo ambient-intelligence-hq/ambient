@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 
+import { accessMode } from "@/lib/access";
 import { isClosedAccess } from "@/lib/constants";
 import { createUser, getUser } from "@/lib/db/queries";
 
@@ -87,4 +88,14 @@ export const register = async (
 
     return { status: "failed" };
   }
+};
+
+// GitHub-only installs: start the OAuth flow. Who may finish it is decided in
+// the signIn callback (app/(auth)/auth.ts).
+export const signInWithGithub = async () => {
+  if (accessMode() !== "github") {
+    return;
+  }
+  const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+  await signIn("github", { redirectTo: `${base}/` });
 };

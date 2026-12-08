@@ -20,6 +20,9 @@ services:
       DATABASE_URL: postgresql://ambient:ambient@postgres:5432/ambient
       REDIS_URL: redis://redis:6379/0
       SERVER_WORKERS: "2"
+      # This compose file is the local development stack, so the built-in API key
+      # is allowed. Set API_KEY in .env and remove this for anything shared.
+      ALLOW_DEFAULT_API_KEY: "${ALLOW_DEFAULT_API_KEY:-1}"
     ports:
       - "8080:8080"
     volumes:

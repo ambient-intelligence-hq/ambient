@@ -26,6 +26,7 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { useActiveVideo } from "@/hooks/use-active-chat";
+import { useIsAdmin } from "@/hooks/use-role";
 import { useVideoIntake } from "@/hooks/use-video-intake";
 import { VideoLibraryDialog } from "./video-library-dialog";
 
@@ -42,6 +43,8 @@ export function VideoEmptyState() {
   const { videoId, selectVideo } = useActiveVideo();
   const { uploadVideo, importYouTube, upload, importing, busy } =
     useVideoIntake();
+  // Adding videos (upload, YouTube) is for admins; members pick from the library.
+  const isAdmin = useIsAdmin();
   const fileRef = useRef<HTMLInputElement>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [url, setUrl] = useState("");
@@ -82,37 +85,41 @@ export function VideoEmptyState() {
         </div>
 
         <h2 className="mt-6 font-semibold text-2xl tracking-tight">
-          Add a video to get started
+          {isAdmin
+            ? "Add a video to get started"
+            : "Choose a video to get started"}
         </h2>
         <p className="mt-2 text-muted-foreground text-sm">
           Analyze, ask questions, or take action with Ambient.
         </p>
 
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-          <Button
-            className="h-11 min-w-36 gap-2 rounded-full px-6 font-medium"
-            disabled={busy}
-            onClick={openFilePicker}
-          >
-            {upload ? (
-              <Loader2Icon className="size-4 animate-spin" />
-            ) : (
-              <UploadIcon className="size-4" />
-            )}
-            {upload
-              ? upload.progress < 1
-                ? `Uploading ${uploadPercent}%`
-                : "Preparing…"
-              : "Add video"}
-          </Button>
+          {isAdmin ? (
+            <Button
+              className="h-11 min-w-36 gap-2 rounded-full px-6 font-medium"
+              disabled={busy}
+              onClick={openFilePicker}
+            >
+              {upload ? (
+                <Loader2Icon className="size-4 animate-spin" />
+              ) : (
+                <UploadIcon className="size-4" />
+              )}
+              {upload
+                ? upload.progress < 1
+                  ? `Uploading ${uploadPercent}%`
+                  : "Preparing…"
+                : "Add video"}
+            </Button>
+          ) : null}
           <Button
             className="h-11 min-w-36 gap-2 rounded-full border border-border/60 px-6 font-medium"
             disabled={busy}
             onClick={openLibrary}
-            variant="secondary"
+            variant={isAdmin ? "secondary" : "default"}
           >
             <FolderOpenIcon className="size-4" />
-            Browse files
+            {isAdmin ? "Browse files" : "Browse videos"}
           </Button>
         </div>
 
@@ -133,43 +140,47 @@ export function VideoEmptyState() {
           </div>
         ) : null}
 
-        <div className="mt-8 flex w-full items-center gap-3 text-muted-foreground text-xs">
-          <span className="h-px flex-1 bg-border" />
-          or paste a YouTube URL
-          <span className="h-px flex-1 bg-border" />
-        </div>
+        {isAdmin ? (
+          <>
+            <div className="mt-8 flex w-full items-center gap-3 text-muted-foreground text-xs">
+              <span className="h-px flex-1 bg-border" />
+              or paste a YouTube URL
+              <span className="h-px flex-1 bg-border" />
+            </div>
 
-        <form className="mt-4 w-full" onSubmit={onImport}>
-          <InputGroup className="h-12 rounded-2xl bg-card shadow-[var(--shadow-card)]">
-            <InputGroupAddon className="pl-4">
-              <YoutubeIcon className="text-muted-foreground" />
-            </InputGroupAddon>
-            <InputGroupInput
-              aria-label="YouTube URL"
-              disabled={busy}
-              inputMode="url"
-              onChange={onUrlChange}
-              placeholder="https://www.youtube.com/watch?v=..."
-              value={url}
-            />
-            <InputGroupAddon align="inline-end" className="pr-2">
-              <InputGroupButton
-                aria-label="Import from YouTube"
-                className="rounded-xl"
-                disabled={busy || !url.trim()}
-                size="icon-sm"
-                type="submit"
-                variant="secondary"
-              >
-                {importing ? (
-                  <Loader2Icon className="size-4 animate-spin" />
-                ) : (
-                  <ArrowRightIcon className="size-4" />
-                )}
-              </InputGroupButton>
-            </InputGroupAddon>
-          </InputGroup>
-        </form>
+            <form className="mt-4 w-full" onSubmit={onImport}>
+              <InputGroup className="h-12 rounded-2xl bg-card shadow-[var(--shadow-card)]">
+                <InputGroupAddon className="pl-4">
+                  <YoutubeIcon className="text-muted-foreground" />
+                </InputGroupAddon>
+                <InputGroupInput
+                  aria-label="YouTube URL"
+                  disabled={busy}
+                  inputMode="url"
+                  onChange={onUrlChange}
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  value={url}
+                />
+                <InputGroupAddon align="inline-end" className="pr-2">
+                  <InputGroupButton
+                    aria-label="Import from YouTube"
+                    className="rounded-xl"
+                    disabled={busy || !url.trim()}
+                    size="icon-sm"
+                    type="submit"
+                    variant="secondary"
+                  >
+                    {importing ? (
+                      <Loader2Icon className="size-4 animate-spin" />
+                    ) : (
+                      <ArrowRightIcon className="size-4" />
+                    )}
+                  </InputGroupButton>
+                </InputGroupAddon>
+              </InputGroup>
+            </form>
+          </>
+        ) : null}
 
         <div className="mt-14 grid w-full grid-cols-3 gap-4">
           {FEATURES.map(({ icon: Icon, label }) => (

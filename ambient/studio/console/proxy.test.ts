@@ -10,13 +10,13 @@ process.env.AUTH_SECRET = "test-secret-for-proxy-tests";
 
 const COOKIE = "authjs.session-token";
 
-async function request(path: string, email?: string) {
+async function request(path: string, email?: string, githubLogin?: string) {
   const headers = new Headers();
   if (email) {
     const token = await encode({
       salt: COOKIE,
       secret: process.env.AUTH_SECRET as string,
-      token: { email, id: "user-id", type: "regular" },
+      token: { email, githubLogin, id: "user-id", type: "regular" },
     });
     headers.set("cookie", `${COOKIE}=${token}`);
   }
@@ -29,6 +29,7 @@ const passedThrough = (res: Response) =>
 
 afterEach(() => {
   delete process.env.STUDIO_ACCESS;
+  delete process.env.STUDIO_ADMIN_GITHUB_LOGINS;
 });
 
 describe("closed access", () => {
@@ -76,6 +77,35 @@ describe("closed access", () => {
   it("keeps the health check public", async () => {
     close();
     assert.equal((await proxy(await request("/ping"))).status, 200);
+  });
+});
+
+describe("github access", () => {
+  const github = () => {
+    process.env.STUDIO_ACCESS = "github";
+    process.env.STUDIO_ADMIN_GITHUB_LOGINS = "alice";
+  };
+  const target = (res: Response) =>
+    new URL(res.headers.get("location") ?? "").pathname;
+
+  it("sends members away from admin-only pages", async () => {
+    github();
+    const settings = await proxy(await request("/settings", "b@x.io", "bob"));
+    assert.equal(target(settings), "/");
+    const create = await proxy(await request("/library/new", "b@x.io", "bob"));
+    assert.equal(target(create), "/library");
+  });
+
+  it("lets members into the rest", async () => {
+    github();
+    const res = await proxy(await request("/library", "b@x.io", "bob"));
+    assert.ok(passedThrough(res));
+  });
+
+  it("lets admins into admin-only pages", async () => {
+    github();
+    const res = await proxy(await request("/settings", "a@x.io", "alice"));
+    assert.ok(passedThrough(res));
   });
 });
 

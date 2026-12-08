@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useIsAdmin } from "@/hooks/use-role";
 import { useVideoIntake, VIDEO_FILES_KEY } from "@/hooks/use-video-intake";
 import { cn, fetcher } from "@/lib/utils";
 
@@ -253,6 +254,7 @@ export function VideoLibraryDialog({
   const [query, setQuery] = useState("");
   const { uploadVideo, importYouTube, upload, importing, busy } =
     useVideoIntake();
+  const isAdmin = useIsAdmin();
   const fileRef = useRef<HTMLInputElement>(null);
   const { data, isLoading } = useSWR<{ data: EngineFile[] }>(
     open ? VIDEO_FILES_KEY : null,
@@ -267,7 +269,9 @@ export function VideoLibraryDialog({
   }, [data, query]);
   const total = data?.data?.length ?? 0;
   // Pasting a YouTube link into the search box offers to import it instead.
-  const youTubeUrl = YOUTUBE_URL.test(query.trim()) ? query.trim() : null;
+  // Importing and uploading are for admins.
+  const youTubeUrl =
+    isAdmin && YOUTUBE_URL.test(query.trim()) ? query.trim() : null;
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -333,31 +337,39 @@ export function VideoLibraryDialog({
                 {youTubeUrl ? <YoutubeIcon /> : <SearchIcon />}
               </InputGroupAddon>
               <InputGroupInput
-                aria-label="Search videos or paste a YouTube URL"
+                aria-label={
+                  isAdmin
+                    ? "Search videos or paste a YouTube URL"
+                    : "Search videos"
+                }
                 autoFocus
                 onChange={onQueryChange}
                 onKeyDown={onQueryKeyDown}
                 placeholder={
-                  total
-                    ? `Search ${total} videos or paste a YouTube URL…`
-                    : "Search videos or paste a YouTube URL…"
+                  isAdmin
+                    ? total
+                      ? `Search ${total} videos or paste a YouTube URL…`
+                      : "Search videos or paste a YouTube URL…"
+                    : "Search videos…"
                 }
                 value={query}
               />
             </InputGroup>
-            <Button
-              className="h-10 gap-2 rounded-md px-4"
-              disabled={busy}
-              onClick={openFilePicker}
-              variant="outline"
-            >
-              {upload ? (
-                <Loader2Icon className="size-4 animate-spin" />
-              ) : (
-                <UploadIcon className="size-4" />
-              )}
-              Upload
-            </Button>
+            {isAdmin ? (
+              <Button
+                className="h-10 gap-2 rounded-md px-4"
+                disabled={busy}
+                onClick={openFilePicker}
+                variant="outline"
+              >
+                {upload ? (
+                  <Loader2Icon className="size-4 animate-spin" />
+                ) : (
+                  <UploadIcon className="size-4" />
+                )}
+                Upload
+              </Button>
+            ) : null}
             <input
               accept="video/*"
               className="hidden"

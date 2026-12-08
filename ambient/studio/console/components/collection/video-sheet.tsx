@@ -32,7 +32,7 @@ export function VideoSheet({
 }: {
   video: CollectionVideo | null;
   onClose: () => void;
-  onRetry: (v: CollectionVideo) => void;
+  onRetry?: (v: CollectionVideo) => void;
   retrying: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -88,8 +88,9 @@ export function VideoSheet({
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <VideoStatusPill video={video} />
-                  {video.index_status === "failed" ||
-                  video.index_warnings?.length ? (
+                  {onRetry &&
+                  (video.index_status === "failed" ||
+                    video.index_warnings?.length) ? (
                     <Button
                       className="ml-auto"
                       disabled={retrying}

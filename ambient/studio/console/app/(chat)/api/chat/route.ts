@@ -242,7 +242,13 @@ export async function POST(request: Request) {
     if (turnScope && !ambientSessionId) {
       // Bind the session to a custom engine agent when the active definition
       // sets a model; otherwise the engine uses its default seeded agent.
-      const engineAgentId = await resolveEngineAgentId(agentDef, ambientMode);
+      // Only admins may run a custom definition (their own model, system prompt
+      // or endpoint). Anyone else gets the engine's default agent for the mode,
+      // whatever the request carries.
+      const engineAgentId = await resolveEngineAgentId(
+        session.user.role === "admin" ? agentDef : undefined,
+        ambientMode
+      );
       const s = await createEngineSession(turnScope, ambientMode, engineAgentId);
       ambientSessionId = s.id;
       await setChatSession(id, ambientSessionId);

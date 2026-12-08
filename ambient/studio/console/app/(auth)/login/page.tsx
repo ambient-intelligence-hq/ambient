@@ -1,18 +1,32 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { isClosedAccess } from "@/lib/constants";
+import { accessMode, isGithubConfigured } from "@/lib/access";
+import { GithubSignIn } from "./github-sign-in";
 import { LoginForm } from "./login-form";
 
-// Read at request time: the same image serves open and closed installs.
-async function LoginFormForAccess() {
+// Read at request time: the same image serves every kind of install.
+async function LoginForAccess({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   await connection();
-  return <LoginForm openAccess={!isClosedAccess()} />;
+  const mode = accessMode();
+  if (mode === "github") {
+    const { error } = await searchParams;
+    return <GithubSignIn configured={isGithubConfigured()} error={error} />;
+  }
+  return <LoginForm openAccess={mode === "open"} />;
 }
 
-export default function Page() {
+export default function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   return (
     <Suspense>
-      <LoginFormForAccess />
+      <LoginForAccess searchParams={searchParams} />
     </Suspense>
   );
 }

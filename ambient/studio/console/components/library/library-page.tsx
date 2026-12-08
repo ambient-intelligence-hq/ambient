@@ -28,6 +28,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useIsAdmin } from "@/hooks/use-role";
 import { indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
@@ -59,8 +60,10 @@ export function LibraryPage() {
         latest?.data.some((c) => c.counts.pending > 0) ? 5000 : 0,
     }
   );
+  // Imports and creating collections are for admins.
+  const isAdmin = useIsAdmin();
   const imports = useSWR<{ data: ImportRecord[] }>(
-    indexPath("imports"),
+    isAdmin ? indexPath("imports") : null,
     indexFetcher,
     {
       refreshInterval: (latest) =>
@@ -123,6 +126,7 @@ export function LibraryPage() {
 }
 
 function HeaderActions() {
+  const isAdmin = useIsAdmin();
   const router = useRouter();
   const [q, setQ] = useState("");
   const onSubmit = useCallback(
@@ -154,12 +158,14 @@ function HeaderActions() {
           />
         </PromptField>
       </form>
-      <Button asChild>
-        <Link href="/library/new">
-          New collection
-          <ArrowRightIcon />
-        </Link>
-      </Button>
+      {isAdmin ? (
+        <Button asChild>
+          <Link href="/library/new">
+            New collection
+            <ArrowRightIcon />
+          </Link>
+        </Button>
+      ) : null}
     </>
   );
 }
@@ -419,6 +425,7 @@ function ImportResult({ imp }: { imp: ImportRecord }) {
 }
 
 function EmptyState() {
+  const isAdmin = useIsAdmin();
   return (
     <CornerBox className="flex flex-col items-center gap-3 px-6 py-16 text-center">
       <LibraryIcon className="size-5 text-muted-foreground" />
@@ -429,12 +436,14 @@ function EmptyState() {
         A collection groups videos indexed with one recipe so you can search
         them and ask the agent about all of them at once.
       </p>
-      <Button asChild className="mt-2">
-        <Link href="/library/new">
-          <PlusIcon />
-          New collection
-        </Link>
-      </Button>
+      {isAdmin ? (
+        <Button asChild className="mt-2">
+          <Link href="/library/new">
+            <PlusIcon />
+            New collection
+          </Link>
+        </Button>
+      ) : null}
     </CornerBox>
   );
 }

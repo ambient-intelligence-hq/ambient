@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useActiveVideo } from "@/hooks/use-active-chat";
+import { useIsAdmin } from "@/hooks/use-role";
 import { isVideoFile, useVideoIntake } from "@/hooks/use-video-intake";
 import { cn } from "@/lib/utils";
 import { toast } from "./toast";
@@ -28,6 +29,7 @@ export function StageDropZone({
 }) {
   const { boundToVideo } = useActiveVideo();
   const { uploadVideo, busy } = useVideoIntake();
+  const isAdmin = useIsAdmin();
   const [dragging, setDragging] = useState(false);
   // dragenter/dragleave fire for every child crossed; count them so the overlay
   // doesn't flicker as the cursor moves over the stage's contents.
@@ -82,6 +84,11 @@ export function StageDropZone({
     },
     [busy, uploadVideo]
   );
+
+  // Uploading is for admins; for anyone else the stage is not a drop target.
+  if (!isAdmin) {
+    return <div className={cn("relative", className)}>{children}</div>;
+  }
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a drop target, not a control — keyboard users add videos via the stage's buttons

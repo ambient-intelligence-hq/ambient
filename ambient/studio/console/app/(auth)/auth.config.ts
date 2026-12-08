@@ -6,6 +6,9 @@ export const authConfig = {
   basePath: "/api/auth",
   callbacks: {},
   pages: {
+    // A refused sign-in (not on the allow-list) lands back on the login page
+    // with ?error=AccessDenied.
+    error: `${base}/login`,
     newUser: `${base}/`,
     signIn: `${base}/login`,
   },

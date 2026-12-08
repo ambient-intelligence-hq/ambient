@@ -2,8 +2,16 @@ import { compare } from "bcrypt-ts";
 import NextAuth, { type DefaultSession } from "next-auth";
 import type { DefaultJWT } from "next-auth/jwt";
 import Credentials from "next-auth/providers/credentials";
-import { DUMMY_PASSWORD, isClosedAccess } from "@/lib/constants";
-import { createGuestUser, getUser } from "@/lib/db/queries";
+import GitHub from "next-auth/providers/github";
+import {
+  accessMode,
+  isGithubConfigured,
+  isGithubLoginAllowed,
+  type Role,
+  roleFor,
+} from "@/lib/access";
+import { DUMMY_PASSWORD } from "@/lib/constants";
+import { createGuestUser, getUser, upsertGithubUser } from "@/lib/db/queries";
 import { authConfig } from "./auth.config";
 
 export type UserType = "guest" | "regular";
@@ -13,6 +21,10 @@ declare module "next-auth" {
     user: {
       id: string;
       type: UserType;
+      // What the user may do (lib/access.ts). Worked out from the environment on
+      // every request, so changing the admin list needs no new sign-in.
+      role: Role;
+      githubLogin?: string;
     } & DefaultSession["user"];
   }
 
@@ -25,10 +37,19 @@ declare module "next-auth" {
 
 declare module "next-auth/jwt" {
   interface JWT extends DefaultJWT {
+    githubLogin?: string;
     id: string;
     type: UserType;
   }
 }
+
+type GithubProfile = {
+  id?: number | string;
+  login?: string;
+  email?: string | null;
+  name?: string | null;
+  avatar_url?: string | null;
+};
 
 export const {
   handlers: { GET, POST },
@@ -38,7 +59,22 @@ export const {
 } = NextAuth({
   ...authConfig,
   callbacks: {
-    jwt({ token, user }) {
+    async jwt({ token, user, account, profile }) {
+      if (account?.provider === "github" && profile) {
+        const gh = profile as GithubProfile;
+        const row = await upsertGithubUser({
+          email: gh.email,
+          githubId: String(gh.id),
+          image: gh.avatar_url,
+          login: String(gh.login),
+          name: gh.name,
+        });
+        token.id = row.id;
+        token.email = row.email;
+        token.type = "regular";
+        token.githubLogin = String(gh.login);
+        return token;
+      }
       if (user) {
         token.id = user.id as string;
         token.type = user.type;
@@ -50,14 +86,34 @@ export const {
       if (session.user) {
         session.user.id = token.id;
         session.user.type = token.type;
+        session.user.githubLogin = token.githubLogin;
+        session.user.role = roleFor(token.githubLogin);
       }
 
       return session;
     },
+    signIn({ account, profile }) {
+      if (account?.provider !== "github") {
+        return true;
+      }
+      // /api/auth is public, so this runs for anyone who starts the GitHub flow.
+      const login = (profile as GithubProfile | undefined)?.login;
+      if (accessMode() !== "github" || !login) {
+        return false;
+      }
+      return isGithubLoginAllowed(login);
+    },
   },
   providers: [
+    // Registered only when its keys are set; refused in signIn() unless
+    // STUDIO_ACCESS=github.
+    ...(isGithubConfigured() ? [GitHub] : []),
     Credentials({
       async authorize(credentials) {
+        // GitHub-only installs have no passwords.
+        if (accessMode() === "github") {
+          return null;
+        }
         const email = String(credentials.email ?? "");
         const password = String(credentials.password ?? "");
         const users = await getUser(email);
@@ -90,7 +146,7 @@ export const {
     Credentials({
       async authorize() {
         // /api/auth is public, so this callback can be called directly.
-        if (isClosedAccess()) {
+        if (accessMode() !== "open") {
           return null;
         }
         const [guestUser] = await createGuestUser();

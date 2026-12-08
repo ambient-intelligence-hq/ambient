@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { auth } from "@/app/(auth)/auth";
 import { engineFetch } from "@/lib/ambient/engine";
-import { isClosedAccess } from "@/lib/constants";
+import { roleNeeded } from "@/lib/ambient/index-access";
+import { requireRole } from "@/lib/auth-guard";
 
 // /api/ambient/index/<engine path> — the browser's way to the engine's video-index
 // routes (collections, imports, search, moments) without seeing the engine key.
@@ -34,23 +34,16 @@ const ROUTES: Record<string, RegExp[]> = {
   ],
 };
 
-async function isSignedIn() {
-  const session = await auth();
-  if (!session?.user) {
-    return false;
-  }
-  return !(isClosedAccess() && session.user.type === "guest");
-}
-
 async function forward(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
-  if (!(await isSignedIn())) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  }
   const { path } = await params;
   const joined = path.join("/");
+  const guard = await requireRole(roleNeeded(request.method, joined));
+  if (!guard.ok) {
+    return guard.response;
+  }
   const allowed = (ROUTES[request.method] ?? []).some((re) => re.test(joined));
   if (!allowed) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
