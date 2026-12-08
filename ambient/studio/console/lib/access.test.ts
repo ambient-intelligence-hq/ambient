@@ -6,7 +6,9 @@ import {
   accessMode,
   engineKeyProblem,
   isGithubLoginAllowed,
+  isVisitorPage,
   roleFor,
+  safeNextPath,
 } from "./access";
 import { roleNeeded } from "./ambient/index-access";
 
@@ -124,5 +126,47 @@ describe("engine key", () => {
     env.ENGINE_API_KEY = "dev-token";
     env.ALLOW_DEFAULT_API_KEY = "1";
     assert.equal(engineKeyProblem(), null);
+  });
+});
+
+describe("visitor pages", () => {
+  it("covers the library, a collection and search only", () => {
+    for (const path of ["/library", "/library/col_1", "/search"]) {
+      assert.ok(isVisitorPage(path), path);
+    }
+    for (const path of [
+      "/",
+      "/library/new",
+      "/library/col_1/edit",
+      "/settings",
+      "/chat/1",
+    ]) {
+      assert.ok(!isVisitorPage(path), path);
+    }
+  });
+});
+
+describe("safeNextPath", () => {
+  it("keeps a path on this site", () => {
+    assert.equal(
+      safeNextPath("/library/col_1?tab=about"),
+      "/library/col_1?tab=about"
+    );
+    assert.equal(safeNextPath("/?collection=col_1"), "/?collection=col_1");
+  });
+
+  it("falls back to the home page for anything else", () => {
+    for (const next of [
+      undefined,
+      null,
+      "",
+      "library",
+      "https://evil.example/",
+      "//evil.example/",
+      "/\\evil.example/",
+      `/${"a".repeat(2001)}`,
+    ]) {
+      assert.equal(safeNextPath(next), "/", String(next).slice(0, 30));
+    }
   });
 });

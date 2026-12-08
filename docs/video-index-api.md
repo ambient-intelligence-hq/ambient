@@ -72,8 +72,13 @@ public collections and their videos, and can't change the library:
   that are all in public collections.
 - Every other write, and the import, agent and session lists, return `403`.
 
-The Studio sends the header for members. It narrows what a request may do; it is
-not a credential, so only a trusted server should be the one adding it.
+- A session is reachable by id only while the videos it covers are public.
+
+On the full key (`API_KEY`) the header narrows one request and is not a
+credential: whoever holds that key can leave it out. Set `API_KEY_READ` to get
+the credential form: every request made with that key is in the public scope,
+with or without the header. The Studio uses it for members when
+`ENGINE_API_KEY_READ` is set.
 
 ### File (extended)
 

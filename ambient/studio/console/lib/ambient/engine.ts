@@ -26,8 +26,16 @@ import type {
 const ENGINE_URL = (process.env.ENGINE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
 const ENGINE_API_KEY = process.env.ENGINE_API_KEY || "dev-token";
 
+// Optional key the engine holds to the public scope. When set, scoped calls
+// use it, so the limit is the engine's and not only a header this file adds.
+const ENGINE_API_KEY_READ = process.env.ENGINE_API_KEY_READ || "";
+
 function headers(extra: Record<string, string> = {}): Record<string, string> {
-  return { "x-api-key": ENGINE_API_KEY, ...extra };
+  const key =
+    extra["x-ambient-scope"] && ENGINE_API_KEY_READ
+      ? ENGINE_API_KEY_READ
+      : ENGINE_API_KEY;
+  return { "x-api-key": key, ...extra };
 }
 
 // "public" makes the engine answer as it would to someone who is not an admin:

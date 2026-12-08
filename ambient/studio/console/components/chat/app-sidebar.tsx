@@ -2,6 +2,7 @@
 
 import {
   LibraryIcon,
+  LogInIcon,
   PanelLeftIcon,
   PenSquareIcon,
   SearchIcon,
@@ -141,16 +142,19 @@ export function AppSidebar({ user }: { user: User | undefined }) {
           <SidebarGroup className="pt-1">
             <SidebarGroupContent>
               <SidebarMenu>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    className="h-8 rounded-lg border border-sidebar-border text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
-                    onClick={handleNewChat}
-                    tooltip="New Chat"
-                  >
-                    <PenSquareIcon className="size-4" />
-                    <span className="font-medium">New chat</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
+                {/* Chats need an account; a visitor gets "Sign in" below. */}
+                {user ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      className="h-8 rounded-lg border border-sidebar-border text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground"
+                      onClick={handleNewChat}
+                      tooltip="New Chat"
+                    >
+                      <PenSquareIcon className="size-4" />
+                      <span className="font-medium">New chat</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : null}
                 {NAV.map(({ href, label, icon: Icon }) => (
                   <SidebarMenuItem key={href}>
                     <SidebarMenuButton
@@ -186,7 +190,27 @@ export function AppSidebar({ user }: { user: User | undefined }) {
           <SidebarHistory user={user} />
         </SidebarContent>
         <SidebarFooter className="border-t border-sidebar-border pt-2 pb-3">
-          {user ? <SidebarUserNav user={user} /> : null}
+          {user ? (
+            <SidebarUserNav user={user} />
+          ) : (
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
+                  className="h-8 rounded-lg border border-sidebar-border text-[13px] text-sidebar-foreground transition-colors duration-150 hover:bg-sidebar-accent/50"
+                  tooltip="Sign in"
+                >
+                  <Link
+                    href={`/login?next=${encodeURIComponent(pathname)}`}
+                    onClick={closeMobile}
+                  >
+                    <LogInIcon className="size-4" />
+                    <span className="font-medium">Sign in</span>
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </SidebarMenu>
+          )}
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>

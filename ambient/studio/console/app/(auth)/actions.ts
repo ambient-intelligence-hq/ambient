@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 
-import { accessMode } from "@/lib/access";
+import { accessMode, safeNextPath } from "@/lib/access";
 import { isClosedAccess } from "@/lib/constants";
 import { createUser, getUser } from "@/lib/db/queries";
 
@@ -92,10 +92,12 @@ export const register = async (
 
 // GitHub-only installs: start the OAuth flow. Who may finish it is decided in
 // the signIn callback (app/(auth)/auth.ts).
-export const signInWithGithub = async () => {
+// `next` is the page the visitor was on or asked for; they land back there.
+export const signInWithGithub = async (formData: FormData) => {
   if (accessMode() !== "github") {
     return;
   }
   const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
-  await signIn("github", { redirectTo: `${base}/` });
+  const next = safeNextPath(formData.get("next"));
+  await signIn("github", { redirectTo: `${base}${next}` });
 };

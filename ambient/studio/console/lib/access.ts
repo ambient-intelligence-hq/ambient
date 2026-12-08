@@ -84,3 +84,35 @@ export function adminPageFallback(pathname: string): string | null {
   );
   return hit ? hit[1] : null;
 }
+
+// STUDIO_PUBLIC_BROWSE=1, on a GitHub install, lets people who are not signed
+// in browse and search public collections and play their videos. Asking the
+// agent still needs sign-in. Off by default: every page needs sign-in.
+export function visitorsAllowed(): boolean {
+  return accessMode() === "github" && process.env.STUDIO_PUBLIC_BROWSE === "1";
+}
+
+// The pages a visitor may open: the library, a collection, and search.
+// Not /library/new. Which API calls a visitor may make is decided in proxy.ts.
+export function isVisitorPage(pathname: string): boolean {
+  if (pathname === "/library" || pathname === "/search") {
+    return true;
+  }
+  const collection = /^\/library\/([^/]+)$/.exec(pathname);
+  return collection !== null && collection[1] !== "new";
+}
+
+// Where to send someone after sign-in, from an untrusted `next` value. Only a
+// path on this site is accepted, so a crafted link can't send them elsewhere.
+export function safeNextPath(next: unknown): string {
+  if (
+    typeof next !== "string" ||
+    !next.startsWith("/") ||
+    next.startsWith("//") ||
+    next.includes("\\") ||
+    next.length > 2000
+  ) {
+    return "/";
+  }
+  return next;
+}

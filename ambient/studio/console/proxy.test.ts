@@ -10,7 +10,12 @@ process.env.AUTH_SECRET = "test-secret-for-proxy-tests";
 
 const COOKIE = "authjs.session-token";
 
-async function request(path: string, email?: string, githubLogin?: string) {
+async function request(
+  path: string,
+  email?: string,
+  githubLogin?: string,
+  method = "GET"
+) {
   const headers = new Headers();
   if (email) {
     const token = await encode({
@@ -20,7 +25,7 @@ async function request(path: string, email?: string, githubLogin?: string) {
     });
     headers.set("cookie", `${COOKIE}=${token}`);
   }
-  return new NextRequest(`http://localhost:3000${path}`, { headers });
+  return new NextRequest(`http://localhost:3000${path}`, { headers, method });
 }
 
 // A pass-through response carries this header instead of a redirect or a body.
@@ -30,6 +35,7 @@ const passedThrough = (res: Response) =>
 afterEach(() => {
   delete process.env.STUDIO_ACCESS;
   delete process.env.STUDIO_ADMIN_GITHUB_LOGINS;
+  delete process.env.STUDIO_PUBLIC_BROWSE;
 });
 
 describe("closed access", () => {
@@ -106,6 +112,94 @@ describe("github access", () => {
     github();
     const res = await proxy(await request("/settings", "a@x.io", "alice"));
     assert.ok(passedThrough(res));
+  });
+});
+
+describe("visitors", () => {
+  const open = () => {
+    process.env.STUDIO_ACCESS = "github";
+    process.env.STUDIO_PUBLIC_BROWSE = "1";
+  };
+  const location = (res: Response) => {
+    const url = new URL(res.headers.get("location") ?? "");
+    return `${url.pathname}${url.search}`;
+  };
+  const visit = async (path: string, method = "GET") =>
+    proxy(await request(path, undefined, undefined, method));
+
+  it("lets a visitor open the library, a collection and search", async () => {
+    open();
+    for (const path of [
+      "/library",
+      "/library/col_1?tab=about",
+      "/search?q=x",
+    ]) {
+      assert.ok(passedThrough(await visit(path)), path);
+    }
+  });
+
+  it("lets a visitor make the read-only calls those pages make", async () => {
+    open();
+    for (const [method, path] of [
+      ["GET", "/api/ambient/index/collections"],
+      ["GET", "/api/ambient/index/collections/col_1/videos"],
+      ["POST", "/api/ambient/index/search"],
+      ["GET", "/api/ambient/files/vid_1/content"],
+    ]) {
+      assert.ok(passedThrough(await visit(path, method)), `${method} ${path}`);
+    }
+  });
+
+  it("refuses a visitor everything else", async () => {
+    open();
+    for (const [method, path] of [
+      ["POST", "/api/ambient/index/collections"],
+      ["PATCH", "/api/ambient/index/collections/col_1"],
+      ["GET", "/api/ambient/index/imports"],
+      ["POST", "/api/ambient/files/import"],
+      ["POST", "/api/ambient/files/vid_1/content"],
+      ["POST", "/api/chat"],
+      ["GET", "/api/history"],
+    ]) {
+      assert.equal(
+        (await visit(path, method)).status,
+        401,
+        `${method} ${path}`
+      );
+    }
+  });
+
+  it("sends a visitor to sign in, and back to what they asked for", async () => {
+    open();
+    assert.equal(
+      location(await visit("/?collection=col_1")),
+      `/login?next=${encodeURIComponent("/?collection=col_1")}`
+    );
+    assert.equal(
+      location(await visit("/library/new")),
+      `/login?next=${encodeURIComponent("/library/new")}`
+    );
+    assert.equal(
+      location(await visit("/settings")),
+      `/login?next=${encodeURIComponent("/settings")}`
+    );
+  });
+
+  it("shows a visitor the library instead of the chat home", async () => {
+    open();
+    assert.equal(location(await visit("/")), "/library");
+  });
+
+  it("is off unless STUDIO_PUBLIC_BROWSE is set, and only on GitHub installs", async () => {
+    process.env.STUDIO_ACCESS = "github";
+    assert.equal(
+      location(await visit("/library")),
+      `/login?next=${encodeURIComponent("/library")}`
+    );
+    assert.equal((await visit("/api/ambient/index/collections")).status, 401);
+    process.env.STUDIO_ACCESS = "closed";
+    process.env.STUDIO_PUBLIC_BROWSE = "1";
+    assert.equal(location(await visit("/library")), "/login");
   });
 });
 
