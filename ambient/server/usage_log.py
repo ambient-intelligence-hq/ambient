@@ -16,7 +16,8 @@ from ambient.config import settings
 log = logging.getLogger(__name__)
 
 SOURCES = ("studio", "mcp", "api")
-MODES = ("search", "ask_video", "ask_collection", "deep")
+MODES = ("search", "ask_video", "ask_collection", "deep", "tool")
+_MAX_DETAIL = 8000
 _MAX_QUERY = 4000
 _MAX_IDS = 100
 
@@ -66,6 +67,44 @@ async def record(store: Any, *, mode: str, query: Optional[str], caller: tuple[O
         })
     except Exception:  # noqa: BLE001 - a lost log row must not fail a search or a run
         log.exception("could not record a usage event")
+
+
+def _bounded(value: Any) -> Any:
+    """`value` if it is JSON of a sane size, else a note saying it was dropped."""
+    import json
+    try:
+        size = len(json.dumps(value))
+    except (TypeError, ValueError):
+        return {"dropped": "not JSON"}
+    return value if size <= _MAX_DETAIL else {"dropped": f"{size} bytes"}
+
+
+async def record_tool(store: Any, *, tool: str, user_id: Optional[str] = None, token_id: Optional[str] = None,
+                      session_id: Optional[str] = None, arguments: Any = None, result: Any = None,
+                      latency_ms: Optional[float] = None, status: str = "ok", source: str = "mcp") -> bool:
+    """One tool call an agent made. ``result`` is a summary (ids and counts), never media."""
+    add = getattr(store, "add_usage_event", None)
+    if add is None or not settings.usage_log:
+        return False
+    try:
+        detail = {}
+        if settings.usage_log_queries and arguments is not None:
+            detail["arguments"] = _bounded(arguments)
+        if result is not None:
+            detail["result"] = _bounded(result)
+        await add({
+            "id": f"use_{uuid.uuid4().hex[:16]}",
+            "user_id": _clean(user_id), "source": source if source in SOURCES else "api",
+            "session_id": _clean(session_id), "mode": "tool",
+            "tool": _clean(tool, 80), "token_id": _clean(token_id), "detail": detail or None,
+            "latency_ms": int(latency_ms) if isinstance(latency_ms, (int, float)) else None,
+            "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0,
+            "status": str(status)[:40],
+        })
+        return True
+    except Exception:  # noqa: BLE001 - a lost log row must not fail the call it describes
+        log.exception("could not record a tool call")
+        return False
 
 
 class RunMark:

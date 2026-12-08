@@ -12,6 +12,8 @@ const config: StorybookConfig = {
     return mergeConfig(base, {
       // Tailwind runs as a Vite plugin here; skip the app's PostCSS config.
       css: { postcss: { plugins: [] } },
+      // Next's own modules (next/link) read process.env, which a browser lacks.
+      define: { "process.env": {} },
       plugins: [tailwindcss()],
       resolve: { alias: { "@": fileURLToPath(new URL("..", import.meta.url)) } },
     });

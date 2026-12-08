@@ -5,6 +5,7 @@ import {
   LogInIcon,
   PanelLeftIcon,
   PenSquareIcon,
+  PlugIcon,
   SearchIcon,
   TrashIcon,
 } from "lucide-react";
@@ -180,6 +181,21 @@ export function AppSidebar({
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ))}
+                {user ? (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      asChild
+                      className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground"
+                      isActive={pathname === "/connect"}
+                      tooltip="Connect your agent"
+                    >
+                      <Link href="/connect" onClick={closeMobile}>
+                        <PlugIcon className="size-4" />
+                        <span>Connect</span>
+                      </Link>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ) : null}
                 {user ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton

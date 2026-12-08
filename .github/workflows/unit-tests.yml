@@ -82,4 +82,4 @@ jobs:
           HUSKY: "0"
 
       - name: Run tests
-        run: pnpm exec tsx --test lib/*.test.ts lib/ambient/turn.test.ts lib/ambient/media-url.test.ts proxy.test.ts
+        run: pnpm exec tsx --test lib/*.test.ts lib/mcp/mcp.test.ts lib/ambient/turn.test.ts lib/ambient/media-url.test.ts proxy.test.ts

@@ -535,6 +535,9 @@ To serve the Studio under a sub-path (e.g. `/studio`), build it with
   `X-Ambient-Source`. Set `USAGE_LOG_QUERIES=false` to keep the rows without
   the query text, or `USAGE_LOG=false` to keep nothing. Rows are never deleted
   by the engine; prune them yourself if you need a retention period.
+  Tool calls agents make through the Studio's MCP endpoint are rows in the same
+  table (`mode = 'tool'`), and `usage_mcp_sessions` lists one row per agent
+  session; see [mcp.md](mcp.md).
 - **Spend:** set `DAILY_SPEND_CAP_USD` to cap what questions may cost in a day.
   The engine adds up the cost of the model calls made by questions and by
   search reranking since midnight UTC. At the cap it refuses new questions
@@ -640,6 +643,7 @@ Studio settings:
 | `STUDIO_OPERATOR_NAME` | Who runs this Studio, as `/terms` and `/privacy` name them. Unset: "the operator of this site" |
 | `STUDIO_CONTACT_EMAIL` | The address `/terms`, `/privacy` and `/attributions` give for takedown requests, abuse reports and privacy requests. Unset: the pages say no address has been set |
 | `STUDIO_LEGAL_PAGES` | `1` shows the Terms · Privacy · Attributions links in the sidebar and on the sign-in page, `0` hides them. Unset: shown when `STUDIO_ACCESS=github`. The three pages themselves are always readable without signing in. Their wording is a starting draft: have it reviewed before relying on it |
+| `MCP_CALLS_PER_MINUTE`, `MCP_CALLS_PER_DAY`, `MCP_FRAMES_PER_CALL`, `MCP_FRAMES_PER_DAY` | Per-token limits on the MCP endpoint (`/api/mcp`): 60, 2000, 8 and 400 by default, 0 for none. `MCP_ADMIN_SEES_PRIVATE=1` lets an admin's token see private collections. See [mcp.md](mcp.md) |
 | `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |
