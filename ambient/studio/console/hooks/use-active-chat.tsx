@@ -256,8 +256,10 @@ export function ActiveChatProvider({ children }: { children: ReactNode }) {
       if (error instanceof ChatbotError) {
         // Bad requests carry the failed check as `cause` (e.g. "Message is too
         // long"); show it, since the generic message alone isn't actionable.
+        // A quota refusal says which limit and when it resets.
         const detail =
-          error.type === "bad_request" && typeof error.cause === "string"
+          (error.type === "bad_request" || error.type === "rate_limit") &&
+          typeof error.cause === "string"
             ? error.cause
             : null;
         toast({ description: detail ?? error.message, type: "error" });

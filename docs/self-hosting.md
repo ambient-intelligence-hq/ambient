@@ -422,9 +422,25 @@ its About tab; until then a member's library is empty.
 Set `STUDIO_PUBLIC_BROWSE=1` to also let **visitors**, people who are not
 signed in, open the library, public collections and search, and play their
 videos. No account is created for them. Asking the agent sends them to sign in
-and brings them back to the page they asked from. Searches by visitors are not
-rate limited yet, so put a limit in front of the Studio before turning this on
-for the open internet.
+and brings them back to the page they asked from. Their searches are limited per
+address (see Quotas below).
+
+**Quotas.** On a GitHub install, members and visitors are limited by default;
+admins never are. Each limit is an environment variable, and `0` turns it off:
+
+| Variable | Default | Counts |
+|---|---|---|
+| `QUOTA_FAST_PER_DAY` | 10 | Questions about one video in Fast mode, per account per UTC day |
+| `QUOTA_DEEP_PER_WEEK` | 2 | Questions about one video in Agent mode, per account per week (from Monday, UTC) |
+| `QUOTA_COLLECTION_PER_DAY` | 2 | Questions about a collection or several videos, per account per UTC day |
+| `QUOTA_SEARCH_PER_MINUTE` | 30 | Searches, per account, or per client address for visitors |
+
+A question counts against one of the first three only. Past a limit the Studio
+answers `429` with a `Retry-After` header and says which limit ran out and when
+it resets; the chat shows members what they have left. Visitors are counted by
+address, read from the header named in `QUOTA_IP_HEADER` (default
+`x-forwarded-for`; behind Cloudflare set `cf-connecting-ip`). If that header is
+missing, all visitors share one count. Counts live in the Studio's database.
 
 Roles are read from the environment on every request, so changing the admin
 list takes effect on restart, with no new sign-in. In open and closed mode every

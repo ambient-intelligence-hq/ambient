@@ -39,6 +39,8 @@ import {
 import type { DBMessage } from "@/lib/db/schema";
 import { engineScopeFor } from "@/lib/auth-guard";
 import { ChatbotError } from "@/lib/errors";
+import { bucketForQuestion, isLimited, quotaSubject } from "@/lib/quota";
+import { takeQuota } from "@/lib/quota-server";
 import type { ChatMessage, WaitingStatusData } from "@/lib/types";
 import { convertToUIMessages, generateUUID } from "@/lib/utils";
 import { generateTitleFromUserMessage } from "../../actions";
@@ -46,6 +48,7 @@ import {
   createAgent as createEngineAgent,
   createSession as createEngineSession,
   EngineError,
+  getSession as getEngineSession,
   DEFAULT_AGENT_IDS,
 } from "@/lib/ambient/engine";
 import type { SessionScope } from "@/lib/ambient/index-types";
@@ -117,7 +120,6 @@ function isModelStreamActivity(chunk: { type: string }) {
   );
 }
 
-
 export async function POST(request: Request) {
   let requestBody: PostRequestBody;
 
@@ -130,6 +132,10 @@ export async function POST(request: Request) {
       error instanceof z.ZodError ? error.issues[0]?.message : undefined;
     return new ChatbotError("bad_request:api", cause).toResponse();
   }
+
+  // Set once a question has been counted against a quota; called if the
+  // request then fails before an answer starts, so a failure costs nothing.
+  let refundQuestion: (() => Promise<void>) | null = null;
 
   try {
     const {
@@ -197,7 +203,9 @@ export async function POST(request: Request) {
     // (plus a Redis per-IP limit) — right for a public demo on shared keys, wrong
     // for a self-hosted, bring-your-own-key install. Off unless
     // STUDIO_MAX_MESSAGES_PER_HOUR is set.
-    const maxMessagesPerHour = Number(process.env.STUDIO_MAX_MESSAGES_PER_HOUR || 0);
+    const maxMessagesPerHour = Number(
+      process.env.STUDIO_MAX_MESSAGES_PER_HOUR || 0
+    );
     if (maxMessagesPerHour > 0) {
       const messageCount = await getMessageCountByUserId({
         differenceInHours: 1,
@@ -209,6 +217,36 @@ export async function POST(request: Request) {
     }
 
     const isToolApprovalFlow = Boolean(messages);
+
+    // Each new question from someone who is not an admin counts against one
+    // quota bucket (lib/quota.ts). Given back below if the question can't start.
+    if (existingChat && existingChat.userId !== session.user.id) {
+      return new ChatbotError("forbidden:chat").toResponse();
+    }
+    if (message?.role === "user" && turnScope && isLimited(session.user.role)) {
+      // A follow-up runs in the mode its chat was started in, whatever this
+      // request says, so count it as that. Unknown counts as the dearer one.
+      let questionMode = ambientMode;
+      if (existingChat?.engineSessionId) {
+        const started = await getEngineSession(existingChat.engineSessionId)
+          .then((s) => s.metadata?.mode)
+          .catch(() => null);
+        questionMode = started === "fast" ? "fast" : "agent";
+      }
+      const taken = await takeQuota(
+        bucketForQuestion(turnScope.kind, questionMode),
+        quotaSubject(session.user.id, null)
+      );
+      if (!taken.ok) {
+        const response = new ChatbotError(
+          "rate_limit:chat",
+          taken.message
+        ).toResponse();
+        response.headers.set("retry-after", String(taken.retryAfter));
+        return response;
+      }
+      refundQuestion = taken.refund;
+    }
 
     const chat = existingChat;
     let messagesFromDb: DBMessage[] = [];
@@ -262,6 +300,8 @@ export async function POST(request: Request) {
       } catch (error) {
         // The video or collection isn't there, or isn't one this user may see.
         // Don't leave behind the chat row that was just made for it.
+        await refundQuestion?.();
+        refundQuestion = null;
         if (error instanceof EngineError && error.status === 404) {
           if (!chat) {
             await deleteChatById({ id });
@@ -611,6 +651,7 @@ export async function POST(request: Request) {
 
     return createUIMessageStreamResponse({ stream });
   } catch (error) {
+    await refundQuestion?.();
     const vercelId = request.headers.get("x-vercel-id");
 
     if (error instanceof ChatbotError) {
