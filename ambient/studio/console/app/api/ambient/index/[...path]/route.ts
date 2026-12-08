@@ -46,18 +46,21 @@ async function forward(
   // need an admin.
   let scope: ReturnType<typeof engineScopeFor>;
   let refundSearch: (() => Promise<void>) | null = null;
+  let actorId: string | undefined;
   if (roleNeeded(request.method, joined) === "admin") {
     const guard = await requireRole("admin");
     if (!guard.ok) {
       return guard.response;
     }
     scope = engineScopeFor(guard.user);
+    actorId = guard.user.id;
   } else {
     const viewer = await requireViewer();
     if (!viewer.ok) {
       return viewer.response;
     }
     scope = viewer.scope;
+    actorId = viewer.user?.id;
     // Each search embeds its query, which costs money: limit how many a
     // member or a visitor (by address) may run.
     if (joined === "search" && isLimited(viewer.user?.role)) {
@@ -88,7 +91,8 @@ async function forward(
       request.method,
       `/${joined}${request.nextUrl.search}`,
       body,
-      scope
+      scope,
+      actorId
     );
     const text = await upstream.text();
     return new Response(text, {

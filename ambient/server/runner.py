@@ -29,7 +29,7 @@ from ambient.prompt import get_system_prompt
 from ambient.server.broker import Broker
 from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
 from ambient.server.pricing import estimate_cost
-from ambient.server import concurrency, run_caps, spend
+from ambient.server import concurrency, run_caps, spend, usage_log
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
 from ambient.tools import TOOLS
@@ -328,6 +328,10 @@ class SessionRunner:
         # session record on the first run (survives rehydration), then kept in
         # memory and written back after each turn.
         self.usage: dict = _empty_usage()
+        # Who is asking (user id, source) and what, for the usage log.
+        self.run_caller: tuple = (None, "api")
+        self._run_question: Optional[str] = None
+        self._run_mark: Optional[usage_log.RunMark] = None
         self._usage_seeded = False
 
     # --- lifecycle --------------------------------------------------------
@@ -598,6 +602,7 @@ class SessionRunner:
         ``caps_ceiling`` holds this run's caps to a ceiling (see run_caps)."""
         self.output_structure = output_structure
         self._run_ceiling = caps_ceiling
+        self._run_question = content
         self.last_active = time.monotonic()
         self._cancel_requested = False
         model = model_override or self.model
@@ -676,6 +681,7 @@ class SessionRunner:
         last_assistant_text = ""
 
         await self._seed_usage_once()
+        self._run_mark = usage_log.RunMark(self.usage, self._run_question)
         self.usage["runs"] = int(self.usage.get("runs", 0)) + 1
 
         # Ground the first answer in the description: wait (bounded) for it before
@@ -932,6 +938,7 @@ class SessionRunner:
             return
         self._run_finished = True
         self.last_active = time.monotonic()
+        await self._log_run(completion)
         try:
             await self.store.save_messages(self.session_id, self.messages)
             await self._persist_usage()
@@ -946,6 +953,16 @@ class SessionRunner:
             # Even if persistence failed, the client must not hang on "running".
             if completion is not None:
                 await self._emit("run.completed", completion)
+
+    async def _log_run(self, completion: Optional[dict]) -> None:
+        """Write this run's row in the usage log (its own tokens and cost, not the session's)."""
+        mark, self._run_mark = self._run_mark, None
+        if mark is None:
+            return
+        await usage_log.record(
+            self.store, mode=usage_log.run_mode(self.mode, self.multi), query=mark.question,
+            caller=self.run_caller, collection_id=self.collection_id, session_id=self.session_id,
+            status=(completion or {}).get("stop_reason") or "error", **mark.delta(self.usage))
 
     async def _fail_run(self, run_id: str, exc: BaseException, answer: str) -> None:
         """End a run that raised unexpectedly: log it, tell the client, finish."""
@@ -1204,6 +1221,7 @@ class SessionRunner:
         await self._set_status("running")
         await self._emit("run.started", {"run_id": run_id, "model": model})
         await self._seed_usage_once()
+        self._run_mark = usage_log.RunMark(self.usage, self._run_question)
         self.usage["runs"] = int(self.usage.get("runs", 0)) + 1
 
         final_answer = ""

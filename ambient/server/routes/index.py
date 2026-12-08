@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import statistics
+import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Request
@@ -17,7 +18,7 @@ from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, E
 from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
-from ambient.server import spend
+from ambient.server import spend, usage_log
 from ambient.server.file_cleanup import purge_file
 from ambient.server.import_sources import check_import_source
 from ambient.server.auth import require_api_key
@@ -440,13 +441,24 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
                     time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
                     k=k, level=level, rerank=rerank,
                     group_by=tuple(group_by) if group_by else None)
+    who, started = usage_log.caller(request), time.monotonic()
+
+    async def log_search(status: str, found: Optional[list] = None, cost: float = 0.0) -> None:
+        await usage_log.record(store, mode="search", query=text, caller=who, collection_id=collection_id,
+                               result_ids=[m.moment_id for m in found] if found is not None else None,
+                               latency_ms=(time.monotonic() - started) * 1000, cost_usd=cost, status=status)
+
     try:
         moments = await service.search(q)
     except SearchError as exc:
+        await log_search("error")
         raise _search_error(exc)
     except ValueError as exc:
+        await log_search("error")
         raise bad_request(str(exc))
-    await spend.add(_broker(request), sum(float((m.why or {}).get("rerank_cost_usd") or 0) for m in moments))
+    rerank_cost = sum(float((m.why or {}).get("rerank_cost_usd") or 0) for m in moments)
+    await spend.add(_broker(request), rerank_cost)
+    await log_search("ok", moments, rerank_cost)
     return {"data": [m.to_dict() for m in moments], "has_more": False, "pending_files": pending}
 
 

@@ -288,6 +288,10 @@ class Settings(BaseSettings):
     # (0 = no cap). At the cap, new agent runs are refused until the next UTC day;
     # search keeps working without the paid rerank step. See ambient/server/spend.py.
     daily_spend_cap_usd: float = 0.0
+    # Keep one row per search and per question in the usage_events table.
+    # USAGE_LOG_QUERIES=false keeps the row but leaves the query text out.
+    usage_log: bool = True
+    usage_log_queries: bool = True
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs

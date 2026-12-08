@@ -81,6 +81,48 @@ CREATE TABLE IF NOT EXISTS files (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- One row per search and per question (see ambient/server/usage_log.py).
+CREATE TABLE IF NOT EXISTS usage_events (
+    id TEXT PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT now(),
+    user_id TEXT,
+    source TEXT NOT NULL,
+    collection_id TEXT,
+    session_id TEXT,
+    mode TEXT NOT NULL,
+    query TEXT,
+    result_count INTEGER,
+    result_ids JSONB,
+    latency_ms INTEGER,
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    cache_hit BOOLEAN,
+    status TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS usage_events_ts_idx ON usage_events(ts);
+CREATE INDEX IF NOT EXISTS usage_events_user_ts_idx ON usage_events(user_id, ts);
+
+CREATE OR REPLACE VIEW usage_top_collections AS
+    SELECT collection_id, count(*) AS events,
+           count(*) FILTER (WHERE mode = 'search') AS searches,
+           count(*) FILTER (WHERE mode <> 'search') AS questions,
+           count(DISTINCT user_id) AS users, sum(cost_usd) AS cost_usd, max(ts) AS last_used
+    FROM usage_events WHERE collection_id IS NOT NULL
+    GROUP BY collection_id ORDER BY events DESC;
+
+CREATE OR REPLACE VIEW usage_top_queries AS
+    SELECT lower(btrim(query)) AS query, mode, count(*) AS times,
+           count(DISTINCT user_id) AS users, avg(result_count) AS avg_results, max(ts) AS last_asked
+    FROM usage_events WHERE query IS NOT NULL AND btrim(query) <> ''
+    GROUP BY 1, 2 ORDER BY times DESC;
+
+CREATE OR REPLACE VIEW usage_zero_result_searches AS
+    SELECT lower(btrim(query)) AS query, collection_id, count(*) AS times, max(ts) AS last_asked
+    FROM usage_events WHERE mode = 'search' AND status = 'ok' AND result_count = 0
+    GROUP BY 1, 2 ORDER BY times DESC;
 """
 
 
@@ -94,7 +136,9 @@ class Store:
         # command_timeout bounds every statement: a connection that dies mid-query
         # (seen under heavy host load) raises instead of hanging the run forever.
         self._pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=10, command_timeout=60)
-        async with self._pool.acquire() as conn:
+        # One worker at a time: several starting together would race on the DDL.
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(7426001)")
             await conn.execute(SCHEMA)
 
     async def close(self) -> None:
@@ -104,6 +148,19 @@ class Store:
 
     async def ping(self) -> None:
         await self._pool.fetchval("SELECT 1")
+
+    # --- usage log --------------------------------------------------------
+    async def add_usage_event(self, row: dict[str, Any]) -> None:
+        cols = ("id", "user_id", "source", "collection_id", "session_id", "mode", "query", "result_count",
+                "result_ids", "latency_ms", "input_tokens", "output_tokens", "cost_usd", "cache_hit", "status")
+        values = [json.dumps(row.get(c)) if c == "result_ids" and row.get(c) is not None else row.get(c)
+                  for c in cols]
+        marks = ", ".join(f"${i + 1}::jsonb" if c == "result_ids" else f"${i + 1}" for i, c in enumerate(cols))
+        await self._pool.execute(f"INSERT INTO usage_events ({', '.join(cols)}) VALUES ({marks})", *values)
+
+    async def list_usage_events(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = await self._pool.fetch("SELECT * FROM usage_events ORDER BY ts DESC LIMIT $1", limit)
+        return [dict(r) for r in rows]
 
     # --- sessions ---------------------------------------------------------
 

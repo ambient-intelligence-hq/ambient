@@ -332,7 +332,8 @@ export async function POST(request: Request) {
           engineAgentId,
           engineScopeFor(session.user),
           // Admins may have several answers in progress; everyone else one.
-          session.user.role === "admin" ? undefined : session.user.id
+          session.user.role === "admin" ? undefined : session.user.id,
+          session.user.id
         );
       } catch (error) {
         // The video or collection isn't there, or isn't one this user may see.
