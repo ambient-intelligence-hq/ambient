@@ -1,4 +1,5 @@
 from ambient.config import settings, self_video_analysis_enabled
+from ambient.untrusted import FRAMES_NOTICE, NOTICE
 
 
 def get_system_prompt(model_modalities: list[str]) -> str:
@@ -175,6 +176,8 @@ You have access to tools to search the video and get the highlevel description o
 
 {tool_prompt}
 
+{NOTICE}
+
 ## Answering
 - Only state what a tool confirmed. If evidence is insufficient or conflicting,
   report the uncertainty instead of guessing.
@@ -198,7 +201,8 @@ def get_fast_system_prompt() -> str:
         "frames are approximate. State what the frames actually show; if they are "
         "insufficient to decide something, say so rather than guessing.\n"
         "- Read on-screen text and track changes across frames to follow the "
-        "sequence of events.\n\n"
+        "sequence of events.\n"
+        + FRAMES_NOTICE + "\n"
         "## Answering\n"
         "- Support every factual claim with the timestamp(s) of the frame(s) that "
         "show it.\n"

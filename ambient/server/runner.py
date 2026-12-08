@@ -29,6 +29,7 @@ from ambient.prompt import get_system_prompt
 from ambient.server.broker import Broker
 from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
 from ambient.server.pricing import estimate_cost
+from ambient import untrusted
 from ambient.server import concurrency, run_caps, spend, usage_log
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
@@ -727,7 +728,8 @@ class SessionRunner:
                 if self.video_description and not self._description_injected():
                     self.messages.append({"role": "user", "content": [{
                         "type": "text",
-                        "text": f"{self._DESC_INJECT_MARKER} now available:\n{self.video_description}",
+                        "text": f"{self._DESC_INJECT_MARKER} now available:\n"
+                                f"{untrusted.wrap(self.video_description, 'description')}",
                     }]})
 
                 prepared = await self._prepare_messages(run_id, turn, model)
@@ -1435,7 +1437,11 @@ class SessionRunner:
                 "content": [{
                     "type": "tool_result",
                     "tool_use_id": tool_use_id,
-                    "content": analysis,
+                    # What a tool reports is drawn from the video (speech,
+                    # on-screen text, captions): mark it as data for the model.
+                    # A deferred clip's note is this server speaking, so it is not.
+                    "content": analysis if tool_use_id in deferred_clips else
+                    untrusted.wrap(analysis, f"tool:{tool_uses_by_id.get(tool_use_id, 'tool')}"),
                 }],
             })
             if user_message_contents:
@@ -1500,12 +1506,12 @@ class SessionRunner:
         
         seed_text = (
             f"Video id: {self.video_id}\n"
-            f"Title: {title or 'unknown'}\n"
+            f"Title: {untrusted.wrap(title, 'title').replace(chr(10), ' ') if title else 'unknown'}\n"
             f"Duration: {duration if duration is not None else 'unknown'} seconds\n"   
         )
 
         if self.video_description:
-            seed_text += f"\nDescription: {self.video_description}\n\n"
+            seed_text += f"\nDescription: {untrusted.wrap(self.video_description, 'description')}\n\n"
 
         if attach_video_description:
             seed_text += "Note: a detailed video description is being generated in the background and will be provided in a later message. You can use your video tools immediately." + "\n"
