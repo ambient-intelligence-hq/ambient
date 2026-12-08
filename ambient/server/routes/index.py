@@ -19,6 +19,7 @@ from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.server import spend
 from ambient.server.file_cleanup import purge_file
+from ambient.server.import_sources import check_import_source
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.indexing import metadata_summary
@@ -311,6 +312,7 @@ async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> d
         _clean_index(body["index"])
     if body.get("metadata") is not None and not isinstance(body["metadata"], dict):
         raise bad_request("metadata must be an object")
+    check_import_source(body["uri"].strip())
     if not body.get("dry_run"):
         await spend.require_imports_allowed(_broker(request))
     try:
@@ -337,6 +339,9 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
                           "(seconds per video, null where unknown) is required")
     if not has_uri and len(body["durations"]) > 10000:
         raise bad_request("at most 10000 durations")
+    if has_uri:
+        # A preview lists the source too, so it follows the same rule as an import.
+        check_import_source(body["uri"].strip())
     _clean_index(body.get("index"))
     try:
         return await runner.preview(body)

@@ -654,6 +654,8 @@ periods (single source — no app-level ping event).
 | `404` | `not_found` | Session / agent / environment doesn't exist |
 | `400` | `bad_request` | Malformed body, missing `video_id`, unknown agent/env |
 | `409` | `conflict` | Run already in flight |
+| `413` | `upload_too_large` | The upload is larger than `MAX_UPLOAD_MB` |
+| `403` | `source_not_allowed` | An import URI's scheme is not in `IMPORT_ALLOWED_SCHEMES`, or a local path is outside `IMPORT_LOCAL_ROOTS` |
 | `429` | `busy` | `MAX_CONCURRENT_RUNS` runs are already in flight on the server |
 | `429` | `run_in_progress` | The session's user (`metadata.user_id`) already has a run in flight (`MAX_RUNS_PER_USER`) |
 | `429` | `daily_spend_cap_reached` | The server is at `DAILY_SPEND_CAP_USD`; new sessions and messages are refused until the next UTC day (`details.resets_at`) |

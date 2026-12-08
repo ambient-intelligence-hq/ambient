@@ -13,8 +13,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import mimetypes
+import io
 import os
+import shutil
 import subprocess
+from typing import BinaryIO
 from urllib.parse import parse_qs, urlparse
 
 from ambient.config import settings
@@ -85,6 +88,21 @@ def content_video_id(data: bytes) -> str:
     return f"vid_{hashlib.sha256(data).hexdigest()[:16]}"
 
 
+_CHUNK = 1024 * 1024
+
+
+def content_video_id_of(fileobj: BinaryIO) -> tuple[str, int]:
+    """``content_video_id`` for a file object, read in chunks: ``(video_id, size)``.
+    The same bytes give the same id as ``content_video_id``. Leaves the file at 0."""
+    digest, size = hashlib.sha256(), 0
+    fileobj.seek(0)
+    while chunk := fileobj.read(_CHUNK):
+        digest.update(chunk)
+        size += len(chunk)
+    fileobj.seek(0)
+    return f"vid_{digest.hexdigest()[:16]}", size
+
+
 def _youtube_source_key(url: str) -> str:
     """Stable key for a YouTube URL, used to content-address the id.
 
@@ -131,18 +149,27 @@ def _pick_extension(filename: str | None, mime_type: str | None) -> str:
 
 def store_video(data: bytes, filename: str | None, mime_type: str | None,
                 video_id: str | None = None) -> dict:
+    """``store_video_file`` for bytes already in memory."""
+    return store_video_file(io.BytesIO(data), filename, mime_type, video_id=video_id)
+
+
+def store_video_file(fileobj: BinaryIO, filename: str | None, mime_type: str | None,
+                     video_id: str | None = None) -> dict:
     """Persist an uploaded video locally (for the tools) and to R2 (durability).
 
-    Returns a metadata dict: video_id, filename, mime_type, size_bytes,
-    local_path, r2_key (None if the R2 upload was skipped/failed), created_at.
-    `video_id` defaults to the content hash (see `content_video_id`).
+    The upload is copied from ``fileobj`` in chunks, so its size is bounded by
+    disk, not memory. Returns a metadata dict: video_id, filename, mime_type,
+    size_bytes, local_path, r2_key (None if the R2 upload was skipped/failed),
+    created_at. `video_id` defaults to the content hash (see `content_video_id`).
     """
-    video_id = video_id or content_video_id(data)
+    video_id = video_id or content_video_id_of(fileobj)[0]
     ext = _pick_extension(filename, mime_type)
     os.makedirs(VIDEO_FOLDER, exist_ok=True)
     local_path = os.path.join(VIDEO_FOLDER, f"{video_id}{ext}")
+    fileobj.seek(0)
     with open(local_path, "wb") as f:
-        f.write(data)
+        shutil.copyfileobj(fileobj, f, _CHUNK)
+    size_bytes = os.path.getsize(local_path)
 
     # Normalize moov -> front (faststart) so the range-proxy's HTTP seeks/probes are
     # cheap for any worker without the local cache, then probe duration once locally
@@ -174,7 +201,7 @@ def store_video(data: bytes, filename: str | None, mime_type: str | None,
         "video_id": video_id,
         "filename": filename or f"{video_id}{ext}",
         "mime_type": mime_type or f"video/{ext.lstrip('.')}",
-        "size_bytes": len(data),
+        "size_bytes": size_bytes,
         "local_path": local_path,
         "r2_key": r2_key,
         "duration": duration,
