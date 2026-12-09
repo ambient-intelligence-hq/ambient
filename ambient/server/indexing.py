@@ -166,12 +166,118 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
                                else ""))}
 
 
+_IMPORT_LOCK_SECONDS = 120
+
+
 class ImportRunner:
-    """Runs bulk imports in the API process: list -> materialize -> file row -> enqueue."""
+    """Runs bulk imports in the API process: list -> materialize -> file row -> enqueue.
+
+    The import record is the durable state. A worker queueing an import holds a
+    short Redis lock on it and renews it as it goes; if that worker stops, the
+    lock runs out and ``resume_unfinished`` (any worker, every minute) lists the
+    source again and carries on. Files this import already queued are counted,
+    not queued twice."""
 
     def __init__(self, store: Store, index, ingest) -> None:
         self.store, self.index, self.ingest = store, index, ingest
         self.tasks: dict[str, asyncio.Task] = {}
+        self._worker = new_id("imw")
+        self._resumer: Optional[asyncio.Task] = None
+
+    # ---- who is queueing an import ------------------------------------------
+    def _redis(self):
+        return getattr(self.ingest, "redis", None)
+
+    async def _hold(self, import_id: str) -> bool:
+        """Take or renew this worker's lock on an import. True when held (also
+        when Redis is not there to ask: one process, nobody to race)."""
+        r = self._redis()
+        if r is None:
+            return True
+        key = f"ambient:import:{import_id}:lock"
+        try:
+            if await r.set(key, self._worker, nx=True, ex=_IMPORT_LOCK_SECONDS):
+                return True
+            holder = await r.get(key)
+            if isinstance(holder, bytes):
+                holder = holder.decode()
+            if holder == self._worker:
+                await r.expire(key, _IMPORT_LOCK_SECONDS)
+                return True
+            return False
+        except Exception as exc:  # noqa: BLE001 - Redis trouble must not stop an import
+            log.warning("import lock unavailable for %s: %s", import_id, exc)
+            return True
+
+    async def _let_go(self, import_id: str) -> None:
+        r = self._redis()
+        if r is None:
+            return
+        try:
+            key = f"ambient:import:{import_id}:lock"
+            holder = await r.get(key)
+            if (holder.decode() if isinstance(holder, bytes) else holder) == self._worker:
+                await r.delete(key)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ---- carrying on after a restart ----------------------------------------
+    async def resume_unfinished(self) -> list[str]:
+        """Carry on imports whose queueing stopped part-way (their worker went
+        away). Returns the ids picked up by this call."""
+        picked: list[str] = []
+        for rec in await self.index.list_imports(limit=500):
+            iid = rec.get("id")
+            if rec.get("status") != "running" or rec.get("queueing_done") or not iid:
+                continue
+            task = self.tasks.get(iid)
+            if task is not None and not task.done():
+                continue
+            if not await self._hold(iid):
+                continue          # another worker is on it
+            self.tasks[iid] = asyncio.create_task(self._resume(rec), name=f"import-{iid}")
+            picked.append(iid)
+        return picked
+
+    async def _resume(self, rec: dict) -> None:
+        iid = rec["id"]
+        try:
+            collection = await resolve_collection(self.index, rec.get("collection_id"))
+            if collection is None:
+                raise LookupError(f"collection {rec.get('collection_id')!r} no longer exists")
+            body = {"uri": rec["uri"], "collection_id": rec.get("collection_id"), **(rec.get("options") or {})}
+            connector, refs, _ = await self._list(body)
+            log.info("import %s: carrying on (%d files listed)", iid, len(refs))
+            await self._queue_all(iid, connector, refs, collection, body)
+        except Exception as exc:  # noqa: BLE001 - recorded on the import
+            log.exception("import %s could not be resumed", iid)
+            cur = await self.index.get_import(iid) or rec
+            errors = list(cur.get("errors") or [])[:19] + [{"uri": rec.get("uri"), "message": error_text(exc)[:300]}]
+            await self.index.put_import({**cur, "errors": errors, "queueing_done": True, "updated_at": now()})
+            await self._let_go(iid)
+
+    def start_resumer(self, every: float = 60.0) -> None:
+        async def loop() -> None:
+            while True:
+                try:
+                    await self.resume_unfinished()
+                except Exception:  # noqa: BLE001
+                    log.exception("import resume check failed")
+                await asyncio.sleep(every)
+
+        if self._resumer is None:
+            self._resumer = asyncio.create_task(loop(), name="import-resumer")
+
+    async def stop(self) -> None:
+        """Stop this worker's import tasks. Their imports stay ``running`` and
+        are carried on by whichever worker next looks."""
+        tasks = [t for t in [self._resumer, *self.tasks.values()] if t is not None and not t.done()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._resumer = None
+        for iid in list(self.tasks):
+            await self._let_go(iid)
 
     async def _list(self, body: dict[str, Any]):
         """List a source: (connector, refs, durations). Durations are probed for
@@ -227,7 +333,8 @@ class ImportRunner:
         rec = {"type": "import", "id": new_id("imp"), "uri": uri, "collection_id": collection["id"],
                "status": "estimated" if body.get("dry_run") else "running",
                "options": {k: body.get(k) for k in ("glob", "limit", "options", "index", "metadata") if body.get(k)},
-               "counts": {"listed": len(refs), "skipped_duplicate": 0, "queued": 0, "failed_to_queue": 0},
+               "counts": {"listed": len(refs), "skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0,
+                          "failed_to_queue": 0},
                "estimate": est, "errors": [], "created_at": now(), "updated_at": now()}
         max_cost = body.get("max_cost_usd")
         if not body.get("dry_run") and max_cost is not None and est["cost_usd"] > float(max_cost):
@@ -238,6 +345,7 @@ class ImportRunner:
             return rec
         await self.index.put_import(rec)
         if not body.get("dry_run"):
+            await self._hold(rec["id"])
             self.tasks[rec["id"]] = asyncio.create_task(
                 self._queue_all(rec["id"], connector, refs, collection, body), name=f"import-{rec['id']}")
         return rec
@@ -245,17 +353,30 @@ class ImportRunner:
     async def _queue_all(self, import_id: str, connector, refs, collection: dict, body: dict) -> None:
         override = body.get("index") or {}
         extra_meta = body.get("metadata") or {}
-        counts = {"skipped_duplicate": 0, "queued": 0, "failed_to_queue": 0}
+        counts = {"skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0, "failed_to_queue": 0}
         errors: list[dict] = []
         for n, ref in enumerate(refs):
             rec = await self.index.get_import(import_id)
             if rec and rec.get("status") == "cancelled":
                 break
+            if not await self._hold(import_id):
+                log.warning("import %s: another worker took over; stopping here", import_id)
+                return
             vid = video_id_for(ref, collection["id"])
             try:
                 existing = await self.store.get_file(vid)
-                if (existing and existing.get("index_status") == "ready" and existing.get("etag") == ref.etag
-                        and existing.get("collection_id") == collection["id"] and not override):
+                same = bool(existing and existing.get("etag") == ref.etag
+                            and existing.get("collection_id") == collection["id"])
+                state = (existing or {}).get("index_status")
+                if same and existing.get("import_id") == import_id and state in ("pending", "processing", "ready", "failed"):
+                    counts["queued"] += 1          # this import already queued it (carrying on)
+                    continue
+                if same and state in ("pending", "processing"):
+                    # Another import is indexing this very file: deleting and
+                    # re-queueing it would throw that work away.
+                    counts["skipped_in_flight"] += 1
+                    continue
+                if same and state == "ready" and not override:
                     counts["skipped_duplicate"] += 1
                     continue
                 handle = await connector.open(ref)
@@ -289,6 +410,7 @@ class ImportRunner:
             if n % 10 == 0:
                 await self._save_counts(import_id, counts, errors)
         await self._save_counts(import_id, counts, errors, done=True)
+        await self._let_go(import_id)
 
     async def _save_counts(self, import_id: str, counts: dict, errors: list, done: bool = False) -> None:
         rec = await self.index.get_import(import_id)
@@ -309,7 +431,8 @@ class ImportRunner:
         counts["indexing"] = by_status.get("processing", 0) + by_status.get("pending", 0)
         out = {**rec, "counts": counts}
         if rec.get("status") == "running" and rec.get("queueing_done") and counts["indexing"] == 0:
-            out["status"] = "completed" if counts["queued"] or counts["skipped_duplicate"] else "failed"
+            done_any = counts.get("queued") or counts.get("skipped_duplicate") or counts.get("skipped_in_flight")
+            out["status"] = "completed" if done_any else "failed"
             if out["status"] != rec["status"]:
                 await self.index.put_import({**rec, "status": out["status"], "updated_at": now()})
         return out

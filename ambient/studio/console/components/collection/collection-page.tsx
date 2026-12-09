@@ -876,7 +876,9 @@ function ImportsList({ imports }: { imports: ImportRecord[] }) {
                 </TableCell>
                 <TableCell className="py-3.5 font-ds-mono text-text-secondary text-xs">
                   {imp.counts.indexed + imp.counts.failed} of{" "}
-                  {imp.counts.queued + imp.counts.skipped_duplicate}
+                  {imp.counts.queued +
+                    imp.counts.skipped_duplicate +
+                    (imp.counts.skipped_in_flight ?? 0)}
                 </TableCell>
                 <TableCell className="py-3.5">
                   {imp.status === "running" ? (
