@@ -16,12 +16,13 @@ WORKDIR /app
 # solvers), which the host backend (SANDBOX_BACKEND != e2b) shells out to for
 # YouTube imports — no e2b sandbox or S3 needed. /app/.venv/bin is on PATH below.
 # The `e2b` extra is the SDK for SANDBOX_BACKEND=e2b (media in an E2B sandbox).
+# The `index` extra reads Hugging Face and LeRobot datasets for imports.
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --locked --no-dev --extra youtube --extra e2b --no-install-project
+RUN uv sync --locked --no-dev --extra youtube --extra e2b --extra index --no-install-project
 
 # Then the project itself.
 COPY ambient ./ambient
-RUN uv sync --locked --no-dev --extra youtube --extra e2b
+RUN uv sync --locked --no-dev --extra youtube --extra e2b --extra index
 
 ############################  runtime  ############################
 FROM python:3.13-slim-bookworm AS runtime

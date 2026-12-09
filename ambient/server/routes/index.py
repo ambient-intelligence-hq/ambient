@@ -353,6 +353,11 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
         raise bad_request(str(exc))
     except (FileNotFoundError, PermissionError) as exc:
         raise bad_request(f"could not read the source: {error_text(exc)}")
+    except ModuleNotFoundError as exc:
+        # An optional package for this kind of source is not installed here.
+        raise bad_request(
+            f"this engine cannot read that source: the Python package "
+            f"'{exc.name}' is not installed (install the 'index' extra)")
 
 
 @router.get("/index/capabilities")
