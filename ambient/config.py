@@ -297,6 +297,10 @@ class Settings(BaseSettings):
     max_runs_per_user: int = 1
     # ffmpeg jobs one worker process runs at once (0 = no limit); the rest wait.
     max_concurrent_media_jobs: int = 16
+    # Threads each ffmpeg job may use per decoder, filter graph and encoder.
+    # 0 leaves ffmpeg's default: one per CPU the host shows, which is too many
+    # in a container.
+    ffmpeg_threads: int = 2
     # Daily budget in USD for model calls made by agent runs and search reranking
     # (0 = no cap). At the cap, new agent runs are refused until the next UTC day;
     # search keeps working without the paid rerank step. See ambient/server/spend.py.

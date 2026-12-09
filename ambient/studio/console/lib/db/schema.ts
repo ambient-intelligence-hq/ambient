@@ -191,3 +191,21 @@ export const datasetRequest = pgTable("DatasetRequest", {
 });
 
 export type DatasetRequest = InferSelectModel<typeof datasetRequest>;
+
+// Personal access tokens (lib/mcp/token.ts): what a member gives an MCP client.
+// Only the SHA-256 of a token is kept; `hint` is its first few characters, to
+// tell tokens apart in a list. A revoked token keeps its row.
+export const accessToken = pgTable("AccessToken", {
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  hint: varchar("hint", { length: 16 }).notNull(),
+  id: uuid("id").primaryKey().notNull().defaultRandom(),
+  lastUsedAt: timestamp("lastUsedAt"),
+  name: varchar("name", { length: 80 }).notNull(),
+  revokedAt: timestamp("revokedAt"),
+  tokenHash: varchar("tokenHash", { length: 64 }).notNull().unique(),
+  userId: uuid("userId")
+    .notNull()
+    .references(() => user.id),
+});
+
+export type AccessToken = InferSelectModel<typeof accessToken>;

@@ -26,6 +26,17 @@ class AllowedTests(unittest.TestCase):
             self.assertFalse(endpoints.allowed("http://169.254.169.254/latest/meta-data"))
             self.assertFalse(endpoints.allowed("http://localhost:6379"))
 
+    def test_own_host_means_the_same_port(self):
+        with _cfg(llm="http://localhost:8000/v1"):
+            self.assertTrue(endpoints.allowed("http://localhost:8000/other"))
+            for url in ("http://localhost:6379", "http://localhost:5432/x", "http://localhost/v1",
+                        "http://localhost:notaport/v1"):
+                self.assertFalse(endpoints.allowed(url), url)
+        with _cfg():
+            self.assertTrue(endpoints.allowed("https://openrouter.ai:443/api/v1"))
+            self.assertFalse(endpoints.allowed("http://openrouter.ai/api/v1"))
+            self.assertFalse(endpoints.allowed("https://openrouter.ai:8443/api/v1"))
+
     def test_lookalike_hosts_are_refused(self):
         with _cfg():
             for url in ("https://openrouter.ai.example.com/v1", "https://notopenrouter.ai/v1",

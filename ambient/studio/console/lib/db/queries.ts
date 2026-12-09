@@ -22,6 +22,7 @@ import { planTurnAssistantSave } from "../ambient/turn";
 import { ChatbotError } from "../errors";
 import { generateUUID } from "../utils";
 import {
+  accessToken,
   type Chat,
   chat,
   type DBMessage,
@@ -772,18 +773,20 @@ export async function addQuotaUse({
   bucket,
   window,
   expiresAt,
+  amount = 1,
 }: {
   subject: string;
   bucket: string;
   window: string;
   expiresAt: Date;
+  amount?: number;
 }): Promise<number> {
   try {
     const [row] = await db
       .insert(quotaUsage)
-      .values({ bucket, count: 1, expiresAt, subject, window })
+      .values({ bucket, count: amount, expiresAt, subject, window })
       .onConflictDoUpdate({
-        set: { count: sql`${quotaUsage.count} + 1` },
+        set: { count: sql`${quotaUsage.count} + ${amount}` },
         target: [quotaUsage.subject, quotaUsage.bucket, quotaUsage.window],
       })
       .returning({ count: quotaUsage.count });
@@ -791,7 +794,7 @@ export async function addQuotaUse({
     if (Math.random() < 0.02) {
       await db.delete(quotaUsage).where(lt(quotaUsage.expiresAt, new Date()));
     }
-    return row?.count ?? 1;
+    return row?.count ?? amount;
   } catch (error) {
     throw new ChatbotError("bad_request:database", { cause: error });
   }
@@ -802,15 +805,17 @@ export async function removeQuotaUse({
   subject,
   bucket,
   window,
+  amount = 1,
 }: {
   subject: string;
   bucket: string;
   window: string;
+  amount?: number;
 }): Promise<void> {
   try {
     await db
       .update(quotaUsage)
-      .set({ count: sql`greatest(${quotaUsage.count} - 1, 0)` })
+      .set({ count: sql`greatest(${quotaUsage.count} - ${amount}, 0)` })
       .where(
         and(
           eq(quotaUsage.subject, subject),
@@ -888,4 +893,98 @@ export function listDatasetRequests(limit = 200) {
     .innerJoin(user, eq(user.id, datasetRequest.userId))
     .orderBy(desc(datasetRequest.createdAt))
     .limit(limit);
+}
+
+// ---- personal access tokens -------------------------------------------------
+const TOKEN_COLUMNS = {
+  createdAt: accessToken.createdAt,
+  hint: accessToken.hint,
+  id: accessToken.id,
+  lastUsedAt: accessToken.lastUsedAt,
+  name: accessToken.name,
+  revokedAt: accessToken.revokedAt,
+};
+
+export async function createAccessToken(values: {
+  hint: string;
+  name: string;
+  tokenHash: string;
+  userId: string;
+}) {
+  const [row] = await db
+    .insert(accessToken)
+    .values(values)
+    .returning(TOKEN_COLUMNS);
+  return row;
+}
+
+// One person's tokens that still work, newest first.
+export function listAccessTokens(userId: string) {
+  return db
+    .select(TOKEN_COLUMNS)
+    .from(accessToken)
+    .where(and(eq(accessToken.userId, userId), isNull(accessToken.revokedAt)))
+    .orderBy(desc(accessToken.createdAt));
+}
+
+// Everyone's working tokens with who owns each (admins).
+export function listAllAccessTokens(limit = 500) {
+  return db
+    .select({
+      ...TOKEN_COLUMNS,
+      owner: sql<string>`coalesce(${user.githubLogin}, ${user.email})`,
+    })
+    .from(accessToken)
+    .innerJoin(user, eq(accessToken.userId, user.id))
+    .where(isNull(accessToken.revokedAt))
+    .orderBy(desc(accessToken.createdAt))
+    .limit(limit);
+}
+
+// Revoke a token. With `userId`, only if it is that person's. Returns whether
+// a working token was revoked.
+export async function revokeAccessToken(
+  id: string,
+  userId?: string
+): Promise<boolean> {
+  const rows = await db
+    .update(accessToken)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(
+        eq(accessToken.id, id),
+        isNull(accessToken.revokedAt),
+        userId ? eq(accessToken.userId, userId) : undefined
+      )
+    )
+    .returning({ id: accessToken.id });
+  return rows.length > 0;
+}
+
+// The working token with this hash and the account it belongs to, or null.
+export async function findAccessToken(tokenHash: string) {
+  const [row] = await db
+    .select({
+      githubLogin: user.githubLogin,
+      id: accessToken.id,
+      lastUsedAt: accessToken.lastUsedAt,
+      userId: accessToken.userId,
+    })
+    .from(accessToken)
+    .innerJoin(user, eq(accessToken.userId, user.id))
+    .where(
+      and(eq(accessToken.tokenHash, tokenHash), isNull(accessToken.revokedAt))
+    );
+  return row ?? null;
+}
+
+export async function touchAccessToken(id: string): Promise<void> {
+  try {
+    await db
+      .update(accessToken)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(accessToken.id, id));
+  } catch {
+    /* best-effort */
+  }
 }

@@ -273,14 +273,16 @@ export function engineFetch(
   body?: string,
   scope?: EngineScope,
   // Who is asking, for the engine's usage log (signed-out visitors: leave out).
-  actorId?: string
+  actorId?: string,
+  // Which front end the call came through, for the same log.
+  source: "studio" | "mcp" = "studio"
 ): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1${pathAndQuery}`, {
     method,
     headers: headers({
       ...(body ? { "content-type": "application/json" } : {}),
       ...scoped(scope),
-      "x-ambient-source": "studio",
+      "x-ambient-source": source,
       ...(actorId ? { "x-ambient-user": actorId } : {}),
     }),
     body,
@@ -345,7 +347,8 @@ export function createSession(
   // user it is told about (MAX_RUNS_PER_USER); leave it out for no such limit.
   userId?: string,
   // Who is asking, for the engine's usage log. Unlike userId it limits nothing.
-  actorId?: string
+  actorId?: string,
+  source: "studio" | "mcp" = "studio"
 ): Promise<EngineSession> {
   const s: SessionScope =
     typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
@@ -366,7 +369,7 @@ export function createSession(
   if (agentId) body.agent = agentId;
   body.metadata = {
     ...(body.metadata as object),
-    source: "studio",
+    source,
     ...(userId ? { user_id: userId } : {}),
     ...(actorId ? { actor_id: actorId } : {}),
   };
@@ -507,3 +510,27 @@ export async function* parseSSE(
     }
   }
 }
+
+// One tool call made over MCP, for the engine's usage log (best-effort).
+export async function logToolCall(row: {
+  arguments?: unknown;
+  latency_ms?: number;
+  result?: unknown;
+  session_id?: string | null;
+  status: string;
+  token_id?: string;
+  tool: string;
+  user_id?: string;
+}): Promise<void> {
+  try {
+    await json("POST", "/admin/usage_events", { ...row, source: "mcp" });
+  } catch {
+    // A lost log row must not fail the call it describes.
+  }
+}
+
+// The usage log for one MCP session, in the order the calls were made.
+export const listToolCalls = (
+  sessionId: string
+): Promise<{ data: Record<string, unknown>[] }> =>
+  json("GET", `/admin/usage_events${qs({ session_id: sessionId, source: "mcp" })}`);

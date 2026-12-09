@@ -40,7 +40,29 @@ def media_slot() -> Iterator[None]:
         yield
 
 
+def with_thread_cap(cmd: list[str]) -> list[str]:
+    """The ffmpeg command with its decoder, filter and encoder threads capped.
+
+    Left alone, ffmpeg starts one thread per CPU it can see for each of those.
+    In a container that is the host's CPU count, not the container's share, so
+    a few jobs at once can ask for hundreds of threads and fail to start
+    ("Cannot allocate memory", "ff_frame_thread_encoder_init failed").
+    ``FFMPEG_THREADS`` (0 = leave ffmpeg's default) is the cap. A command that
+    already sets ``-threads`` is returned unchanged.
+    """
+    cap = max(0, int(settings.ffmpeg_threads or 0))
+    if not cap or not cmd or cmd[0] != "ffmpeg" or "-i" not in cmd or "-threads" in cmd:
+        return cmd
+    n = str(cap)
+    out: list[str] = [cmd[0], "-filter_threads", n]
+    for arg in cmd[1:-1]:
+        if arg == "-i":                # before each input: its decoder
+            out += ["-threads", n]
+        out.append(arg)
+    return [*out, "-threads", n, cmd[-1]]   # before the output: its encoder
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """``subprocess.run`` for an ffmpeg job, holding a media slot while it runs."""
     with media_slot():
-        return subprocess.run(cmd, **kwargs)
+        return subprocess.run(with_thread_cap(cmd), **kwargs)

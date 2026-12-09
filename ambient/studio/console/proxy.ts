@@ -22,6 +22,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // AI agents come with an access token, not a sign-in cookie; the route
+  // checks it (lib/mcp/server.ts).
+  if (pathname === "/api/mcp") {
+    return NextResponse.next();
+  }
+
   // Terms, privacy and attributions can be read by anyone, signed in or not.
   if (request.method === "GET" && isLegalPage(pathname)) {
     return NextResponse.next();

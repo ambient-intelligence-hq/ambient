@@ -89,6 +89,36 @@ class RecordTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(d["latency_ms"], 0)
 
 
+class ToolCallTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_tool_call_row(self):
+        rows = Rows()
+        ok = await usage_log.record_tool(rows, tool="search_moments", user_id="u1", token_id="tok_1",
+                                         session_id="mcp_1", arguments={"query": "red car"},
+                                         result={"count": 2, "ids": ["a", "b"]}, latency_ms=12.7)
+        self.assertTrue(ok)
+        row = rows.rows[0]
+        self.assertEqual((row["mode"], row["source"], row["tool"], row["token_id"], row["session_id"]),
+                         ("tool", "mcp", "search_moments", "tok_1", "mcp_1"))
+        self.assertEqual(row["detail"], {"arguments": {"query": "red car"}, "result": {"count": 2, "ids": ["a", "b"]}})
+        self.assertEqual(row["latency_ms"], 12)
+        self.assertIsNone(row.get("query"))
+
+    async def test_large_or_odd_detail_is_dropped_not_stored(self):
+        rows = Rows()
+        await usage_log.record_tool(rows, tool="t", arguments={"q": "x" * 20000}, result={"n": object()})
+        self.assertEqual(rows.rows[0]["detail"]["arguments"], {"dropped": "20009 bytes"})
+        self.assertEqual(rows.rows[0]["detail"]["result"], {"dropped": "not JSON"})
+
+    async def test_arguments_follow_the_query_switch_and_failures_do_not_raise(self):
+        rows = Rows()
+        with mock.patch.object(settings, "usage_log_queries", False):
+            await usage_log.record_tool(rows, tool="t", arguments={"query": "secret"}, result={"count": 0})
+        self.assertEqual(rows.rows[0]["detail"], {"result": {"count": 0}})
+        self.assertFalse(await usage_log.record_tool(Rows(fail=True), tool="t"))
+        with mock.patch.object(settings, "usage_log", False):
+            self.assertFalse(await usage_log.record_tool(rows, tool="t"))
+
+
 class RunnerLogTests(unittest.IsolatedAsyncioTestCase):
     async def test_finishing_a_run_writes_one_row(self):
         from ambient.server.runner import SessionRunner
@@ -161,6 +191,28 @@ class TableAndViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tuple(q), ("red car", 2, 2))
         zero = await pool.fetch("SELECT query, collection_id, times FROM usage_zero_result_searches")
         self.assertEqual([tuple(r) for r in zero], [("red car", "col_a", 1)])
+
+    async def test_an_mcp_session_reads_back_in_order(self):
+        s = self.store
+        for tool, status in (("list_collections", "ok"), ("search_moments", "ok"), ("get_frames", "limited")):
+            await usage_log.record_tool(s, tool=tool, user_id="u1", token_id="tok_1", session_id="mcp_a",
+                                        arguments={"n": 1}, result={"count": 1}, status=status)
+        await usage_log.record_tool(s, tool="search_moments", user_id="u2", token_id="tok_2", session_id="mcp_b")
+        calls = await s.list_usage_events(session_id="mcp_a")
+        self.assertEqual([c["tool"] for c in calls], ["list_collections", "search_moments", "get_frames"])
+        self.assertEqual(calls[0]["detail"], {"arguments": {"n": 1}, "result": {"count": 1}})
+        self.assertEqual(len(await s.list_usage_events(source="mcp")), 4)
+        row = await s._pool.fetchrow("SELECT user_id, token_id, calls, failed, tools FROM usage_mcp_sessions "
+                                     "WHERE session_id = 'mcp_a'")
+        self.assertEqual(tuple(row), ("u1", "tok_1", 3, 1, ["list_collections", "search_moments", "get_frames"]))
+        # Tool rows carry no query or collection, so they stay out of the other views.
+        self.assertEqual(await s._pool.fetchval("SELECT count(*) FROM usage_top_queries"), 0)
+
+    async def test_the_schema_applies_twice(self):
+        from ambient.server.store import Store
+        again = Store(self.store.dsn)
+        await again.connect()
+        await again.close()
 
 
 if __name__ == "__main__":

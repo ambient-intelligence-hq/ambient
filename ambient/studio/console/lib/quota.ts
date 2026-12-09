@@ -112,12 +112,19 @@ export function quotaSubject(
 }
 
 // The caller's address as the proxy in front of the Studio reports it.
-// QUOTA_IP_HEADER names the header (default x-forwarded-for, whose first entry
-// is the client; behind Cloudflare use cf-connecting-ip).
+// QUOTA_IP_HEADER names the header (default x-forwarded-for; behind Cloudflare
+// use cf-connecting-ip). Each proxy adds the address it saw to the end of the
+// list, and anything before that is whatever the caller chose to send, so the
+// entry read is the one the outermost trusted proxy added: the last, or with
+// QUOTA_TRUSTED_PROXIES=n proxies in front, the nth from the end.
 export function clientIp(headers: Headers): string | null {
   const name = (process.env.QUOTA_IP_HEADER || "x-forwarded-for").toLowerCase();
-  const first = headers.get(name)?.split(",")[0]?.trim();
-  return first || null;
+  const entries = (headers.get(name) ?? "")
+    .split(",")
+    .map((e) => e.trim())
+    .filter(Boolean);
+  const proxies = Math.floor(Number(process.env.QUOTA_TRUSTED_PROXIES)) || 1;
+  return entries.at(-Math.max(1, proxies)) ?? entries[0] ?? null;
 }
 
 export type QuotaState = {

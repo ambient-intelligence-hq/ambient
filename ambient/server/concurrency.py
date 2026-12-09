@@ -9,13 +9,14 @@ Two limits, both held in Redis so they count across workers and replicas:
   not counted per user. Past it: ``429 run_in_progress``.
 
 A slot is taken when a message is accepted (routes/managed_agents.send_events),
-kept alive each turn and given back when the run ends (runner). Like the run
+kept alive while the run goes on and given back when the run ends (runner). Like the run
 lease, a slot expires on its own if a worker dies mid-run.
 
 Without Redis, or if Redis can't be reached, runs are let through.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Optional
@@ -114,6 +115,15 @@ async def renew(broker: Any, session_id: str) -> None:
                 await r.pexpire(_user_key(uid), _SLOT_SECONDS * 1000)
     except Exception:  # noqa: BLE001
         log.exception("could not renew run slots (session=%s)", session_id)
+
+
+async def keep_alive(broker: Any, session_id: str, every: float = _SLOT_SECONDS / 4) -> None:
+    """Renew a running session's slots until cancelled. One turn can outlast a
+    slot's lifetime (long tool calls), so the per-turn renewal alone would let
+    the limits lapse mid-run."""
+    while True:
+        await asyncio.sleep(every)
+        await renew(broker, session_id)
 
 
 async def _release_user(r: Any, session_id: str) -> None:

@@ -353,6 +353,11 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
         raise bad_request(str(exc))
     except (FileNotFoundError, PermissionError) as exc:
         raise bad_request(f"could not read the source: {error_text(exc)}")
+    except ModuleNotFoundError as exc:
+        # An optional package for this kind of source is not installed here.
+        raise bad_request(
+            f"this engine cannot read that source: the Python package "
+            f"'{exc.name}' is not installed (install the 'index' extra)")
 
 
 @router.get("/index/capabilities")
@@ -523,14 +528,18 @@ async def file_thumbnail(file_id: str, request: Request, t: Optional[float] = Qu
     if rec is None:
         raise not_found("file", file_id)
     await check_file(request, file_id, rec)
+    # Thumbnails don't need the index: without one there are no segment images
+    # to snap to, and the frame is rendered.
+    index = getattr(request.app.state, "index", None)
     duration = rec.get("duration")
     at = thumbnails.poster_time(duration) if t is None else round(t, 1)
     if not await thumbnails._exists(file_id, at):
         # Not stored under that exact time: use the segment image next to it
         # (clients round times their own way) before rendering a new one.
         allowed = {thumbnails.poster_time(duration)}
-        allowed.update(thumbnails.thumb_time(s.start, s.end)
-                       for s in await _index(request).list_segments(file_id, level=0))
+        if index is not None:
+            allowed.update(thumbnails.thumb_time(s.start, s.end)
+                           for s in await index.list_segments(file_id, level=0))
         near = min(allowed, key=lambda a: abs(a - at))
         if abs(near - at) <= 0.11:
             at = near
@@ -544,7 +553,8 @@ async def file_thumbnail(file_id: str, request: Request, t: Optional[float] = Qu
     if "path" in got:
         return FileResponse(got["path"], media_type="image/jpeg",
                             headers={"Cache-Control": "private, max-age=86400"})
-    collection = await _index(request).get_collection(rec["collection_id"]) if rec.get("collection_id") else None
+    collection = (await index.get_collection(rec["collection_id"])
+                  if index is not None and rec.get("collection_id") else None)
     url = media_urls.public_url(got["key"]) if is_public(collection) else None
     if not url:
         url, _ = await media_urls.signed_url(got["key"])

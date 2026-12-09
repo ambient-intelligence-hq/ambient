@@ -102,7 +102,14 @@ CREATE TABLE IF NOT EXISTS usage_events (
     status TEXT NOT NULL
 );
 
+-- Tool calls made by an agent over MCP (mode = 'tool'): which tool, with which
+-- access token, and the arguments and a summary of what came back.
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS tool TEXT;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS token_id TEXT;
+ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS detail JSONB;
+
 CREATE INDEX IF NOT EXISTS usage_events_ts_idx ON usage_events(ts);
+CREATE INDEX IF NOT EXISTS usage_events_session_ts_idx ON usage_events(session_id, ts);
 CREATE INDEX IF NOT EXISTS usage_events_user_ts_idx ON usage_events(user_id, ts);
 
 CREATE OR REPLACE VIEW usage_top_collections AS
@@ -123,6 +130,15 @@ CREATE OR REPLACE VIEW usage_zero_result_searches AS
     SELECT lower(btrim(query)) AS query, collection_id, count(*) AS times, max(ts) AS last_asked
     FROM usage_events WHERE mode = 'search' AND status = 'ok' AND result_count = 0
     GROUP BY 1, 2 ORDER BY times DESC;
+
+-- One row per MCP session: read its calls in order with
+--   SELECT * FROM usage_events WHERE session_id = '<id>' AND mode = 'tool' ORDER BY ts;
+CREATE OR REPLACE VIEW usage_mcp_sessions AS
+    SELECT session_id, max(user_id) AS user_id, max(token_id) AS token_id,
+           count(*) AS calls, count(*) FILTER (WHERE status <> 'ok') AS failed,
+           min(ts) AS started, max(ts) AS ended, array_agg(tool ORDER BY ts) AS tools
+    FROM usage_events WHERE mode = 'tool' AND session_id IS NOT NULL
+    GROUP BY session_id ORDER BY started DESC;
 """
 
 
@@ -152,15 +168,37 @@ class Store:
     # --- usage log --------------------------------------------------------
     async def add_usage_event(self, row: dict[str, Any]) -> None:
         cols = ("id", "user_id", "source", "collection_id", "session_id", "mode", "query", "result_count",
-                "result_ids", "latency_ms", "input_tokens", "output_tokens", "cost_usd", "cache_hit", "status")
-        values = [json.dumps(row.get(c)) if c == "result_ids" and row.get(c) is not None else row.get(c)
+                "result_ids", "latency_ms", "input_tokens", "output_tokens", "cost_usd", "cache_hit", "status",
+                "tool", "token_id", "detail")
+        as_json = ("result_ids", "detail")
+        values = [json.dumps(row.get(c)) if c in as_json and row.get(c) is not None else row.get(c)
                   for c in cols]
-        marks = ", ".join(f"${i + 1}::jsonb" if c == "result_ids" else f"${i + 1}" for i, c in enumerate(cols))
+        values[cols.index("input_tokens")] = values[cols.index("input_tokens")] or 0
+        values[cols.index("output_tokens")] = values[cols.index("output_tokens")] or 0
+        values[cols.index("cost_usd")] = values[cols.index("cost_usd")] or 0.0
+        marks = ", ".join(f"${i + 1}::jsonb" if c in as_json else f"${i + 1}" for i, c in enumerate(cols))
         await self._pool.execute(f"INSERT INTO usage_events ({', '.join(cols)}) VALUES ({marks})", *values)
 
-    async def list_usage_events(self, limit: int = 100) -> list[dict[str, Any]]:
-        rows = await self._pool.fetch("SELECT * FROM usage_events ORDER BY ts DESC LIMIT $1", limit)
-        return [dict(r) for r in rows]
+    async def list_usage_events(self, limit: int = 100, session_id: Optional[str] = None,
+                                source: Optional[str] = None) -> list[dict[str, Any]]:
+        """Newest first; one session's events come oldest first, as they happened."""
+        where, args = [], []
+        for col, value in (("session_id", session_id), ("source", source)):
+            if value:
+                args.append(value)
+                where.append(f"{col} = ${len(args)}")
+        args.append(limit)
+        rows = await self._pool.fetch(
+            "SELECT * FROM usage_events" + (f" WHERE {' AND '.join(where)}" if where else "")
+            + f" ORDER BY ts {'ASC' if session_id else 'DESC'} LIMIT ${len(args)}", *args)
+        out = []
+        for r in rows:
+            d = dict(r)
+            for c in ("result_ids", "detail"):
+                if isinstance(d.get(c), str):
+                    d[c] = json.loads(d[c])
+            out.append(d)
+        return out
 
     # --- sessions ---------------------------------------------------------
 
@@ -189,14 +227,16 @@ class Store:
     async def list_sessions_with_idle_sandbox(self, idle_cutoff: Optional[str], hard_cutoff: Optional[str],
                                               limit: int = 200) -> list[dict[str, Any]]:
         """Sessions that still hold an e2b sandbox, are not running, and were last
-        touched before ``idle_cutoff`` or created before ``hard_cutoff`` (for the
-        reaper). Cutoffs are ISO-8601 UTC strings; None skips that test."""
+        touched before ``idle_cutoff`` or whose sandbox was started before
+        ``hard_cutoff`` (for the reaper). A sandbox with no recorded start time
+        counts from the session's creation. Cutoffs are ISO-8601 UTC strings;
+        None skips that test."""
         rows = await self._pool.fetch(
             "SELECT payload_json FROM sessions "
             "WHERE payload_json->'sandbox'->>'backend' = 'e2b' "
             "AND payload_json->'sandbox'->>'id' IS NOT NULL "
             "AND status <> 'running' "
-            "AND (($1::text IS NOT NULL AND updated_at < $1) OR ($2::text IS NOT NULL AND created_at < $2)) "
+            "AND (($1::text IS NOT NULL AND updated_at < $1) OR ($2::text IS NOT NULL AND COALESCE(payload_json->'sandbox'->>'started_at', created_at) < $2)) "
             "ORDER BY updated_at ASC LIMIT $3",
             idle_cutoff, hard_cutoff, limit,
         )
