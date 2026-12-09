@@ -498,6 +498,22 @@ To serve the Studio under a sub-path (e.g. `/studio`), build it with
   start, the engine re-syncs its built-in agents from `AGENT_MODEL` / `LLM_MODEL`,
   so new chats use the new models. Existing chats keep the model they started
   with.
+- **Who asked what:** every search and every question leaves one row in the
+  `usage_events` table of the engine's database: time, user, source (`studio`,
+  `mcp` or `api`), collection, mode, the query, how many results, how long it
+  took, tokens, cost and how it ended. Three views summarise it:
+
+  ```sql
+  SELECT * FROM usage_top_collections LIMIT 20;
+  SELECT * FROM usage_top_queries LIMIT 50;
+  SELECT * FROM usage_zero_result_searches LIMIT 50;
+  ```
+
+  The Studio sends the signed-in user's id; signed-out visitors are logged
+  without one. Your own API clients can send `X-Ambient-User` and
+  `X-Ambient-Source`. Set `USAGE_LOG_QUERIES=false` to keep the rows without
+  the query text, or `USAGE_LOG=false` to keep nothing. Rows are never deleted
+  by the engine; prune them yourself if you need a retention period.
 - **Spend:** set `DAILY_SPEND_CAP_USD` to cap what questions may cost in a day.
   The engine adds up the cost of the model calls made by questions and by
   search reranking since midnight UTC. At the cap it refuses new questions
@@ -568,6 +584,8 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `SANDBOX_BACKEND` | `inprocess` | `inprocess` (ffmpeg in the engine) or `e2b` |
 | `E2B_API_KEY`, `E2B_TEMPLATE` | —, `video-analysis-v1` | e2b backend |
 | `SANDBOX_WALL_SECONDS` | `1800` | Idle timeout for a session's e2b sandbox |
+| `USAGE_LOG` | `true` | Keep one row per search and question in `usage_events` |
+| `USAGE_LOG_QUERIES` | `true` | Store the query text in those rows |
 | `SESSION_IDLE_TTL_SECONDS` | `1800` | Stop a chat's sandbox and drop it from memory after this long without activity. `0` turns it off |
 | `SESSION_HARD_TTL_SECONDS` | `86400` | Stop a chat's sandbox this long after the chat was created, even if active (never mid-answer). `0` turns it off |
 | `SESSION_REAP_SECONDS` | `60` | How often the engine looks for idle chats |

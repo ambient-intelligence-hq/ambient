@@ -265,13 +265,17 @@ export function engineFetch(
   method: string,
   pathAndQuery: string,
   body?: string,
-  scope?: EngineScope
+  scope?: EngineScope,
+  // Who is asking, for the engine's usage log (signed-out visitors: leave out).
+  actorId?: string
 ): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1${pathAndQuery}`, {
     method,
     headers: headers({
       ...(body ? { "content-type": "application/json" } : {}),
       ...scoped(scope),
+      "x-ambient-source": "studio",
+      ...(actorId ? { "x-ambient-user": actorId } : {}),
     }),
     body,
     cache: "no-store",
@@ -333,7 +337,9 @@ export function createSession(
   engineScope?: EngineScope,
   // Whose session this is. The engine answers one question at a time for a
   // user it is told about (MAX_RUNS_PER_USER); leave it out for no such limit.
-  userId?: string
+  userId?: string,
+  // Who is asking, for the engine's usage log. Unlike userId it limits nothing.
+  actorId?: string
 ): Promise<EngineSession> {
   const s: SessionScope =
     typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
@@ -352,9 +358,12 @@ export function createSession(
   // Engine defaults the agent + environment when omitted; pass `agent` only for
   // a custom Studio definition.
   if (agentId) body.agent = agentId;
-  if (userId) {
-    body.metadata = { ...(body.metadata as object), user_id: userId };
-  }
+  body.metadata = {
+    ...(body.metadata as object),
+    source: "studio",
+    ...(userId ? { user_id: userId } : {}),
+    ...(actorId ? { actor_id: actorId } : {}),
+  };
   return json("POST", "/sessions", body, engineScope);
 }
 

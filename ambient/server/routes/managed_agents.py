@@ -49,7 +49,7 @@ from ambient.server.scope import (check_file, check_session, public_collection_i
 from ambient.server.endpoints import check_base_url
 from ambient.server.file_cleanup import purge_file
 from ambient.server.errors import APIError, bad_request, conflict, not_found
-from ambient.server import concurrency, run_caps, spend
+from ambient.server import concurrency, run_caps, spend, usage_log
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -1005,6 +1005,7 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
         record = await store.append_event(session_id, "user.message", {"content": text})
         # A public-scope caller can lower the session's caps but not raise them.
         ceiling = run_caps.public_ceiling() if public_only(request) else None
+        runner.run_caller = usage_log.caller(request, session_record)
         await runner.submit_user_message(text, output_structure=output_structure,
                                          caps_ceiling=ceiling)
     except SandboxNotReady:
