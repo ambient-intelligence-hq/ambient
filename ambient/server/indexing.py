@@ -17,6 +17,7 @@ from ambient.index.registry import collection_index, resolve_collection, resolve
 from ambient.index.store.base import new_id, now
 from ambient.index.types import IndexConfig, error_text
 from ambient.server.store import Store
+from ambient.server.video_store import upload_source
 
 log = logging.getLogger(__name__)
 
@@ -256,11 +257,14 @@ class ImportRunner:
                 handle = await connector.open(ref)
                 local = await materialize(handle, vid)
                 duration = ref.duration_s or await asyncio.to_thread(media._ffprobe_duration, local)
+                r2_key = None
+                if settings.import_store_sources and os.path.exists(local):
+                    r2_key = await asyncio.to_thread(upload_source, local, vid, "video/mp4")
                 meta = {**ref.meta, **extra_meta}
                 file_rec = {
                     "video_id": vid, "filename": ref.filename or os.path.basename(local),
                     "mime_type": "video/mp4", "size_bytes": os.path.getsize(local) if os.path.exists(local) else None,
-                    "local_path": local, "r2_key": None, "source_type": ref.source_type, "source_uri": ref.uri,
+                    "local_path": local, "r2_key": r2_key, "source_type": ref.source_type, "source_uri": ref.uri,
                     "source_status": "ready", "etag": ref.etag, "duration": duration,
                     "collection_id": collection["id"], "metadata": meta, "import_id": import_id,
                     "index_status": "pending", "index_override": override or None, "index_attempts": 0,

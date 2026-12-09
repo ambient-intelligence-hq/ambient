@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     s3_endpoint: str | None = None
     s3_bucket: str | None = None
     s3_video_base_key: str = "videos"
+    # How browsers fetch video bytes (see ambient/server/media_urls.py).
+    # MEDIA_PUBLIC_BASE: base URL of a public bucket or CDN over the same keys;
+    # videos in public collections are served from it. Unset: signed URLs only.
+    media_public_base: str | None = None
+    media_url_ttl_seconds: int = 3600
+    # Copy imported videos to object storage when a bucket is configured, so
+    # any replica (and the browser) can read them.
+    import_store_sources: bool = True
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
 
