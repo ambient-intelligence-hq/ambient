@@ -43,6 +43,13 @@
       "when": 1796716094457,
       "tag": "0005_user_github",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796726189841,
+      "tag": "0006_quota_usage",
+      "breakpoints": true
     }
   ]
 }

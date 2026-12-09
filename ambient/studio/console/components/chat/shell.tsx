@@ -34,6 +34,7 @@ import { submitEditedMessage } from "./message-editor";
 import { Messages } from "./messages";
 import { MomentEvidenceProvider } from "./moment-evidence";
 import { MultimodalInput } from "./multimodal-input";
+import { QuotaNote } from "./quota-note";
 import { SandboxTerminal } from "./sandbox-terminal";
 import { StageDropZone } from "./stage-drop-zone";
 import { VideoStage } from "./video-stage";
@@ -239,7 +240,7 @@ export function ChatShell() {
               votes={votes}
             />
 
-            <div className="sticky bottom-0 z-1 flex w-full gap-2 bg-bg-subtle px-2 pb-3 md:px-3 md:pb-3">
+            <div className="sticky bottom-0 z-1 flex w-full flex-col gap-1.5 bg-bg-subtle px-2 pb-3 md:px-3 md:pb-3">
               {!isReadonly && (
                 <MultimodalInput
                   attachments={attachments}
@@ -261,6 +262,11 @@ export function ChatShell() {
                   status={status}
                   stop={stop}
                   videoReady={videoId !== null || multi}
+                />
+              )}
+              {isReadonly ? null : (
+                <QuotaNote
+                  busy={status === "streaming" || status === "submitted"}
                 />
               )}
             </div>

@@ -92,7 +92,9 @@ const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/content$/;
 function isVisitorRequest(method: string, pathname: string): boolean {
   if (
     method === "GET" &&
-    (isVisitorPage(pathname) || FILE_CONTENT.test(pathname))
+    (isVisitorPage(pathname) ||
+      FILE_CONTENT.test(pathname) ||
+      pathname === "/api/quota")
   ) {
     return true;
   }
