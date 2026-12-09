@@ -258,6 +258,39 @@ class MediaLimitTests(unittest.TestCase):
             self.assertEqual(media_limit.run(["ffmpeg", "-version"], capture_output=True), "done")
         run.assert_called_once_with(["ffmpeg", "-version"], capture_output=True)
 
+    def test_thread_cap_covers_decoder_filters_and_encoder(self):
+        cmd = ["ffmpeg", "-nostdin", "-ss", "1", "-i", "in.mp4", "-vf", "fps=1", "out_%04d.jpg"]
+        with mock.patch.object(settings, "ffmpeg_threads", 2):
+            self.assertEqual(media_limit.with_thread_cap(cmd), [
+                "ffmpeg", "-filter_threads", "2", "-nostdin", "-ss", "1",
+                "-threads", "2", "-i", "in.mp4", "-vf", "fps=1",
+                "-threads", "2", "out_%04d.jpg"])
+
+    def test_thread_cap_leaves_other_commands_alone(self):
+        own = ["ffmpeg", "-i", "in.mp4", "-threads", "1", "out.jpg"]
+        with mock.patch.object(settings, "ffmpeg_threads", 2):
+            self.assertEqual(media_limit.with_thread_cap(own), own)
+            self.assertEqual(media_limit.with_thread_cap(["ffprobe", "-i", "in.mp4"]),
+                             ["ffprobe", "-i", "in.mp4"])
+        with mock.patch.object(settings, "ffmpeg_threads", 0):
+            cmd = ["ffmpeg", "-i", "in.mp4", "out.jpg"]
+            self.assertEqual(media_limit.with_thread_cap(cmd), cmd)
+
+    def test_capped_command_still_produces_frames(self):
+        import shutil, subprocess, tempfile, os
+        if not shutil.which("ffmpeg"):
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "in.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                            "testsrc=size=96x96:rate=10", "-t", "2", src], check=True)
+            with mock.patch.object(settings, "ffmpeg_threads", 2):
+                r = media_limit.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", "0",
+                                     "-i", src, "-t", "2", "-vf", "fps=2", "-pix_fmt", "yuvj420p",
+                                     "-q:v", "3", os.path.join(d, "f_%04d.jpg")], capture_output=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(len([f for f in os.listdir(d) if f.startswith("f_")]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()
