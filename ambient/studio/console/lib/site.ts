@@ -52,3 +52,20 @@ export function sitemapEntries(
     })),
   ];
 }
+
+// The address this Studio is reached at for a request: its public address when
+// one is set, otherwise the one the request was sent to.
+export function originFor(headers: Headers): string {
+  const site = siteUrl();
+  if (site) {
+    return site;
+  }
+  const host =
+    headers.get("x-forwarded-host") ?? headers.get("host") ?? "localhost:3000";
+  const proto =
+    headers.get("x-forwarded-proto") ??
+    (host.startsWith("localhost") || host.startsWith("127.0.0.1")
+      ? "http"
+      : "https");
+  return `${proto}://${host}${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}`;
+}

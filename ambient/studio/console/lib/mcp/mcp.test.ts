@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { framesAllowed, mcpLimits, mcpWindow, refusal } from "./limits";
-import { handleMessage } from "./protocol";
+import { handleMessage, streamAnswer } from "./protocol";
+import { parsePageId, parseResults, type ResultContent } from "./results";
 import { bearerToken, hashToken, newToken, tokenHint } from "./token";
 import { parseTokenName } from "./token-rules";
 import {
   bucketFor,
+  isSlowTool,
   parseMomentId,
   TOOLS,
   type ToolEnv,
@@ -138,7 +140,7 @@ test("initialize answers with a version the client asked for, or ours", async ()
   assert.equal(b.result.protocolVersion, "2025-06-18");
 });
 
-test("the tool list is the read-only set, with schemas", async () => {
+test("the tool list has no tool that changes the library, with schemas", async () => {
   const a: any = await handleMessage(rpc("tools/list"), none);
   assert.deepEqual(
     a.result.tools.map((t: any) => t.name),
@@ -150,6 +152,7 @@ test("the tool list is the read-only set, with schemas", async () => {
       "get_frames",
       "inspect_moment",
       "analyze_video",
+      "share_results",
       "report_result",
     ]
   );
@@ -277,7 +280,14 @@ function fake(
     },
     fetchImage: () => Promise.resolve(null),
     framesAllowed: (n) => Math.min(Number(n ?? 4), 8),
+    publicGet: (path) => Promise.resolve().then(() => reply(`PUBLIC ${path}`)),
     refunded,
+    saveResults: (_title, _content, replaceId) =>
+      Promise.resolve({
+        id: replaceId ?? "p".repeat(22),
+        ok: true as const,
+        url: `https://studio.test/r/${replaceId ?? "p".repeat(22)}`,
+      }),
     takeFrames: (n) => take(`frames:${n}`)(),
     taken,
     takeQuestion: (bucket) => take(`question:${bucket}`)(),
@@ -593,4 +603,217 @@ test("report_result records the answer and whether it was found", async () => {
     (await run("report_result", { answer: "x" }, fake())).isError,
     true
   );
+});
+
+// ---- results pages ---------------------------------------------------------
+const GROUPS = [
+  {
+    moments: [{ moment_id: "v1@10-20", note: "drops the cup" }, "v2@0-5.5"],
+    name: "Dropped object",
+    note: "The gripper lets go early.",
+  },
+  { moments: [{ moment_id: "v1@40-48" }], name: "Missed grasp" },
+];
+const INDEXED = {
+  "PUBLIC /collections": { data: COLS },
+  "PUBLIC /files/v1": { collection_id: "col_1" },
+  "PUBLIC /files/v2": { collection_id: "col_1" },
+  "PUBLIC /moments?id=v1": {
+    caption: "A cup falls.",
+    label: "Drop; Drop",
+  },
+  "PUBLIC /moments?id=v2": { caption: null, label: null },
+};
+
+test("what an agent sends for a page is checked before anything is looked up", () => {
+  const ok = parseResults({ groups: GROUPS, summary: " s ", title: " T " });
+  assert.ok("draft" in ok);
+  assert.equal(ok.draft.title, "T");
+  assert.equal(ok.draft.summary, "s");
+  assert.deepEqual(ok.draft.groups[0].moments[1], {
+    end: 5.5,
+    momentId: "v2@0-5.5",
+    note: undefined,
+    start: 0,
+    videoId: "v2",
+  });
+  const bad = (args: Record<string, unknown>) => {
+    const out = parseResults(args);
+    assert.ok("problem" in out, JSON.stringify(args).slice(0, 80));
+    return out.problem;
+  };
+  bad({ groups: GROUPS });
+  bad({ groups: [], title: "T" });
+  bad({ groups: [{ moments: ["v1@1-2"] }], title: "T" });
+  bad({ groups: [{ moments: [], name: "G" }], title: "T" });
+  assert.match(
+    bad({ groups: [{ moments: ["v1@5-2"], name: "G" }], title: "T" }),
+    /not a moment id/
+  );
+  bad({ groups: GROUPS, title: "x".repeat(121) });
+  assert.match(
+    bad({
+      groups: Array.from({ length: 21 }, () => GROUPS[1]),
+      title: "T",
+    }),
+    /at most 20 groups/
+  );
+  assert.match(
+    bad({
+      groups: [
+        {
+          moments: Array.from({ length: 201 }, (_, i) => `v@${i}-${i + 1}`),
+          name: "G",
+        },
+      ],
+      title: "T",
+    }),
+    /at most 200 moments/
+  );
+});
+
+test("a page id is read from the id or from the page's link", () => {
+  const id = `${"Ab3_-".repeat(4)}xy`;
+  assert.equal(parsePageId(id), id);
+  assert.equal(parsePageId(`https://studio.test/r/${id}?x=1`), id);
+  assert.equal(parsePageId("short"), null);
+  assert.equal(parsePageId("../../etc/passwd"), null);
+  assert.equal(parsePageId(12), null);
+});
+
+test("share_results saves the moments with what the index says about them", async () => {
+  let saved: { content: ResultContent; title: string } | undefined;
+  const env = fake(
+    {
+      saveResults: (title, content) => {
+        saved = { content, title };
+        return Promise.resolve({
+          id: "p".repeat(22),
+          ok: true as const,
+          url: "https://studio.test/r/pppp",
+        });
+      },
+    },
+    INDEXED
+  );
+  const out = await run(
+    "share_results",
+    { groups: GROUPS, title: "Fails" },
+    env
+  );
+  assert.ok(!out.isError, textOf(out));
+  assert.match(textOf(out), /https:\/\/studio\.test\/r\/pppp/);
+  assert.match(textOf(out), /2 groups, 3 moments/);
+  assert.deepEqual(out.summary, {
+    groups: 2,
+    moments: 3,
+    page_id: "p".repeat(22),
+    replaced: false,
+  });
+  assert.ok(saved);
+  const [first] = saved.content.groups[0].moments;
+  assert.equal(first.label, "Drop");
+  assert.equal(first.caption, "A cup falls.");
+  assert.equal(first.note, "drops the cup");
+  assert.deepEqual(saved.content.sources, [
+    {
+      attribution: undefined,
+      id: "col_1",
+      licence: "CC BY 4.0",
+      name: "Robots",
+    },
+  ]);
+  // Everything was looked up as someone who is not signed in.
+  assert.ok(
+    env.calls.every((c) => c.startsWith("PUBLIC ")),
+    env.calls.join()
+  );
+});
+
+test("share_results saves nothing when a moment is not public", async () => {
+  let saves = 0;
+  const saveResults = () => {
+    saves += 1;
+    return Promise.resolve({ id: "x", ok: true as const, url: "u" });
+  };
+  const hidden = Object.fromEntries(
+    Object.entries(INDEXED).filter(([k]) => !k.includes("id=v2"))
+  );
+  const out = await run(
+    "share_results",
+    { groups: GROUPS, title: "Fails" },
+    fake({ saveResults }, hidden)
+  );
+  assert.ok(out.isError);
+  assert.match(textOf(out), /Nothing was saved.*v2@0-5\.5/);
+  assert.equal(out.summary.error, "not_found");
+  assert.equal(saves, 0);
+});
+
+test("share_results replaces a page by id and passes on a refusal", async () => {
+  const id = "Q".repeat(22);
+  let got: string | undefined;
+  const env = fake(
+    {
+      saveResults: (_t, _c, replaceId) => {
+        got = replaceId;
+        return Promise.resolve({
+          message: "You have no page with that page_id.",
+          ok: false as const,
+        });
+      },
+    },
+    INDEXED
+  );
+  const out = await run(
+    "share_results",
+    { groups: GROUPS, page_id: `https://studio.test/r/${id}`, title: "T" },
+    env
+  );
+  assert.equal(got, id);
+  assert.ok(out.isError);
+  assert.match(textOf(out), /no page with that page_id/);
+  const bad = await run(
+    "share_results",
+    { groups: GROUPS, page_id: "nope", title: "T" },
+    env
+  );
+  assert.match(textOf(bad), /not a page_id/);
+});
+
+// ---- answers that take minutes ---------------------------------------------
+test("a slow answer is streamed: a beat at once, more while waiting, then the answer", async () => {
+  const read = async (stream: ReadableStream<Uint8Array>) =>
+    new TextDecoder().decode(
+      Buffer.concat(await Array.fromAsync(stream as any)) as any
+    );
+  const later = <T>(v: T, ms: number) =>
+    new Promise<T>((r) => setTimeout(() => r(v), ms));
+  const answer = { id: 7, jsonrpc: "2.0" as const, result: { ok: true } };
+
+  const plain = await read(streamAnswer(later(answer, 60), { beatMs: 20 }));
+  const events = plain.split("\n\n").filter(Boolean);
+  assert.equal(events[0], ": working");
+  assert.ok(events.length >= 3, plain);
+  assert.equal(
+    events.at(-1),
+    `event: message\ndata: ${JSON.stringify(answer)}`
+  );
+
+  const withToken = await read(
+    streamAnswer(later(answer, 60), { beatMs: 20, progressToken: "tok" })
+  );
+  const note = JSON.parse(withToken.split("\n\n")[1].split("data: ")[1]);
+  assert.equal(note.method, "notifications/progress");
+  assert.deepEqual(note.params, {
+    message: "Still working",
+    progress: 1,
+    progressToken: "tok",
+  });
+
+  // Work that throws ends the stream without an answer rather than hanging.
+  const failed = await read(streamAnswer(Promise.reject(new Error("x"))));
+  assert.equal(failed, ": working\n\n");
+  assert.ok(isSlowTool("analyze_video") && isSlowTool("inspect_moment"));
+  assert.ok(!isSlowTool("search_moments"));
 });

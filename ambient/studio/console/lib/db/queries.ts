@@ -20,6 +20,7 @@ import type { ArtifactKind } from "@/components/chat/artifact";
 import type { VisibilityType } from "@/components/chat/visibility-selector";
 import { planTurnAssistantSave } from "../ambient/turn";
 import { ChatbotError } from "../errors";
+import type { ResultContent } from "../mcp/results";
 import { generateUUID } from "../utils";
 import {
   accessToken,
@@ -31,6 +32,7 @@ import {
   document,
   message,
   quotaUsage,
+  resultPage,
   type Suggestion,
   stream,
   suggestion,
@@ -987,4 +989,90 @@ export async function touchAccessToken(id: string): Promise<void> {
   } catch {
     /* best-effort */
   }
+}
+
+// ---- results pages ----------------------------------------------------------
+const RESULT_COLUMNS = {
+  createdAt: resultPage.createdAt,
+  id: resultPage.id,
+  title: resultPage.title,
+  updatedAt: resultPage.updatedAt,
+};
+
+export async function getResultPage(id: string) {
+  const [row] = await db.select().from(resultPage).where(eq(resultPage.id, id));
+  return row ?? null;
+}
+
+export async function countResultPages(userId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(resultPage)
+    .where(eq(resultPage.userId, userId));
+  return row?.n ?? 0;
+}
+
+export async function createResultPage(values: {
+  content: ResultContent;
+  id: string;
+  title: string;
+  tokenId: string | null;
+  userId: string;
+}): Promise<void> {
+  await db.insert(resultPage).values(values);
+}
+
+// Replace a page's contents, only if it is that person's. Returns whether
+// there was such a page.
+export async function replaceResultPage(
+  id: string,
+  userId: string,
+  values: { content: ResultContent; title: string }
+): Promise<boolean> {
+  const rows = await db
+    .update(resultPage)
+    .set({ ...values, updatedAt: new Date() })
+    .where(and(eq(resultPage.id, id), eq(resultPage.userId, userId)))
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
+}
+
+// One person's pages, newest first.
+export function listResultPages(userId: string, limit = 200) {
+  return db
+    .select(RESULT_COLUMNS)
+    .from(resultPage)
+    .where(eq(resultPage.userId, userId))
+    .orderBy(desc(resultPage.updatedAt))
+    .limit(limit);
+}
+
+// Everyone's pages with who owns each (admins).
+export function listAllResultPages(limit = 500) {
+  return db
+    .select({
+      ...RESULT_COLUMNS,
+      owner: sql<string>`coalesce(${user.githubLogin}, ${user.email})`,
+    })
+    .from(resultPage)
+    .innerJoin(user, eq(resultPage.userId, user.id))
+    .orderBy(desc(resultPage.updatedAt))
+    .limit(limit);
+}
+
+// Delete a page. With `userId`, only if it is that person's.
+export async function deleteResultPage(
+  id: string,
+  userId?: string
+): Promise<boolean> {
+  const rows = await db
+    .delete(resultPage)
+    .where(
+      and(
+        eq(resultPage.id, id),
+        userId ? eq(resultPage.userId, userId) : undefined
+      )
+    )
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
 }

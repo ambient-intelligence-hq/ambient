@@ -125,3 +125,66 @@ export async function handleMessage(
       return rpcError(id, -32_601, `Method not found: ${method}`);
   }
 }
+
+// An answer that takes minutes, sent as an event stream: something goes down
+// the wire at once and then every `beatMs`, and the answer is the last event.
+// Clients give up on a request that stays silent (Claude Code after a minute),
+// while the model behind the tool is still working. With a `progressToken`
+// from the request the beats are progress notifications, which also restart a
+// client's own per-request clock; without one they are comments.
+export function streamAnswer(
+  work: Promise<RpcResponse | null>,
+  opts: { beatMs?: number; progressToken?: number | string } = {}
+): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  let beat: ReturnType<typeof setInterval> | undefined;
+  let ticks = 0;
+  return new ReadableStream({
+    cancel() {
+      clearInterval(beat);
+    },
+    start(controller) {
+      const send = (text: string) => {
+        try {
+          controller.enqueue(enc.encode(text));
+        } catch {
+          // The client went away: there is no one to tell.
+        }
+      };
+      const tick = () => {
+        ticks += 1;
+        send(
+          opts.progressToken === undefined
+            ? ": working\n\n"
+            : `event: message\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/progress",
+                params: {
+                  message: "Still working",
+                  progress: ticks,
+                  progressToken: opts.progressToken,
+                },
+              })}\n\n`
+        );
+      };
+      send(": working\n\n");
+      beat = setInterval(tick, opts.beatMs ?? 15_000);
+      work
+        .then(
+          (answer) => answer,
+          () => null
+        )
+        .then((answer) => {
+          clearInterval(beat);
+          if (answer) {
+            send(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+          }
+          try {
+            controller.close();
+          } catch {
+            // Already closed by the client.
+          }
+        });
+    },
+  });
+}

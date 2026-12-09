@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { handleMessage, rpcError } from "@/lib/mcp/protocol";
+import { handleMessage, rpcError, streamAnswer } from "@/lib/mcp/protocol";
 import {
   authenticate,
   callTool,
   logRefusedCall,
   takeCall,
 } from "@/lib/mcp/server";
+import { isSlowTool } from "@/lib/mcp/tools";
+import { originFor } from "@/lib/site";
 
 // POST /api/mcp: the Model Context Protocol endpoint (streamable HTTP) for AI
-// agents. Read-only tools over the video index; see lib/mcp/tools.ts.
+// agents. Tools over the video index, read-only apart from saving a page of
+// results; see lib/mcp/tools.ts.
 //
 //   Authorization: Bearer amb_…     a personal access token (made on /connect)
 //
-// Every request is one JSON-RPC message in and one JSON answer out. The session
+// Every request is one JSON-RPC message in and one answer out: JSON, or for
+// the tools that run a model an event stream that ends with the answer. The session
 // id handed out at `initialize` only groups a client's calls in the usage log.
 
 export const maxDuration = 800;
@@ -55,7 +59,7 @@ export async function POST(request: Request) {
   }
   const m = (message ?? {}) as {
     method?: unknown;
-    params?: { name?: unknown };
+    params?: { _meta?: { progressToken?: unknown }; name?: unknown };
   };
   const given = request.headers.get("mcp-session-id") ?? "";
   let sessionId: string | null = SESSION_ID.test(given) ? given : null;
@@ -88,9 +92,36 @@ export async function POST(request: Request) {
     }
   }
 
-  const answer = await handleMessage(message, {
-    callTool: (name, args) => callTool(caller, sessionId, name, args),
+  const work = handleMessage(message, {
+    callTool: (name, args) =>
+      callTool(caller, sessionId, name, args, originFor(request.headers)),
   });
+  // A tool that runs a model answers as an event stream when the client takes
+  // one (every MCP client over HTTP must), so the wait is not silent.
+  if (
+    m.method === "tools/call" &&
+    isSlowTool(m.params?.name) &&
+    (request.headers.get("accept") ?? "").includes("text/event-stream")
+  ) {
+    const token = m.params?._meta?.progressToken;
+    return new Response(
+      streamAnswer(work, {
+        progressToken:
+          typeof token === "string" || typeof token === "number"
+            ? token
+            : undefined,
+      }),
+      {
+        headers: {
+          ...headers,
+          "cache-control": "no-cache, no-transform",
+          "content-type": "text/event-stream",
+          "x-accel-buffering": "no",
+        },
+      }
+    );
+  }
+  const answer = await work;
   if (answer === null) {
     return new Response(null, { headers, status: 202 });
   }

@@ -137,6 +137,7 @@ describe("visitor pages", () => {
       "/library/col_1/opengraph-image",
       "/library/col_1/opengraph-image-10xmby",
       "/search",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy",
     ]) {
       assert.ok(isVisitorPage(path), path);
     }
@@ -147,6 +148,8 @@ describe("visitor pages", () => {
       "/library/col_1/edit",
       "/settings",
       "/chat/1",
+      "/r/short",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy/edit",
     ]) {
       assert.ok(!isVisitorPage(path), path);
     }
