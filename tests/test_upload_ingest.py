@@ -6,7 +6,7 @@
   * e2b backend, no S3   -> no. The ingest sandbox reads the source from S3.
   * e2b backend, S3 copy -> yes.
 
-No DB/network/ffmpeg: store_video is stubbed and a fake store + ingest queue are
+No DB/network/ffmpeg: store_video_file is stubbed and a fake store + ingest queue are
 injected into app.state.
 
 Run: python -m unittest tests.test_upload_ingest
@@ -42,10 +42,10 @@ class _FakeIngest:
 
 
 def _stored(r2_key):
-    def fake_store_video(data, filename, content_type):
+    def fake_store_video(fileobj, filename, content_type, video_id=None):
         return {
             "video_id": "vid_test", "filename": filename, "mime_type": "video/mp4",
-            "size_bytes": len(data), "created_at": "2026-01-01T00:00:00.000Z",
+            "size_bytes": len(fileobj.read()), "created_at": "2026-01-01T00:00:00.000Z",
             "local_path": "/tmp/vid_test.mp4", "r2_key": r2_key,
         }
     return fake_store_video
@@ -58,7 +58,7 @@ class UploadIngestTests(unittest.TestCase):
         app.include_router(managed_agents.router)
         app.state.store, app.state.ingest = store, ingest
         with mock.patch.object(settings, "sandbox_backend", backend), \
-             mock.patch.object(managed_agents, "store_video", _stored(r2_key)):
+             mock.patch.object(managed_agents, "store_video_file", _stored(r2_key)):
             resp = TestClient(app).post(
                 "/v1/files",
                 headers={"x-api-key": settings.api_key},

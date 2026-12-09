@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { listFiles, uploadFileStream } from "@/lib/ambient/engine";
+import {
+  EngineError,
+  listFiles,
+  uploadFileStream,
+} from "@/lib/ambient/engine";
 import { requireRole, requireViewer } from "@/lib/auth-guard";
 
 // This path is excluded from the proxy (see POST below), so both handlers have to
@@ -44,6 +48,14 @@ export async function POST(request: Request) {
     );
     return NextResponse.json(meta);
   } catch (e) {
+    // The engine's own refusals (too large, uploads paused) keep their status
+    // and sentence; anything else is the engine being unreachable.
+    if (e instanceof EngineError && e.engineMessage && e.status < 500) {
+      return NextResponse.json(
+        { error: e.engineMessage },
+        { status: e.status }
+      );
+    }
     return NextResponse.json({ error: (e as Error).message }, { status: 502 });
   }
 }

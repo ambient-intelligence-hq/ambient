@@ -161,7 +161,14 @@ export async function uploadFileStream(
     duplex: "half",
     signal,
   } as RequestInit & { duplex: "half" });
-  if (!res.ok) throw new Error(`upload -> ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new EngineError(
+      res.status,
+      `upload -> ${res.status}: ${text.slice(0, 200)}`,
+      text
+    );
+  }
   return res.json();
 }
 

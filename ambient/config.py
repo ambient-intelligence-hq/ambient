@@ -256,6 +256,18 @@ class Settings(BaseSettings):
     public_max_tool_calls_per_run: int = 25
     public_max_input_tokens_per_run: int = 1_500_000
     public_max_seconds_per_run: int = 300
+    # Largest upload POST /v1/files accepts, in MB (0 = no cap). The body is
+    # written to disk as it arrives, never held in memory.
+    max_upload_mb: int = 4096
+    # Where the import routes may read from. Schemes: file, s3, r2, gs, hf,
+    # lerobot (a bare path and lerobot:// are local, so they need "file").
+    # IMPORT_LOCAL_ROOTS, when set, confines local sources to those folders
+    # (comma-separated). See ambient/server/import_sources.py.
+    import_allowed_schemes: str = "file,s3,r2,gs,hf,lerobot"
+    import_local_roots: str | None = None
+    # Browser origins allowed to call the API cross-origin, comma-separated
+    # ("*" = any). Unset: no CORS headers, so browsers on other origins are refused.
+    cors_allowed_origins: str | None = None
     # Hosts an agent definition's base_url may point at, comma-separated ("*" = any).
     # Unset: only the hosts of LLM_BASE_URL / AGENT_BASE_URL. See
     # ambient/server/endpoints.py.

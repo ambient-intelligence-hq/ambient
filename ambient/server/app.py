@@ -63,6 +63,21 @@ async def _lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Ambient Agent API", version="0.1.0", lifespan=_lifespan)
+# Cross-origin browser access is off unless origins are listed. Keys travel in
+# headers, never cookies, so credentials are not allowed.
+_cors_origins = [o.strip() for o in (settings.cors_allowed_origins or "").split(",") if o.strip()]
+if _cors_origins:
+    from fastapi.middleware.cors import CORSMiddleware
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["authorization", "x-api-key", "x-ambient-scope", "content-type", "range",
+                       "anthropic-version", "anthropic-beta", "last-event-id"],
+        expose_headers=["content-range", "accept-ranges", "content-length", "retry-after"],
+        max_age=600,
+    )
 app.include_router(health.router)
 # Anthropic Managed Agents protocol (the Anthropic SDK talks to these routes).
 app.include_router(managed_agents.router)

@@ -546,6 +546,10 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `MAX_TURNS_PER_RUN`, `MAX_TOOL_CALLS_PER_RUN`, `MAX_INPUT_TOKENS_PER_RUN`, `MAX_SECONDS_PER_RUN` | `120`, `60`, `0`, `0` | Caps for one question; `0` is no cap. At a cap the agent stops using tools and answers from what it has. A session can set its own in `metadata` |
 | `PUBLIC_MAX_TURNS_PER_RUN`, `PUBLIC_MAX_TOOL_CALLS_PER_RUN`, `PUBLIC_MAX_INPUT_TOKENS_PER_RUN`, `PUBLIC_MAX_SECONDS_PER_RUN` | `30`, `25`, `1500000`, `300` | Ceiling on those caps for questions asked in the public scope (members and the read key). `metadata` can lower them, not raise them |
+| `MAX_UPLOAD_MB` | `4096` | Largest upload accepted (`413` past it). `0` is no cap. Keep your reverse proxy's body limit at or above it |
+| `IMPORT_ALLOWED_SCHEMES` | `file,s3,r2,gs,hf,lerobot` | Where imports may read from. Drop `file` on a shared server so imports can't read the server's disk (a bare path and `lerobot://` are local, so they need `file`) |
+| `IMPORT_LOCAL_ROOTS` | — | Folders local imports are confined to, comma-separated. Unset: any path the engine can read |
+| `CORS_ALLOWED_ORIGINS` | — | Browser origins allowed to call the engine cross-origin, comma-separated. Unset: none. Not needed for the Studio, which calls the engine from its server |
 | `AGENT_BASE_URL_ALLOWLIST` | — | Hosts an agent definition's own endpoint (`base_url`) may point at, comma-separated: `api.openai.com, llm.internal:8000, *.modal.run`. Unset allows only the hosts of `LLM_BASE_URL` and `AGENT_BASE_URL`; `*` allows any |
 | `MAX_CONCURRENT_RUNS` | `0` (no limit) | Questions being answered at once on the whole server, across workers and replicas. Past it a new question gets `429 busy` |
 | `MAX_RUNS_PER_USER` | `1` | Questions being answered at once for one user. Applies to sessions created with `metadata.user_id`, which the Studio sends for everyone but admins. `0` turns it off |

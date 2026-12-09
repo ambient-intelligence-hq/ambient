@@ -48,12 +48,13 @@ from ambient.server.scope import (check_file, check_session, public_collection_i
                                   require_scope_allows)
 from ambient.server.endpoints import check_base_url
 from ambient.server.file_cleanup import purge_file
-from ambient.server.errors import bad_request, conflict, not_found
+from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server import concurrency, run_caps, spend
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
-from ambient.server.video_store import content_video_id, create_youtube_video, store_video
+from ambient.server.import_sources import check_import_source
+from ambient.server.video_store import content_video_id_of, create_youtube_video, store_video_file
 import logging
 
 log = logging.getLogger(__name__)
@@ -300,61 +301,93 @@ def _file_metadata(rec: dict, *, include_description: bool = False) -> dict:
     return meta
 
 
+async def _read_upload_form(request: Request):
+    """Parse the multipart body, refusing one past MAX_UPLOAD_MB (413) as it
+    arrives: by its Content-Length when the client sends one, and by counting
+    bytes otherwise, so an oversized upload is never stored in full."""
+    limit = max(0, int(settings.max_upload_mb or 0)) * 1024 * 1024
+    too_big = APIError(413, "upload_too_large",
+                       f"uploads are limited to {settings.max_upload_mb} MB on this server")
+    if not limit:
+        return await request.form()
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise too_big
+    seen = 0
+
+    async def receive():
+        nonlocal seen
+        message = await request.receive()
+        if message.get("type") == "http.request":
+            seen += len(message.get("body") or b"")
+            if seen > limit:
+                raise too_big
+        return message
+
+    return await Request(request.scope, receive).form()
+
+
 @router.post("/files")
 async def upload_file(request: Request) -> dict:
     await spend.require_imports_allowed(getattr(request.app.state, "broker", None))
-    form = await request.form()
-    upload = next((v for v in form.values() if isinstance(v, StarletteUploadFile)), None)
-    if upload is None:
-        raise bad_request("multipart form must include a file part")
-    data = await upload.read()
-    if not data:
-        raise bad_request("uploaded file is empty")
-    # Content-addressed video_id: if the same bytes were ingested before, reuse
-    # that row (and its ready/in-flight description) instead of re-writing the
-    # file, re-uploading to R2, resetting status, or re-enqueueing ingestion.
-    index_fields = await _index_fields_from_request(request, {k: form.get(k) for k in ("collection_id", "metadata", "index")})
-    video_id = content_video_id(data)
-    col = index_fields.get("collection_id")
-    if col and col != "default":
-        # A video belongs to one collection: the same bytes in another collection
-        # are a separate video, indexed with that collection's recipe.
-        import hashlib
-        video_id = "vid_" + hashlib.sha256(f"{col}|{video_id}".encode()).hexdigest()[:16]
-    existing = await request.app.state.store.get_file(video_id)
-    if existing is not None:
-        log.info("Reusing existing file %s for duplicate upload", existing["video_id"])
-        new_meta = index_fields.get("metadata")
-        if (new_meta and new_meta != existing.get("metadata")) or existing.get("index_status") == "failed":
-            # Same bytes, new metadata or a failed index: re-index with what was sent now.
-            existing = await request.app.state.store.update_file(video_id, lambda r: {**r, **index_fields})
-            await request.app.state.ingest.enqueue(video_id, job="index")
-        return _file_metadata(existing)
-    scoped = {"video_id": video_id} if video_id != content_video_id(data) else {}
-    meta = store_video(data, upload.filename, upload.content_type, **scoped)
-    meta.update(index_fields)
-    # Kick off background description ingestion. With the e2b backend the
-    # ephemeral ingest sandbox fetches the source from S3/R2, so it needs the R2
-    # copy. With the host backend the worker describes the local file directly
-    # (see IngestWorker._run_job), so no S3 is needed — previously uploads without
-    # S3 got no background job and the first question waited on a live description.
-    ingest = bool(meta.get("r2_key")) or settings.sandbox_backend != "e2b"
-    if ingest:
-        meta.update(
-            {
-                "description": None,
-                "description_status": "pending",
-                "description_error": None,
-                "description_attempts": 0,
-            }
-        )
-    await request.app.state.store.put_file(meta)
-    if ingest:
-        log.info(f"Enqueuing video {meta['video_id']} for description ingestion")
-        await request.app.state.ingest.enqueue(meta["video_id"])
-    if meta.get("index_status") == "pending":
-        await request.app.state.ingest.enqueue(meta["video_id"], job="index")
-    return _file_metadata(meta)
+    form = await _read_upload_form(request)
+    try:
+        upload = next((v for v in form.values() if isinstance(v, StarletteUploadFile)), None)
+        if upload is None:
+            raise bad_request("multipart form must include a file part")
+        # The form parser has put the file part on disk; hash it from there in
+        # chunks instead of loading it into memory.
+        content_id, size = await asyncio.to_thread(content_video_id_of, upload.file)
+        if not size:
+            raise bad_request("uploaded file is empty")
+        # Content-addressed video_id: if the same bytes were ingested before, reuse
+        # that row (and its ready/in-flight description) instead of re-writing the
+        # file, re-uploading to R2, resetting status, or re-enqueueing ingestion.
+        index_fields = await _index_fields_from_request(request, {k: form.get(k) for k in ("collection_id", "metadata", "index")})
+        video_id = content_id
+        col = index_fields.get("collection_id")
+        if col and col != "default":
+            # A video belongs to one collection: the same bytes in another collection
+            # are a separate video, indexed with that collection's recipe.
+            import hashlib
+            video_id = "vid_" + hashlib.sha256(f"{col}|{video_id}".encode()).hexdigest()[:16]
+        existing = await request.app.state.store.get_file(video_id)
+        if existing is not None:
+            log.info("Reusing existing file %s for duplicate upload", existing["video_id"])
+            new_meta = index_fields.get("metadata")
+            if (new_meta and new_meta != existing.get("metadata")) or existing.get("index_status") == "failed":
+                # Same bytes, new metadata or a failed index: re-index with what was sent now.
+                existing = await request.app.state.store.update_file(video_id, lambda r: {**r, **index_fields})
+                await request.app.state.ingest.enqueue(video_id, job="index")
+            return _file_metadata(existing)
+        meta = await asyncio.to_thread(store_video_file, upload.file, upload.filename, upload.content_type,
+                                       video_id=video_id)
+        meta.update(index_fields)
+        # Kick off background description ingestion. With the e2b backend the
+        # ephemeral ingest sandbox fetches the source from S3/R2, so it needs the R2
+        # copy. With the host backend the worker describes the local file directly
+        # (see IngestWorker._run_job), so no S3 is needed — previously uploads without
+        # S3 got no background job and the first question waited on a live description.
+        ingest = bool(meta.get("r2_key")) or settings.sandbox_backend != "e2b"
+        if ingest:
+            meta.update(
+                {
+                    "description": None,
+                    "description_status": "pending",
+                    "description_error": None,
+                    "description_attempts": 0,
+                }
+            )
+        await request.app.state.store.put_file(meta)
+        if ingest:
+            log.info(f"Enqueuing video {meta['video_id']} for description ingestion")
+            await request.app.state.ingest.enqueue(meta["video_id"])
+        if meta.get("index_status") == "pending":
+            await request.app.state.ingest.enqueue(meta["video_id"], job="index")
+        return _file_metadata(meta)
+    finally:
+        # The file part lives in a temp file; give it back as soon as we're done.
+        await form.close()
 
 
 @router.post("/files/import")
@@ -366,6 +399,7 @@ async def import_file(request: Request, body: dict[str, Any] = Body(...)) -> dic
         runner = getattr(request.app.state, "imports", None)
         if runner is None:
             raise bad_request("the video index is disabled; only YouTube URLs can be imported")
+        check_import_source(uri.strip())
         try:
             rec = await runner.start({k: body.get(k) for k in ("uri", "collection_id", "metadata", "index",
                                                                 "options", "glob", "limit", "dry_run",
