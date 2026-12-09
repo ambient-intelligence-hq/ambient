@@ -1,8 +1,11 @@
 "use client";
 
+import { ArrowRightIcon } from "lucide-react";
+import Link from "next/link";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { CornerBox, Eyebrow, SpecList } from "@/components/ds";
+import { askHref } from "@/components/library/labels";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -76,11 +79,15 @@ export function CollectionAbout({
             <Eyebrow>Questions to try</Eyebrow>
             <ul className="mt-2 flex flex-col">
               {c.sample_questions.map((q) => (
-                <li
-                  className="border-line border-t py-2 text-sm text-text-secondary"
-                  key={q}
-                >
-                  {q}
+                <li className="border-line border-t" key={q}>
+                  <Link
+                    className="flex items-center gap-2 py-2 text-sm text-text-secondary hover:text-foreground"
+                    href={askHref(c.id, q)}
+                    title="Ask the agent this question"
+                  >
+                    <span className="min-w-0 flex-1">{q}</span>
+                    <ArrowRightIcon className="size-3.5 shrink-0" />
+                  </Link>
                 </li>
               ))}
             </ul>

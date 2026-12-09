@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { type ChangeEvent, type FormEvent, useCallback, useState } from "react";
 import useSWR from "swr";
 import {
@@ -38,7 +39,9 @@ import type {
   ImportRecord,
 } from "@/lib/ambient/index-types";
 import {
+  askHref,
   collectionState,
+  fmtHours,
   formatDuration,
   importSource,
   plural,
@@ -46,6 +49,7 @@ import {
   sourceLabel,
 } from "./labels";
 import { PageHeader, PromptField } from "./page-header";
+import { RequestDataset } from "./request-dataset";
 
 // Library: every collection with its indexing state, recipe and a peek at its
 // videos, plus the recent bulk imports. Polls while anything is still indexing.
@@ -87,7 +91,11 @@ export function LibraryPage() {
             ? `Library · ${plural(list.length, "collection")}`
             : "Library"
         }
-        description="Collections of indexed video. Each keeps one index recipe, so every video in it is searchable the same way."
+        description={
+          isAdmin
+            ? "Collections of indexed video. Each keeps one index recipe, so every video in it is searchable the same way."
+            : "Collections of video you can search and ask questions about."
+        }
         live={indexing}
         title="Library"
       />
@@ -125,6 +133,7 @@ export function LibraryPage() {
 
 function HeaderActions() {
   const isAdmin = useIsAdmin();
+  const signedIn = useSession().status === "authenticated";
   const router = useRouter();
   const [q, setQ] = useState("");
   const onSubmit = useCallback(
@@ -164,6 +173,7 @@ function HeaderActions() {
           </Link>
         </Button>
       ) : null}
+      {signedIn && !isAdmin ? <RequestDataset /> : null}
     </>
   );
 }
@@ -259,20 +269,50 @@ function CollectionCell({
         </div>
       ) : null}
 
-      <SpecList
-        className="mt-3"
-        items={[
-          { k: "Videos", v: c.counts.files.toLocaleString() },
-          { k: "Segments", v: data ? segments.toLocaleString() : "…" },
-          ...(source ? [{ k: "Source", v: source }] : []),
-        ]}
-      />
-
-      <div className="mt-3.5 flex flex-wrap gap-1.5">
-        {chips.map((chip) => (
-          <Chip key={chip}>{chip}</Chip>
-        ))}
-      </div>
+      {isAdmin ? (
+        <>
+          <SpecList
+            className="mt-3"
+            items={[
+              { k: "Videos", v: c.counts.files.toLocaleString() },
+              { k: "Segments", v: data ? segments.toLocaleString() : "…" },
+              ...(source ? [{ k: "Source", v: source }] : []),
+            ]}
+          />
+          <div className="mt-3.5 flex flex-wrap gap-1.5">
+            {chips.map((chip) => (
+              <Chip key={chip}>{chip}</Chip>
+            ))}
+          </div>
+        </>
+      ) : (
+        // People browsing want to know what is in it and whether they may use
+        // it, not how it was indexed.
+        <>
+          <SpecList
+            className="mt-3"
+            items={[
+              { k: "Videos", v: c.counts.files.toLocaleString() },
+              { k: "Length", v: fmtHours(c.counts.duration_s) },
+              ...(c.licence ? [{ k: "Licence", v: c.licence }] : []),
+            ]}
+          />
+          {c.sample_questions.length ? (
+            <ul className="mt-3 flex flex-col">
+              {c.sample_questions.slice(0, 2).map((q) => (
+                <li className="border-line border-t py-1.5" key={q}>
+                  <Link
+                    className="line-clamp-1 text-sm text-text-secondary hover:text-foreground hover:underline"
+                    href={askHref(c.id, q)}
+                  >
+                    {q}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </>
+      )}
 
       <div className="mt-auto flex flex-wrap gap-x-5 gap-y-2 pt-5">
         {state.kind === "failed" ? (

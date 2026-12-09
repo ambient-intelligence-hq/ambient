@@ -25,6 +25,8 @@ import {
   type Chat,
   chat,
   type DBMessage,
+  type DatasetRequest,
+  datasetRequest,
   document,
   message,
   quotaUsage,
@@ -845,4 +847,45 @@ export async function getQuotaUse({
   } catch (error) {
     throw new ChatbotError("bad_request:database", { cause: error });
   }
+}
+
+// ---- "Request a dataset" ---------------------------------------------------
+export async function countDatasetRequestsSince(
+  userId: string,
+  since: Date
+): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(datasetRequest)
+    .where(
+      and(eq(datasetRequest.userId, userId), gte(datasetRequest.createdAt, since))
+    );
+  return row?.n ?? 0;
+}
+
+export async function createDatasetRequest(values: {
+  name: string;
+  reason: string;
+  url: string;
+  userId: string;
+}): Promise<DatasetRequest> {
+  const [row] = await db.insert(datasetRequest).values(values).returning();
+  return row;
+}
+
+// Newest first, with who asked (GitHub login or email).
+export function listDatasetRequests(limit = 200) {
+  return db
+    .select({
+      createdAt: datasetRequest.createdAt,
+      id: datasetRequest.id,
+      name: datasetRequest.name,
+      reason: datasetRequest.reason,
+      requestedBy: sql<string>`coalesce(${user.githubLogin}, ${user.email})`,
+      url: datasetRequest.url,
+    })
+    .from(datasetRequest)
+    .innerJoin(user, eq(user.id, datasetRequest.userId))
+    .orderBy(desc(datasetRequest.createdAt))
+    .limit(limit);
 }

@@ -207,6 +207,12 @@ export const listCollections = (): Promise<{ data: Collection[] }> =>
   json("GET", "/collections");
 export const getCollection = (id: string): Promise<Collection> =>
   json("GET", `/collections/${seg(id)}`);
+// The same two, as someone who is not signed in sees them: public collections
+// only (a private one is a 404). For page titles, share images and the sitemap.
+export const listPublicCollections = (): Promise<{ data: Collection[] }> =>
+  json("GET", "/collections", undefined, "public");
+export const getPublicCollection = (id: string): Promise<Collection> =>
+  json("GET", `/collections/${seg(id)}`, undefined, "public");
 export const createCollection = (
   body: { name: string; index?: IndexRecipe } & CollectionDetails
 ): Promise<Collection> => json("POST", "/collections", body);
