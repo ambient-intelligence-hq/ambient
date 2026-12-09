@@ -29,7 +29,7 @@ from ambient.prompt import get_system_prompt
 from ambient.server.broker import Broker
 from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
 from ambient.server.pricing import estimate_cost
-from ambient.server import run_caps, spend
+from ambient.server import concurrency, run_caps, spend
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
 from ambient.tools import TOOLS
@@ -663,6 +663,7 @@ class SessionRunner:
             for turn in range(1, max_turns + 1):
                 # Keep the ownership lease alive for the duration of the run.
                 await self.broker.renew(self.session_id)
+                await concurrency.renew(self.broker, self.session_id)
                 await self._emit("turn.start", {"run_id": run_id, "turn": turn})
 
                 # Fold in the background-resolved description as soon as it lands.
@@ -883,7 +884,9 @@ class SessionRunner:
             await self.store.save_messages(self.session_id, self.messages)
             await self._persist_usage()
             await self._set_status("ready")
-            # Release the run-ownership lease so any worker can serve the next turn.
+            # Release the run-ownership lease so any worker can serve the next turn,
+            # and this run's concurrency slots.
+            await concurrency.release(self.broker, self.session_id)
             await self.broker.release(self.session_id)
         except Exception:  # noqa: BLE001 - logged; the client still gets run.completed
             log.exception("run cleanup failed (session=%s)", self.session_id)

@@ -323,7 +323,10 @@ export function createSession(
   scope: string | SessionScope,
   mode: "agent" | "fast" = "agent",
   agentId?: string,
-  engineScope?: EngineScope
+  engineScope?: EngineScope,
+  // Whose session this is. The engine answers one question at a time for a
+  // user it is told about (MAX_RUNS_PER_USER); leave it out for no such limit.
+  userId?: string
 ): Promise<EngineSession> {
   const s: SessionScope =
     typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
@@ -342,6 +345,9 @@ export function createSession(
   // Engine defaults the agent + environment when omitted; pass `agent` only for
   // a custom Studio definition.
   if (agentId) body.agent = agentId;
+  if (userId) {
+    body.metadata = { ...(body.metadata as object), user_id: userId };
+  }
   return json("POST", "/sessions", body, engineScope);
 }
 
