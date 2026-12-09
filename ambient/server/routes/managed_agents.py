@@ -47,7 +47,7 @@ from ambient.server.auth import require_api_key
 from ambient.server.scope import (check_file, check_session, public_collection_ids, public_only,
                                   require_scope_allows)
 from ambient.server.errors import bad_request, conflict, not_found
-from ambient.server import run_caps
+from ambient.server import run_caps, spend
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -299,6 +299,7 @@ def _file_metadata(rec: dict, *, include_description: bool = False) -> dict:
 
 @router.post("/files")
 async def upload_file(request: Request) -> dict:
+    await spend.require_imports_allowed(getattr(request.app.state, "broker", None))
     form = await request.form()
     upload = next((v for v in form.values() if isinstance(v, StarletteUploadFile)), None)
     if upload is None:
@@ -355,6 +356,7 @@ async def upload_file(request: Request) -> dict:
 
 @router.post("/files/import")
 async def import_file(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    await spend.require_imports_allowed(getattr(request.app.state, "broker", None))
     uri = body.get("uri")
     if isinstance(uri, str) and uri.strip() and not uri.startswith(("http://", "https://")):
         # Any connector URI (file://, s3://, hf://, lerobot://): a one-source bulk import.
@@ -806,6 +808,7 @@ async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> 
     broker = request.app.state.broker
     record = await build_session_record(body, store)
     await check_session(request, record)
+    await spend.require_runs_allowed(broker)
     await store.create_session(record)
 
     runner = SessionRunner(
@@ -948,6 +951,7 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
 
     if not text:
         raise bad_request("no user text found in events[].content")
+    await spend.require_runs_allowed(broker)
 
     # Claim run ownership across all workers. A held lease means a run is already
     # in flight (here or on another worker). The runner releases it when the run

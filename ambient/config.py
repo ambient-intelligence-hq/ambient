@@ -256,6 +256,10 @@ class Settings(BaseSettings):
     public_max_tool_calls_per_run: int = 25
     public_max_input_tokens_per_run: int = 1_500_000
     public_max_seconds_per_run: int = 300
+    # Daily budget in USD for model calls made by agent runs and search reranking
+    # (0 = no cap). At the cap, new agent runs are refused until the next UTC day;
+    # search keeps working without the paid rerank step. See ambient/server/spend.py.
+    daily_spend_cap_usd: float = 0.0
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs

@@ -4,6 +4,7 @@
 //
 // Config comes from env (server-only): ENGINE_URL + ENGINE_API_KEY.
 
+import type { EngineStatus } from "@/lib/engine-status";
 import type {
   Collection,
   CollectionDetails,
@@ -50,9 +51,24 @@ const scoped = (scope: EngineScope): Record<string, string> =>
 // (not there, or not visible in this scope) from the engine being down.
 export class EngineError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  // The engine's own error code and sentence, when the body carried them
+  // ({"detail":{"error":{"code","message"}}}), e.g. "paused".
+  code?: string;
+  engineMessage?: string;
+  constructor(status: number, message: string, body?: string) {
     super(message);
     this.status = status;
+    try {
+      const err = JSON.parse(body ?? "")?.detail?.error;
+      if (typeof err?.code === "string") {
+        this.code = err.code;
+      }
+      if (typeof err?.message === "string") {
+        this.engineMessage = err.message;
+      }
+    } catch {
+      // Not JSON: the status and the raw text are all there is.
+    }
   }
 }
 
@@ -72,13 +88,24 @@ async function json(
     cache: "no-store",
   });
   if (!res.ok) {
+    const text = await res.text();
     throw new EngineError(
       res.status,
-      `engine ${method} ${path} -> ${res.status}: ${(await res.text()).slice(0, 300)}`
+      `engine ${method} ${path} -> ${res.status}: ${text.slice(0, 300)}`,
+      text
     );
   }
   return res.status === 204 ? null : res.json();
 }
+
+// Paid work: whether questions and imports may start, and today's spend.
+// Full key only, so these never carry a scope.
+export const getEngineStatus = (): Promise<EngineStatus> =>
+  json("GET", "/admin/status");
+export const pauseEngine = (reason?: string): Promise<EngineStatus> =>
+  json("POST", "/admin/pause", { reason: reason ?? null });
+export const resumeEngine = (): Promise<EngineStatus> =>
+  json("POST", "/admin/resume");
 
 export interface EngineFile {
   id: string;

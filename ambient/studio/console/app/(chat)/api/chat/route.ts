@@ -38,6 +38,7 @@ import {
 } from "@/lib/db/queries";
 import type { DBMessage } from "@/lib/db/schema";
 import { engineScopeFor } from "@/lib/auth-guard";
+import { refusalRetryAfter, runRefusal } from "@/lib/engine-status";
 import { ChatbotError } from "@/lib/errors";
 import { bucketForQuestion, isLimited, quotaSubject } from "@/lib/quota";
 import { takeQuota } from "@/lib/quota-server";
@@ -48,6 +49,7 @@ import {
   createAgent as createEngineAgent,
   createSession as createEngineSession,
   EngineError,
+  getEngineStatus,
   getSession as getEngineSession,
   DEFAULT_AGENT_IDS,
 } from "@/lib/ambient/engine";
@@ -222,6 +224,24 @@ export async function POST(request: Request) {
     // quota bucket (lib/quota.ts). Given back below if the question can't start.
     if (existingChat && existingChat.userId !== session.user.id) {
       return new ChatbotError("forbidden:chat").toResponse();
+    }
+    // The engine refuses questions while an admin has paused it or the server
+    // is at its daily spend cap. Say so before anything is counted or saved.
+    // If the status can't be read, carry on: the engine has the final say.
+    if (message?.role === "user") {
+      const engineStatus = await getEngineStatus().catch(() => null);
+      const refusal = runRefusal(engineStatus);
+      if (engineStatus && refusal) {
+        const response = new ChatbotError(
+          refusal.kind === "paused" ? "offline:chat" : "rate_limit:chat",
+          refusal.message
+        ).toResponse();
+        const retryAfter = refusalRetryAfter(engineStatus);
+        if (retryAfter) {
+          response.headers.set("retry-after", String(retryAfter));
+        }
+        return response;
+      }
     }
     if (message?.role === "user" && turnScope && isLimited(session.user.role)) {
       // A follow-up runs in the mode its chat was started in, whatever this

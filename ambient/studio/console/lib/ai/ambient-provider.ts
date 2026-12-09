@@ -22,6 +22,7 @@ import type {
 } from "@ai-sdk/provider";
 import {
   createSession,
+  EngineError,
   openEventStream,
   parseSSE,
   sendUserMessage,
@@ -420,7 +421,15 @@ export function createAmbientModel(modelId: string): LanguageModelV2 {
             } else {
               // Same rationale as session.error: show it, then finish cleanly so
               // the UI doesn't hang on a missing finish.
-              const msg = err instanceof Error ? err.message : String(err);
+              // A refusal the engine put into words (paused, daily cap) reads
+              // better than the raw request line.
+              const refused =
+                err instanceof EngineError &&
+                (err.status === 429 || err.status === 503)
+                  ? err.engineMessage
+                  : undefined;
+              const msg =
+                refused ?? (err instanceof Error ? err.message : String(err));
               emit({ type: "text-delta", id: openText(), delta: `⚠️ ${msg}` });
               closeText();
             }

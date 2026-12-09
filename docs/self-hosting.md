@@ -491,6 +491,21 @@ To serve the Studio under a sub-path (e.g. `/studio`), build it with
   start, the engine re-syncs its built-in agents from `AGENT_MODEL` / `LLM_MODEL`,
   so new chats use the new models. Existing chats keep the model they started
   with.
+- **Spend:** set `DAILY_SPEND_CAP_USD` to cap what questions may cost in a day.
+  The engine adds up the cost of the model calls made by questions and by
+  search reranking since midnight UTC. At the cap it refuses new questions
+  (`429 daily_spend_cap_reached`) until the next UTC day; browsing and search
+  keep working, without the rerank step. Import costs are not counted.
+- **Pause:** to stop new questions and imports at once, for everyone:
+  ```bash
+  curl -X POST $ENGINE/v1/admin/pause -H "x-api-key: $API_KEY" \
+    -H 'content-type: application/json' -d '{"reason": "maintenance"}'
+  curl -X POST $ENGINE/v1/admin/resume -H "x-api-key: $API_KEY"
+  curl $ENGINE/v1/admin/status -H "x-api-key: $API_KEY"   # paused? spent today?
+  ```
+  Answers already in progress finish. Studio admins have the same switch and
+  today's spend under Settings, Spend; everyone else sees a note above the
+  chat box while questions are refused. These routes need the full key.
 - **Upgrades:** pull the new tag and restart (`ambientctl update`, or re-run
   the installer with a new `--version`). The Studio migrates its database and
   the engine creates any new tables on start. If you use e2b, rebuild the
@@ -531,6 +546,7 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `MAX_TURNS_PER_RUN`, `MAX_TOOL_CALLS_PER_RUN`, `MAX_INPUT_TOKENS_PER_RUN`, `MAX_SECONDS_PER_RUN` | `120`, `60`, `0`, `0` | Caps for one question; `0` is no cap. At a cap the agent stops using tools and answers from what it has. A session can set its own in `metadata` |
 | `PUBLIC_MAX_TURNS_PER_RUN`, `PUBLIC_MAX_TOOL_CALLS_PER_RUN`, `PUBLIC_MAX_INPUT_TOKENS_PER_RUN`, `PUBLIC_MAX_SECONDS_PER_RUN` | `30`, `25`, `1500000`, `300` | Ceiling on those caps for questions asked in the public scope (members and the read key). `metadata` can lower them, not raise them |
+| `DAILY_SPEND_CAP_USD` | `0` (no cap) | Daily budget for model calls made by questions and search reranking. At the cap new questions are refused until the next UTC day |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
 | `SERVER_WORKERS` | `1` | Worker processes per container |
