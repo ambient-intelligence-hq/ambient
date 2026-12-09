@@ -604,6 +604,7 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `MAX_CONCURRENT_RUNS` | `0` (no limit) | Questions being answered at once on the whole server, across workers and replicas. Past it a new question gets `429 busy` |
 | `MAX_RUNS_PER_USER` | `1` | Questions being answered at once for one user. Applies to sessions created with `metadata.user_id`, which the Studio sends for everyone but admins. `0` turns it off |
 | `MAX_CONCURRENT_MEDIA_JOBS` | `16` | ffmpeg jobs one worker process runs at once; the rest wait. `0` is no limit |
+| `FFMPEG_THREADS` | `2` | Threads each ffmpeg job may use for decoding, filtering and encoding. `0` leaves ffmpeg's default of one per CPU the host shows, which in a container can be far more than the container may start |
 | `DAILY_SPEND_CAP_USD` | `0` (no cap) | Daily budget for model calls made by questions and search reranking. At the cap new questions are refused until the next UTC day |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
