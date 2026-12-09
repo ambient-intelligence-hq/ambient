@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Toaster } from "sonner";
 import { AppSidebar } from "@/components/chat/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { legalLinksOn } from "@/lib/legal";
 import { auth } from "../(auth)/auth";
 
 // Layout for the video-index pages (Library, a collection, Search): the app
@@ -25,7 +26,7 @@ async function LibraryShell({ children }: { children: React.ReactNode }) {
 
   return (
     <SidebarProvider defaultOpen={!isCollapsed}>
-      <AppSidebar user={session?.user} />
+      <AppSidebar legalLinks={legalLinksOn()} user={session?.user} />
       <SidebarInset className="min-h-dvh bg-sidebar">
         <Toaster
           position="top-center"

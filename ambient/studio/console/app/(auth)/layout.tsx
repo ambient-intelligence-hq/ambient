@@ -1,5 +1,7 @@
 import { AmbientAvatar } from "@/components/chat/ambient-mark";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { Card, CardContent } from "@/components/ui/card";
+import { legalLinksOn } from "@/lib/legal";
 
 export default function AuthLayout({
   children,
@@ -23,6 +25,7 @@ export default function AuthLayout({
             {children}
           </CardContent>
         </Card>
+        {legalLinksOn() ? <LegalLinks className="justify-center" /> : null}
       </div>
     </main>
   );

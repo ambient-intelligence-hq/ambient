@@ -35,6 +35,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { LegalLinks } from "@/components/legal/legal-links";
 import { NEW_CHAT_EVENT, startNewChat } from "@/lib/new-chat";
 import {
   AlertDialog,
@@ -54,7 +55,14 @@ const NAV = [
   { href: "/search", icon: SearchIcon, label: "Search" },
 ];
 
-export function AppSidebar({ user }: { user: User | undefined }) {
+export function AppSidebar({
+  user,
+  legalLinks = false,
+}: {
+  user: User | undefined;
+  // Show "Terms · Privacy · Attributions" under the account (lib/legal.ts).
+  legalLinks?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const { setOpenMobile, toggleSidebar } = useSidebar();
@@ -211,6 +219,9 @@ export function AppSidebar({ user }: { user: User | undefined }) {
               </SidebarMenuItem>
             </SidebarMenu>
           )}
+          {legalLinks ? (
+            <LegalLinks className="px-2 pt-1 group-data-[collapsible=icon]:hidden" />
+          ) : null}
         </SidebarFooter>
         <SidebarRail />
       </Sidebar>

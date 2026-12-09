@@ -9,6 +9,7 @@ import {
 } from "./lib/access";
 import { roleNeeded } from "./lib/ambient/index-access";
 import { guestRegex, isClosedAccess, isSecureRequest } from "./lib/constants";
+import { isLegalPage } from "./lib/legal";
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -18,6 +19,11 @@ export async function proxy(request: NextRequest) {
   }
 
   if (pathname.startsWith("/api/auth")) {
+    return NextResponse.next();
+  }
+
+  // Terms, privacy and attributions can be read by anyone, signed in or not.
+  if (request.method === "GET" && isLegalPage(pathname)) {
     return NextResponse.next();
   }
 

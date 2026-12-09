@@ -8,6 +8,7 @@ import { ChatShell } from "@/components/chat/shell";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { ActiveChatProvider } from "@/hooks/use-active-chat";
 import { VideoIntakeProvider } from "@/hooks/use-video-intake";
+import { legalLinksOn } from "@/lib/legal";
 import { auth } from "../(auth)/auth";
 
 export default function Layout({ children }: { children: React.ReactNode }) {
@@ -32,7 +33,7 @@ async function SidebarShell({ children }: { children: React.ReactNode }) {
 
   return (
     <SidebarProvider defaultOpen={!isCollapsed}>
-      <AppSidebar user={session?.user} />
+      <AppSidebar legalLinks={legalLinksOn()} user={session?.user} />
       <SidebarInset>
         <Toaster
           position="top-center"
