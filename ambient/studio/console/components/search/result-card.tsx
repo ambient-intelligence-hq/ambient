@@ -7,31 +7,15 @@ import { Button } from "@/components/ui/button";
 import type { Moment } from "@/lib/ambient/index-types";
 import { cn } from "@/lib/utils";
 import { fmtSpan, uniqueLabel } from "./clip";
-
-// Ranking signals as a short line: which retrievers found it and where.
-function whyLine(m: Moment): string {
-  const parts: string[] = [];
-  if (typeof m.why.bm25_rank === "number") {
-    parts.push(`keywords #${m.why.bm25_rank}`);
-  }
-  if (typeof m.why.joint_rank === "number") {
-    parts.push(`meaning #${m.why.joint_rank}`);
-  }
-  if (typeof m.why.frames_rank === "number") {
-    parts.push(`frames #${m.why.frames_rank}`);
-  }
-  if (typeof m.why.rerank_score === "number") {
-    parts.push(`rerank ${(m.why.rerank_score as number).toFixed(2)}`);
-  }
-  parts.push(`score ${m.score.toFixed(4)}`);
-  return parts.join(" · ");
-}
+import { whyLine } from "./result-views";
 
 function PureResultCard({
   moment: m,
   rank,
   open,
   selected,
+  showRank,
+  sharedKeys,
   collectionName,
   onOpen,
   onToggleSelect,
@@ -40,12 +24,22 @@ function PureResultCard({
   rank: number;
   open: boolean;
   selected: boolean;
+  // Rank and retriever positions: for tuning search, off unless asked for.
+  showRank: boolean;
+  // Metadata keys every result shares; the page shows those once, above.
+  sharedKeys: ReadonlySet<string>;
   collectionName?: string;
   onOpen: (m: Moment) => void;
   onToggleSelect: (m: Moment) => void;
 }) {
   const md = m.metadata;
   const also = m.why.also ?? [];
+  const badge = [
+    showRank ? `#${rank}` : "",
+    md.camera && !sharedKeys.has("camera") ? String(md.camera) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const handleOpen = useCallback(() => onOpen(m), [m, onOpen]);
   const handleSelect = useCallback(
     () => onToggleSelect(m),
@@ -69,10 +63,11 @@ function PureResultCard({
         className="relative h-[112px] w-[168px] shrink-0 overflow-hidden rounded-sm bg-media"
       >
         <VideoThumb end={m.end} start={m.start} videoId={m.video_id} />
-        <span className="dark absolute top-1.5 left-1.5 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
-          #{rank}
-          {md.camera ? ` · ${String(md.camera)}` : ""}
-        </span>
+        {badge ? (
+          <span className="dark absolute top-1.5 left-1.5 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
+            {badge}
+          </span>
+        ) : null}
         <span className="dark absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-[3px] bg-media/70 px-1.5 py-px font-ds-mono text-[10.5px] text-foreground">
           <PlayIcon className="size-2.5 fill-current" />
           {fmtSpan(m.start, m.end)}
@@ -117,7 +112,9 @@ function PureResultCard({
           {md.episode_index === undefined ? null : (
             <Chip>ep {String(md.episode_index)}</Chip>
           )}
-          {md.task ? <Chip>{String(md.task).toLowerCase()}</Chip> : null}
+          {md.task && !sharedKeys.has("task") ? (
+            <Chip>{String(md.task).toLowerCase()}</Chip>
+          ) : null}
           <Chip>{(m.end - m.start).toFixed(0)} s</Chip>
           {also.length > 0 ? (
             <Chip dashed>
@@ -125,7 +122,9 @@ function PureResultCard({
             </Chip>
           ) : null}
         </div>
-        <Eyebrow className="text-[10.5px]">{whyLine(m)}</Eyebrow>
+        {showRank ? (
+          <Eyebrow className="text-[10.5px]">{whyLine(m)}</Eyebrow>
+        ) : null}
       </div>
     </article>
   );
