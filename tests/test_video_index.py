@@ -571,6 +571,29 @@ class TestPostgresIndex(unittest.IsolatedAsyncioTestCase):
             await idx.delete_collection("col_pg")
             await idx.close()
 
+    async def test_deleting_a_collection_can_hand_its_segments_on(self):
+        from ambient.index.store.postgres import PostgresSegmentIndex
+        idx = PostgresSegmentIndex(os.environ["INDEX_TEST_PG_DSN"])
+        await idx.connect()
+        try:
+            await idx.put_collection({"id": "col_pg_a", "name": "pg-move-a", "index": {}})
+            await idx.put_collection({"id": "col_pg_b", "name": "pg-move-b", "index": {}})
+            ids = await idx.replace_segments("vid_pg_move", "col_pg_a", [Segment(0, 10, caption="a blue crane")], {})
+            await idx.put_embeddings(ids, "joint", "m", [[1.0, 0.0, 0.0]])
+            await idx.delete_collection("col_pg_a", move_segments_to="col_pg_b")
+            self.assertIsNone(await idx.get_collection("col_pg_a"))
+            q = SearchQuery(text="crane", collection_id="col_pg_b")
+            self.assertEqual([h.segment_id for h in await idx.search_bm25(q, 10)], ids)
+            vh = await idx.search_vector(q, [1.0, 0.0, 0.0], kind="joint", model="m", limit=5)
+            self.assertEqual([h.segment_id for h in vh], ids)
+            await idx.delete_collection("col_pg_b")
+            self.assertEqual(await idx.list_segments("vid_pg_move"), [])
+        finally:
+            await idx.delete_video("vid_pg_move")
+            await idx.delete_collection("col_pg_a")
+            await idx.delete_collection("col_pg_b")
+            await idx.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.server import spend
+from ambient.server.file_cleanup import purge_file
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.indexing import metadata_summary
@@ -206,16 +207,34 @@ async def delete_collection(collection_id: str, request: Request,
         raise bad_request("the default collection cannot be deleted")
     store = request.app.state.store
     files = await store.find_files(collection_id=rec["id"], limit=100000)
-    await idx.delete_collection(rec["id"])
+    if delete_files:
+        await idx.delete_collection(rec["id"])
+        for f in files:
+            gone = await store.delete_file(f["video_id"])
+            if gone is not None:
+                await purge_file(idx, {"video_id": f["video_id"], **gone})
+        return {"type": "collection_deleted", "id": rec["id"], "files": len(files),
+                "files_deleted": True, "reindexed": False}
+    # Keep the videos: they move to the default collection. When both collections
+    # embed with the same model the index entries move with them and nothing is
+    # redone. Otherwise the vectors would not match the default collection's
+    # queries, so those videos are indexed again.
+    default = await idx.get_collection(DEFAULT_COLLECTION)
+    same_model = _embedding_recipe(rec) == _embedding_recipe(default)
+    await idx.delete_collection(rec["id"], move_segments_to=DEFAULT_COLLECTION if same_model else None)
     for f in files:
-        if delete_files:
-            await store.delete_file(f["video_id"])
+        if same_model:
+            await store.update_file(f["video_id"], lambda r: {**r, "collection_id": DEFAULT_COLLECTION})
         else:
             await store.update_file(f["video_id"], lambda r: {**r, "collection_id": DEFAULT_COLLECTION,
                                                                "index_status": "pending", "index_attempts": 0})
             await request.app.state.ingest.enqueue(f["video_id"], job="index")
     return {"type": "collection_deleted", "id": rec["id"], "files": len(files),
-            "files_deleted": bool(delete_files)}
+            "files_deleted": False, "reindexed": bool(files) and not same_model}
+
+
+def _embedding_recipe(collection: Optional[dict]) -> dict:
+    return {k: v for k, v in collection_index(collection).items() if k.startswith("embedding_")}
 
 
 async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -> dict:
