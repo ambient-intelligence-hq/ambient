@@ -29,6 +29,7 @@ from ambient.prompt import get_system_prompt
 from ambient.server.broker import Broker
 from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
 from ambient.server.pricing import estimate_cost
+from ambient.server import run_caps
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
 from ambient.tools import TOOLS
@@ -245,6 +246,13 @@ class SessionRunner:
                                                      settings.max_tool_calls_per_run) or 0)
         self.max_input_tokens_per_run = int(budget.get("max_input_tokens_per_run",
                                                        settings.max_input_tokens_per_run) or 0)
+        self.max_seconds_per_run = int(budget.get("max_seconds_per_run",
+                                                  settings.max_seconds_per_run) or 0)
+        # Ceiling for the current run (run_caps.public_ceiling() for a public-scope
+        # caller, else None), and the caps that run ends up with.
+        self._run_ceiling: Optional[dict] = None
+        self._run_caps: dict = {}
+        self._run_started = time.monotonic()
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
         self._budget_warned = False
@@ -532,9 +540,13 @@ class SessionRunner:
         content: str,
         model_override: Optional[str] = None,
         output_structure: Optional[dict] = None,
+        caps_ceiling: Optional[dict] = None,
     ) -> None:
-        """Start a new run from a user message. Caller has already verified no run is in flight."""
+        """Start a new run from a user message. Caller has already verified no run is in flight.
+
+        ``caps_ceiling`` holds this run's caps to a ceiling (see run_caps)."""
         self.output_structure = output_structure
+        self._run_ceiling = caps_ceiling
         self._cancel_requested = False
         model = model_override or self.model
 
@@ -593,6 +605,15 @@ class SessionRunner:
         self._run_tool_call_count = 0
         self._run_input_tokens = 0
         self._budget_warned = False
+        self._run_started = time.monotonic()
+        caps = self._run_caps = run_caps.clamp({
+            "max_turns_per_run": self.max_turns_per_run,
+            "max_tool_calls_per_run": self.max_tool_calls_per_run,
+            "max_input_tokens_per_run": self.max_input_tokens_per_run,
+            "max_seconds_per_run": self.max_seconds_per_run,
+        }, self._run_ceiling)
+        # Always at least one turn: 0 turns would end the run with no answer.
+        max_turns = caps["max_turns_per_run"] or self.max_turns_per_run or 1
         # Tools that add media to this conversation size it for this endpoint.
         self._dispatcher.agent_endpoint = (model, self._agent_base_url())
         self._run_model = model
@@ -637,7 +658,7 @@ class SessionRunner:
                 await self._await_source_ready()
                 await self._attach_video_context_or_continue(run_id, model)
 
-            for turn in range(1, self.max_turns_per_run + 1):
+            for turn in range(1, max_turns + 1):
                 # Keep the ownership lease alive for the duration of the run.
                 await self.broker.renew(self.session_id)
                 await self._emit("turn.start", {"run_id": run_id, "turn": turn})
@@ -722,8 +743,9 @@ class SessionRunner:
                     await self._persist_usage()
                     if exhausted:
                         log.warning("[agent] session %s: run budget reached (%s: %d tool calls, "
-                                    "%d input tokens); forcing the final answer", self.session_id,
-                                    exhausted, self._run_tool_call_count, self._run_input_tokens)
+                                    "%d input tokens, %d s); forcing the final answer",
+                                    self.session_id, exhausted, self._run_tool_call_count,
+                                    self._run_input_tokens, int(self._run_elapsed()))
                         stop_reason = exhausted
                         forced = await self._synthesize_final_answer(
                             run_id, model, turn + 1, nudge=_BUDGET_NUDGE)
@@ -740,7 +762,7 @@ class SessionRunner:
                 # (from everything gathered) instead of trailing off mid-investigation.
                 # Fall back to the last non-empty assistant text only if that fails.
                 forced = await self._synthesize_final_answer(
-                    run_id, model, self.max_turns_per_run + 1)
+                    run_id, model, max_turns + 1)
                 final_answer = forced or final_answer or last_assistant_text
 
             await self._finish_run({
@@ -802,12 +824,21 @@ class SessionRunner:
                 await asyncio.sleep(delay)
         return []  # unreachable: the last attempt returns or raises
 
+    def _run_elapsed(self) -> float:
+        return time.monotonic() - self._run_started
+
     def _run_budget_exhausted(self) -> Optional[str]:
         """The stop reason if this run has used up a per-run cap, else None."""
-        if self.max_tool_calls_per_run and self._run_tool_call_count >= self.max_tool_calls_per_run:
+        caps = self._run_caps
+        cap = caps.get("max_tool_calls_per_run")
+        if cap and self._run_tool_call_count >= cap:
             return "max_tool_calls"
-        if self.max_input_tokens_per_run and self._run_input_tokens >= self.max_input_tokens_per_run:
+        cap = caps.get("max_input_tokens_per_run")
+        if cap and self._run_input_tokens >= cap:
             return "max_input_tokens"
+        cap = caps.get("max_seconds_per_run")
+        if cap and self._run_elapsed() >= cap:
+            return "max_seconds"
         return None
 
     def _maybe_warn_budget(self) -> None:
@@ -815,13 +846,17 @@ class SessionRunner:
         can spend the rest on what decides the answer instead of being cut off."""
         if self._budget_warned:
             return
+        caps = self._run_caps
         parts = []
-        cap = self.max_tool_calls_per_run
+        cap = caps.get("max_tool_calls_per_run")
         if cap and cap - self._run_tool_call_count <= max(3, cap // 4):
             parts.append(f"{self._run_tool_call_count} of {cap} tool calls used")
-        cap = self.max_input_tokens_per_run
+        cap = caps.get("max_input_tokens_per_run")
         if cap and self._run_input_tokens >= 0.75 * cap:
             parts.append(f"{self._run_input_tokens:,} of {cap:,} input tokens used")
+        cap = caps.get("max_seconds_per_run")
+        if cap and self._run_elapsed() >= 0.75 * cap:
+            parts.append(f"{int(self._run_elapsed())} of {cap} seconds used")
         if not parts:
             return
         self._budget_warned = True

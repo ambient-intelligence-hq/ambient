@@ -246,6 +246,16 @@ class Settings(BaseSettings):
     # metadata.max_tool_calls_per_run / metadata.max_input_tokens_per_run.
     max_tool_calls_per_run: int = 60
     max_input_tokens_per_run: int = 0
+    # Wall-clock cap for one run in seconds (0 = no cap), checked between turns.
+    # Override per session with metadata.max_seconds_per_run.
+    max_seconds_per_run: int = 0
+    # Ceiling for runs started in the public scope (X-Ambient-Scope: public, or
+    # the read key). Session metadata may lower these but not raise them; 0 lifts
+    # one. Full-key callers are not held to them. See ambient/server/run_caps.py.
+    public_max_turns_per_run: int = 30
+    public_max_tool_calls_per_run: int = 25
+    public_max_input_tokens_per_run: int = 1_500_000
+    public_max_seconds_per_run: int = 300
     # Analysis-clip quality for the local (non-gemini) vision endpoint. Lower
     # fps/dimension and a size cap make each focus_clip/search_clip analysis call
     # dramatically faster on the vLLM endpoint (60s@2fps/768px≈18s vs

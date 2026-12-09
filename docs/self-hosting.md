@@ -529,6 +529,8 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it**: the server refuses to start on a public address with the default. |
 | `API_KEY_READ` | — | Optional second key limited to public collections: read, search and run sessions over them, no changes. Must differ from `API_KEY` |
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
+| `MAX_TURNS_PER_RUN`, `MAX_TOOL_CALLS_PER_RUN`, `MAX_INPUT_TOKENS_PER_RUN`, `MAX_SECONDS_PER_RUN` | `120`, `60`, `0`, `0` | Caps for one question; `0` is no cap. At a cap the agent stops using tools and answers from what it has. A session can set its own in `metadata` |
+| `PUBLIC_MAX_TURNS_PER_RUN`, `PUBLIC_MAX_TOOL_CALLS_PER_RUN`, `PUBLIC_MAX_INPUT_TOKENS_PER_RUN`, `PUBLIC_MAX_SECONDS_PER_RUN` | `30`, `25`, `1500000`, `300` | Ceiling on those caps for questions asked in the public scope (members and the read key). `metadata` can lower them, not raise them |
 | `DATABASE_URL` | local Postgres | Engine database |
 | `REDIS_URL` | local Redis | Leases, streaming fan-out, ingest queue |
 | `SERVER_WORKERS` | `1` | Worker processes per container |
