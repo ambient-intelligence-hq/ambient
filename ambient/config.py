@@ -188,8 +188,13 @@ class Settings(BaseSettings):
     server_host: str = "127.0.0.1"
     server_port: int = 8080
     server_db_path: str = "ambient_server.sqlite"
+    # A session idle this long (or older than the hard TTL) has its e2b sandbox
+    # stopped and its conversation dropped from worker memory; the session stays
+    # usable and its next message boots a fresh sandbox. 0 turns a test off.
+    # The reaper runs every SESSION_REAP_SECONDS (0 = never). See server/reaper.py.
     session_idle_ttl_seconds: int = 30 * 60
     session_hard_ttl_seconds: int = 24 * 60 * 60
+    session_reap_seconds: int = 60
     # Selects where the video tools' media ops run:
     #   "inprocess" -> ffmpeg on the host, in-process, via the range proxy
     #                  (local cached file when present, else HTTP range reads from S3/R2)

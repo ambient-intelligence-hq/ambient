@@ -102,6 +102,9 @@ class Store:
             await self._pool.close()
             self._pool = None
 
+    async def ping(self) -> None:
+        await self._pool.fetchval("SELECT 1")
+
     # --- sessions ---------------------------------------------------------
 
     async def create_session(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -126,7 +129,25 @@ class Store:
         )
         return json.loads(row["payload_json"]) if row else None
 
-    async def update_session(self, session_id: str, mutator) -> dict[str, Any]:
+    async def list_sessions_with_idle_sandbox(self, idle_cutoff: Optional[str], hard_cutoff: Optional[str],
+                                              limit: int = 200) -> list[dict[str, Any]]:
+        """Sessions that still hold an e2b sandbox, are not running, and were last
+        touched before ``idle_cutoff`` or created before ``hard_cutoff`` (for the
+        reaper). Cutoffs are ISO-8601 UTC strings; None skips that test."""
+        rows = await self._pool.fetch(
+            "SELECT payload_json FROM sessions "
+            "WHERE payload_json->'sandbox'->>'backend' = 'e2b' "
+            "AND payload_json->'sandbox'->>'id' IS NOT NULL "
+            "AND status <> 'running' "
+            "AND (($1::text IS NOT NULL AND updated_at < $1) OR ($2::text IS NOT NULL AND created_at < $2)) "
+            "ORDER BY updated_at ASC LIMIT $3",
+            idle_cutoff, hard_cutoff, limit,
+        )
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    async def update_session(self, session_id: str, mutator, touch: bool = True) -> dict[str, Any]:
+        """Apply ``mutator`` to the record. ``touch=False`` keeps ``updated_at``,
+        for bookkeeping that should not count as activity."""
         async with self._pool.acquire() as conn:
             async with conn.transaction():
                 row = await conn.fetchrow(
@@ -137,7 +158,8 @@ class Store:
                     raise KeyError(session_id)
                 record = json.loads(row["payload_json"])
                 record = mutator(record)
-                record["updated_at"] = _now()
+                if touch:
+                    record["updated_at"] = _now()
                 await conn.execute(
                     "UPDATE sessions SET status = $1, payload_json = $2, updated_at = $3 WHERE id = $4",
                     record["status"], json.dumps(record), record["updated_at"], session_id,
@@ -307,18 +329,19 @@ class Store:
                 return record
 
     async def list_stale_ingest_files(
-        self, cutoff: str, limit: int = 100
+        self, cutoff: str, limit: int = 100, key: str = "description_status"
     ) -> list[dict[str, Any]]:
         """Files stuck in pending/processing past `cutoff` (for the sweeper).
+        ``key`` picks the job: ``description_status`` or ``index_status``.
 
         `updated_at` is an ISO-8601 UTC string (always 'Z', fixed width via
         `_now()`), so lexical comparison is chronological.
         """
         rows = await self._pool.fetch(
             "SELECT payload_json FROM files "
-            "WHERE payload_json->>'description_status' IN ('pending', 'processing') "
+            "WHERE payload_json->>$3 IN ('pending', 'processing') "
             "AND updated_at < $1 ORDER BY updated_at ASC LIMIT $2",
-            cutoff, limit,
+            cutoff, limit, key if key in ("description_status", "index_status") else "description_status",
         )
         return [json.loads(r["payload_json"]) for r in rows]
 

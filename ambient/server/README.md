@@ -21,7 +21,8 @@ uv run python -m ambient.server
 Default auth token is `dev-token` (override with `AMBIENT_API_KEY`). Health check (no auth):
 
 ```bash
-curl http://127.0.0.1:8080/v1/healthz   # → {"status":"ok"}
+curl http://127.0.0.1:8080/v1/healthz   # → {"status":"ok"}   (process is up)
+curl http://127.0.0.1:8080/v1/readyz    # also checks Postgres, Redis, index; 503 if one is down
 ```
 
 ---

@@ -50,9 +50,14 @@ async def _lifespan(app: FastAPI):
     # ownership is the Redis lease, state is Postgres. A runner missing here is
     # rehydrated on demand.
     app.state.runners = {}  # session_id -> SessionRunner
+    # Stops idle sessions' sandboxes and drops idle runners from this cache.
+    from ambient.server.reaper import SessionReaper
+    reaper = SessionReaper(store=store, broker=broker, runners=app.state.runners)
+    await reaper.start()
     try:
         yield
     finally:
+        await reaper.stop()
         for runner in list(app.state.runners.values()):
             await runner.terminate()
         await ingest.stop()

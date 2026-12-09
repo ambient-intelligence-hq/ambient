@@ -71,6 +71,9 @@ class PostgresSegmentIndex:
             await self.pool.close()
             self.pool = None
 
+    async def ping(self) -> None:
+        await self.pool.fetchval("SELECT 1")
+
     # ---------------------------------------------------------------- records
     async def _put(self, table: str, rec: dict, col: str, val: Any) -> dict:
         await self.pool.execute(

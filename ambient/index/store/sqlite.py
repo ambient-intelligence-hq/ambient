@@ -60,6 +60,9 @@ class SqliteSegmentIndex:
             self._db.close()
             self._db = None
 
+    async def ping(self) -> None:
+        await self._run(lambda db: db.execute("SELECT 1").fetchone())
+
     async def _run(self, fn):
         async with self._lock:
             return await asyncio.to_thread(fn, self._db)

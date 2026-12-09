@@ -157,8 +157,8 @@ with no S3 bucket.
 ## Notes
 
 - `TODO.md` tracks production-readiness gaps (the server is a correct prototype).
-  Notably: no session/sandbox TTL reaper yet, so e2b sandboxes are killed only on
-  app shutdown.
+  `server/reaper.py` stops idle sessions' sandboxes and evicts cached runners;
+  a reaped session boots a fresh sandbox on its next message.
 - `docs/` holds design specs (session-startup latency, video-I/O optimizations)
   that explain the description-off-critical-path and tiling/streaming decisions in
   `config.py`.

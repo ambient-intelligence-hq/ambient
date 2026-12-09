@@ -223,8 +223,7 @@ class IngestWorker:
                 raise
         self._tasks = [
             asyncio.create_task(self._consume_loop(), name="ingest-consume"),
-            # disable sweeper for debugging purposes.
-            # asyncio.create_task(self._sweep_loop(), name="ingest-sweep"),
+            asyncio.create_task(self._sweep_loop(), name="ingest-sweep"),
         ]
         log.info("ingest worker %s started (group=%s)", self.consumer, self.group)
 
@@ -709,3 +708,11 @@ class IngestWorker:
             if vid and rec.get("description_attempts", 0) < self.max_attempts:
                 log.info("sweeper re-enqueueing stuck video %s", vid)
                 await self.enqueue(vid)
+        if self.index is None:
+            return
+        # Index jobs can be lost the same way (row written, queue write missed).
+        for rec in await self.store.list_stale_ingest_files(cutoff, key="index_status"):
+            vid = rec.get("video_id") or rec.get("id")
+            if vid and rec.get("index_attempts", 0) < self.max_attempts:
+                log.info("sweeper re-enqueueing stuck index job %s", vid)
+                await self.enqueue(vid, job="index")

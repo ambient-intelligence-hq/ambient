@@ -298,6 +298,8 @@ class SessionRunner:
         # ("Sandbox not created or killed"). A run awaits this before touching the box
         # (attach / tool calls). Inprocess has no box -> ready at construction;
         # attach_sandbox (rehydration) sets it after reconnecting.
+        # When this runner last started or finished a run (for the reaper).
+        self.last_active = time.monotonic()
         self._sandbox_ready: asyncio.Event = asyncio.Event()
         if self.backend != "e2b":
             self._sandbox_ready.set()
@@ -433,6 +435,13 @@ class SessionRunner:
         """
         if self.backend != "e2b" or self._media_box is not None:
             return
+        await self._boot_media_box()
+        log.info("[fast] lazily booted media box %s for frame extraction (session %s)",
+                 self.sandbox_id, self.session_id)
+
+    async def _boot_media_box(self) -> None:
+        """Create this session's e2b media box and record its id, so another
+        worker can reconnect to it and the reaper can stop it."""
         from ambient.sandboxes.e2b.media_sandbox import E2BMediaSandbox
         box = E2BMediaSandbox()
         await asyncio.to_thread(box.create, template=settings.e2b_template, limits=self.limits)
@@ -440,8 +449,32 @@ class SessionRunner:
         self._dispatcher.media_box = box
         self.sandbox_id = box.id
         self._sandbox_ready.set()
-        log.info("[fast] lazily booted media box %s for frame extraction (session %s)",
-                 box.id, self.session_id)
+        try:
+            await self.store.update_session(self.session_id, lambda r: {
+                **r, "sandbox": {**(r.get("sandbox") or {}), "id": box.id, "status": "ready"}})
+        except KeyError:
+            pass
+
+    async def _ensure_live_box(self) -> None:
+        """Before a run: if this session's box is gone (the reaper stopped it, or
+        e2b's idle timeout ended it), boot a fresh one. The box holds no state the
+        conversation needs; media is fetched again on demand."""
+        if self.backend != "e2b" or self._media_box is None:
+            return
+        if await asyncio.to_thread(self._media_box.is_running):
+            return
+        log.info("session %s: media box %s is gone; booting a new one", self.session_id, self.sandbox_id)
+        self._media_box = None
+        self._dispatcher.media_box = None
+        await self._boot_media_box()
+
+    async def release_local(self) -> None:
+        """Drop this worker's in-memory runner without ending the session: the
+        conversation is in the store and the sandbox (if any) is left as it is."""
+        if self._description_task and not self._description_task.done():
+            self._description_task.cancel()
+        self._media_box = None
+        self._dispatcher.media_box = None
 
     _DESC_INJECT_MARKER = "[system update] Video description"
 
@@ -496,15 +529,31 @@ class SessionRunner:
             if not self_video_analysis_enabled(self.model):
                 self._maybe_start_description()
             return
-        if not sid:
+        stopped = (sandbox_rec or {}).get("status") == "stopped"
+        if not sid and not stopped:
             raise SandboxNotReady(self.session_id)
         from ambient.sandboxes.e2b.media_sandbox import E2BMediaSandbox
-        box = E2BMediaSandbox()
-        await asyncio.to_thread(box.connect, sid)
-        self._media_box = box
-        self._dispatcher.media_box = box
-        self.sandbox_id = box.id
-        self._sandbox_ready.set()
+        box = None
+        if sid:
+            box = E2BMediaSandbox()
+            try:
+                await asyncio.to_thread(box.connect, sid)
+                if not await asyncio.to_thread(box.is_running):
+                    box = None
+            except Exception as exc:  # noqa: BLE001
+                log.info("session %s: could not reconnect to media box %s (%s)", self.session_id, sid, exc)
+                box = None
+        if box is not None:
+            self._media_box = box
+            self._dispatcher.media_box = box
+            self.sandbox_id = box.id
+            self._sandbox_ready.set()
+        elif self.mode == "fast":
+            # Fast mode boots a box only if a turn needs one (_ensure_media_box).
+            self._sandbox_ready.set()
+        else:
+            # The box was stopped while the session was idle: start a new one.
+            await self._boot_media_box()
         self._status = "ready"
         # A rehydrated worker may pick up a session whose description never landed
         # (creator died mid-boot); resolve it here unless it's already in the
@@ -549,6 +598,7 @@ class SessionRunner:
         ``caps_ceiling`` holds this run's caps to a ceiling (see run_caps)."""
         self.output_structure = output_structure
         self._run_ceiling = caps_ceiling
+        self.last_active = time.monotonic()
         self._cancel_requested = False
         model = model_override or self.model
 
@@ -645,6 +695,7 @@ class SessionRunner:
             # would use a half-created box ("Sandbox not created or killed"), so wait
             # (bounded) for it here. Inprocess has no box and returns immediately.
             await self._await_sandbox_ready()
+            await self._ensure_live_box()
 
             # Self-video-analysis: attach the whole video as a cacheable prefix on the
             # first run (streamed here, so submit_user_message stays instant). media_plan
@@ -880,6 +931,7 @@ class SessionRunner:
         if self._run_finished:
             return
         self._run_finished = True
+        self.last_active = time.monotonic()
         try:
             await self.store.save_messages(self.session_id, self.messages)
             await self._persist_usage()
