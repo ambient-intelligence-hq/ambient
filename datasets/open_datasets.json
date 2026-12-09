@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "note": "Open datasets to import as collections. Each entry is what the collection says about itself; the source location is given when importing (--uri), because most need downloading or preparing first. Licences are as read when this file was written: check the source before publishing.",
+  "datasets": [
+    {
+      "id": "blender-open-movies",
+      "name": "Blender open movies",
+      "description": "Short films made by the Blender Studio: Big Buck Bunny, Sintel, Tears of Steel, Spring and others.",
+      "licence": "CC BY (keep the credits)",
+      "attribution": "(c) Blender Foundation | studio.blender.org",
+      "source_url": "https://studio.blender.org/films/",
+      "uri_hint": "file:///path/to/blender-films  (download the films you want into one folder)",
+      "sample_questions": [
+        "When does the rabbit first meet the three rodents?",
+        "Find every scene with a dragon.",
+        "What happens just before the bridge collapses?"
+      ],
+      "needs": []
+    },
+    {
+      "id": "lerobot-community",
+      "name": "LeRobot community picks",
+      "description": "Robot manipulation episodes shared by the Hugging Face LeRobot community, one main camera per episode.",
+      "licence": "Mostly Apache 2.0 (check each dataset)",
+      "attribution": "Hugging Face LeRobot community contributors",
+      "source_url": "https://huggingface.co/lerobot",
+      "uri_hint": "lerobot://hf://datasets/<org>/<dataset>  (one import per picked dataset, into the same collection)",
+      "sample_questions": [
+        "Show episodes where the gripper drops the object.",
+        "Which episodes involve stacking?",
+        "Find a failed grasp and say what went wrong."
+      ],
+      "needs": []
+    },
+    {
+      "id": "droid",
+      "name": "DROID",
+      "description": "Robot manipulation in many real scenes: about 10k episodes from one exterior camera, each with a language instruction.",
+      "licence": "CC BY 4.0",
+      "attribution": "DROID: A Large-Scale In-the-Wild Robot Manipulation Dataset (Khazatsky et al.)",
+      "source_url": "https://droid-dataset.github.io/",
+      "uri_hint": "lerobot://<the LeRobot-format copy of DROID>  with --limit 10000 and one camera selected",
+      "sample_questions": [
+        "Find episodes where the robot opens a drawer.",
+        "Show a pick-and-place that fails on the first try.",
+        "Which episodes happen in a kitchen?"
+      ],
+      "needs": []
+    },
+    {
+      "id": "epic-kitchens-100",
+      "name": "EPIC-KITCHENS-100",
+      "description": "Head-camera video of everyday cooking in 45 kitchens, 700 videos.",
+      "licence": "CC BY-NC 4.0 (non-commercial)",
+      "attribution": "EPIC-KITCHENS-100 (Damen et al.), University of Bristol",
+      "source_url": "https://epic-kitchens.github.io/2020-100",
+      "uri_hint": "file:///path/to/epic  (download, then transcode to 720p/30 before importing)",
+      "sample_questions": [
+        "When does the person start washing the pan?",
+        "Find every time an onion is chopped.",
+        "What is taken out of the fridge first?"
+      ],
+      "needs": []
+    },
+    {
+      "id": "mit-ocw",
+      "name": "MIT OpenCourseWare",
+      "description": "Lecture video from three MIT courses, with the official captions.",
+      "licence": "CC BY-NC-SA 4.0 (non-commercial; excludes items marked otherwise)",
+      "attribution": "MIT OpenCourseWare, ocw.mit.edu",
+      "source_url": "https://ocw.mit.edu/",
+      "uri_hint": "file:///path/to/ocw/<course>  (one import per course)",
+      "sample_questions": [
+        "Where is the proof of the main theorem of lecture 3?",
+        "Find where eigenvalues are first introduced.",
+        "Which lecture works through an example on the board?"
+      ],
+      "needs": [59, 60]
+    },
+    {
+      "id": "perception-test",
+      "name": "Perception Test",
+      "description": "11.6k short everyday videos made to test video understanding, about 23 seconds each.",
+      "licence": "CC BY 4.0",
+      "attribution": "Perception Test (Patraucean et al.), Google DeepMind",
+      "source_url": "https://github.com/google-deepmind/perception_test",
+      "uri_hint": "file:///path/to/perception_test/videos",
+      "sample_questions": [
+        "Find videos where an object is hidden under a cup.",
+        "Show someone pouring water until it overflows.",
+        "Which videos have a person writing letters on paper?"
+      ],
+      "needs": [59]
+    },
+    {
+      "id": "comma2k19",
+      "name": "comma2k19",
+      "description": "Highway driving from a front camera: 2,019 one-minute clips.",
+      "licence": "MIT",
+      "attribution": "comma2k19, comma.ai",
+      "source_url": "https://github.com/commaai/comma2k19",
+      "uri_hint": "file:///path/to/comma2k19  (convert the HEVC segments to mp4 first)",
+      "sample_questions": [
+        "Find clips driving under an overpass.",
+        "Show lane changes at night.",
+        "Where does a truck cut in front?"
+      ],
+      "needs": [59]
+    },
+    {
+      "id": "fineart",
+      "name": "FineART subset",
+      "description": "A subset of FineART. Not to be imported until its licence is confirmed.",
+      "licence": "",
+      "attribution": "",
+      "source_url": "",
+      "uri_hint": "",
+      "sample_questions": [],
+      "needs": [],
+      "blocked": "confirm the licence first"
+    }
+  ]
+}
