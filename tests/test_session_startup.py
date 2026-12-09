@@ -95,13 +95,13 @@ class BuildSeedTextTests(unittest.TestCase):
         r.video_description = "The overview text."
         seed = _run(r._build_seed_text())
         self.assertIn("Video id: vid_test", seed)
-        self.assertIn("Description: The overview text.", seed)
+        self.assertIn('Description: <video_content source="description">\nThe overview text.\n</video_content>', seed)
 
     def test_metadata_seed_from_youtube_row(self):
         rec = {"youtube": {"title": "My Clip", "duration": 321}, "filename": "x.mp4"}
         r = _make_runner(file_rec=rec)
         seed = _run(r._build_seed_text())
-        self.assertIn("Title: My Clip", seed)
+        self.assertIn('Title: <video_content source="title"> My Clip </video_content>', seed)
         self.assertIn("Duration: 321 seconds", seed)
         self.assertNotIn("Description:", seed)  # must not claim a description yet
 
