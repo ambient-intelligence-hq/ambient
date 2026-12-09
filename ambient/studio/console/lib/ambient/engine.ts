@@ -443,6 +443,21 @@ export async function proxyContent(
   });
 }
 
+// A video's still image (its poster, or the frame at `t` seconds). The engine
+// answers with the image, or a redirect to object storage that is passed on.
+export function proxyThumbnail(
+  id: string,
+  t: string | null,
+  scope?: EngineScope
+): Promise<Response> {
+  const query = t ? `?t=${encodeURIComponent(t)}` : "";
+  return fetch(`${ENGINE_URL}/v1/files/${seg(id)}/thumbnail${query}`, {
+    headers: headers(scoped(scope)),
+    cache: "no-store",
+    redirect: "manual",
+  });
+}
+
 // ---- SSE parsing -----------------------------------------------------------
 // Yields {event, data, id} frames from a Managed-Agents SSE body. Each frame is
 // a named event (`event: <type>`), a JSON `data:`, and an `id:` (the engine seq)

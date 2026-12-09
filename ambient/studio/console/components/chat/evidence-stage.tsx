@@ -4,8 +4,7 @@ import { LibraryIcon, SearchIcon } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
-import { CellGrid, Eyebrow } from "@/components/ds";
-import { contentPath } from "@/components/search/clip";
+import { CellGrid, Eyebrow, VideoThumb } from "@/components/ds";
 import { MomentPreview } from "@/components/search/moment-preview";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
@@ -249,15 +248,7 @@ function MomentStrip() {
               type="button"
             >
               <span className="relative block h-16 overflow-hidden rounded-sm bg-media">
-                <video
-                  aria-hidden="true"
-                  className="size-full object-cover"
-                  muted
-                  playsInline
-                  preload="metadata"
-                  src={`${contentPath(it.videoId)}#t=${(it.start + Math.min(0.5, (it.end - it.start) / 2)).toFixed(2)}`}
-                  tabIndex={-1}
-                />
+                <VideoThumb end={it.end} start={it.start} videoId={it.videoId} />
               </span>
               <span className="truncate font-ds-mono text-[11px] text-text-secondary">
                 {momentLabel(evidence, it.videoId, it.start, it.end)}

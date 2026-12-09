@@ -1,8 +1,7 @@
 "use client";
 
 import { Loader2Icon } from "lucide-react";
-import { Eyebrow } from "@/components/ds";
-import { contentPath } from "@/components/search/clip";
+import { Eyebrow, VideoThumb } from "@/components/ds";
 import { parseSearchOutput } from "@/lib/ambient/evidence";
 import { cn } from "@/lib/utils";
 import { momentLabel, useMomentEvidence } from "./moment-evidence";
@@ -70,15 +69,7 @@ export function SearchToolCard({
                 title={`${r.label ?? ""} · ${momentLabel(ctx?.evidence, r.videoId, r.start, r.end)}`}
                 type="button"
               >
-                <video
-                  aria-hidden="true"
-                  className="size-full object-cover"
-                  muted
-                  playsInline
-                  preload="metadata"
-                  src={`${contentPath(r.videoId)}#t=${(r.start + Math.min(0.5, (r.end - r.start) / 2)).toFixed(2)}`}
-                  tabIndex={-1}
-                />
+                <VideoThumb end={r.end} start={r.start} videoId={r.videoId} />
               </button>
             ))}
             {results.length > SHOWN ? (

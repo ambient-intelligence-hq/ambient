@@ -11,6 +11,7 @@ import time
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from ambient.index import media
 from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
@@ -18,7 +19,7 @@ from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, E
 from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
-from ambient.server import spend, usage_log
+from ambient.server import media_urls, spend, thumbnails, usage_log
 from ambient.server.file_cleanup import purge_file
 from ambient.server.import_sources import check_import_source
 from ambient.server.auth import require_api_key
@@ -459,7 +460,14 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     rerank_cost = sum(float((m.why or {}).get("rerank_cost_usd") or 0) for m in moments)
     await spend.add(_broker(request), rerank_cost)
     await log_search("ok", moments, rerank_cost)
-    return {"data": [m.to_dict() for m in moments], "has_more": False, "pending_files": pending}
+    return {"data": [_moment_out(m) for m in moments], "has_more": False, "pending_files": pending}
+
+
+def _moment_out(m) -> dict:
+    """A moment as the API returns it, with where its still image is served."""
+    d = m.to_dict()
+    d["thumbnail_url"] = f"/v1/files/{m.video_id}/thumbnail?t={thumbnails.thumb_time(m.start, m.end)}"
+    return d
 
 
 # ------------------------------------------------------------------ moments
@@ -483,9 +491,64 @@ async def moment_frames(request: Request, id: str = Query(...), n: int = Query(8
         raise bad_request(str(exc))
     rec = await request.app.state.store.get_file(video_id)
     await check_file(request, video_id, rec)
-    frames = await media.sample_frames(video_id, start, end, n, max_dim=max_dim,
-                                       duration=(rec or {}).get("duration"))
-    return {"moment_id": id, "frames": [{"t": f.timestamp, "url": f.frame_url} for f in frames]}
+    # The same frames are asked for again each time a result is opened: keep a
+    # few answers, and let the browser keep its copy.
+    key = (video_id, round(start, 1), round(end, 1), n, max_dim)
+    out = _frames_cache.get(key)
+    if out is None:
+        frames = await media.sample_frames(video_id, start, end, n, max_dim=max_dim,
+                                           duration=(rec or {}).get("duration"))
+        out = [{"t": f.timestamp, "url": f.frame_url} for f in frames]
+        if out:
+            _frames_cache[key] = out
+            while len(_frames_cache) > _FRAMES_CACHE_MAX:
+                _frames_cache.pop(next(iter(_frames_cache)))
+    return JSONResponse({"moment_id": id, "frames": out},
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+_frames_cache: dict[tuple, list] = {}
+_FRAMES_CACHE_MAX = 32
+
+
+@router.get("/files/{file_id}/thumbnail")
+async def file_thumbnail(file_id: str, request: Request, t: Optional[float] = Query(None, ge=0)):
+    """A still image of the video: its poster, or the frame at ``t`` seconds.
+
+    Indexing writes the poster and one image per segment; those are served with
+    no ffmpeg work. Another timestamp is rendered once and kept, for callers
+    with full access only: in the public scope only the poster and the
+    per-segment images exist."""
+    rec = await request.app.state.store.get_file(file_id)
+    if rec is None:
+        raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
+    duration = rec.get("duration")
+    at = thumbnails.poster_time(duration) if t is None else round(t, 1)
+    if not await thumbnails._exists(file_id, at):
+        # Not stored under that exact time: use the segment image next to it
+        # (clients round times their own way) before rendering a new one.
+        allowed = {thumbnails.poster_time(duration)}
+        allowed.update(thumbnails.thumb_time(s.start, s.end)
+                       for s in await _index(request).list_segments(file_id, level=0))
+        near = min(allowed, key=lambda a: abs(a - at))
+        if abs(near - at) <= 0.11:
+            at = near
+        elif public_only(request):
+            raise not_found("thumbnail", f"{file_id}@{at}")
+    try:
+        got = await thumbnails.get(file_id, at, duration)
+    except Exception as exc:  # noqa: BLE001 - no source on this host, or no frame there
+        log.info("no thumbnail for %s@%s: %s", file_id, at, exc)
+        raise not_found("thumbnail", f"{file_id}@{at}")
+    if "path" in got:
+        return FileResponse(got["path"], media_type="image/jpeg",
+                            headers={"Cache-Control": "private, max-age=86400"})
+    collection = await _index(request).get_collection(rec["collection_id"]) if rec.get("collection_id") else None
+    url = media_urls.public_url(got["key"]) if is_public(collection) else None
+    if not url:
+        url, _ = await media_urls.signed_url(got["key"])
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "private, max-age=600"})
 
 
 @router.get("/files/{file_id}/segments")

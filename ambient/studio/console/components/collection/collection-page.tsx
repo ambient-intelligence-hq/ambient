@@ -12,7 +12,13 @@ import {
 } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import { CornerBox, Eyebrow, SpecList, StatusPill } from "@/components/ds";
+import {
+  CornerBox,
+  Eyebrow,
+  SpecList,
+  StatusPill,
+  VideoThumb,
+} from "@/components/ds";
 import {
   embeddingLabel,
   formatDuration,
@@ -21,7 +27,7 @@ import {
   segmenterLabel,
 } from "@/components/library/labels";
 import { PageHeader, PromptField } from "@/components/library/page-header";
-import { contentPath, fmtTime } from "@/components/search/clip";
+import { fmtTime } from "@/components/search/clip";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -578,15 +584,7 @@ function VideosTable({
               <TableCell>
                 <div className="flex gap-3">
                   <div className="relative h-[42px] w-14 shrink-0 overflow-hidden rounded-sm bg-media">
-                    <video
-                      aria-hidden="true"
-                      className="size-full object-cover"
-                      muted
-                      playsInline
-                      preload="metadata"
-                      src={`${contentPath(v.video_id)}#t=1`}
-                      tabIndex={-1}
-                    />
+                    <VideoThumb videoId={v.video_id} />
                   </div>
                   <div className="min-w-0">
                     {/* Stretched over the row, so a click anywhere opens the video. */}

@@ -145,6 +145,7 @@ describe("visitors", () => {
       ["GET", "/api/ambient/index/collections/col_1/videos"],
       ["POST", "/api/ambient/index/search"],
       ["GET", "/api/ambient/files/vid_1/content"],
+      ["GET", "/api/ambient/files/vid_1/thumbnail"],
     ]) {
       assert.ok(passedThrough(await visit(path, method)), `${method} ${path}`);
     }
@@ -158,6 +159,7 @@ describe("visitors", () => {
       ["GET", "/api/ambient/index/imports"],
       ["POST", "/api/ambient/files/import"],
       ["POST", "/api/ambient/files/vid_1/content"],
+      ["POST", "/api/ambient/files/vid_1/thumbnail"],
       ["POST", "/api/chat"],
       ["GET", "/api/history"],
     ]) {
