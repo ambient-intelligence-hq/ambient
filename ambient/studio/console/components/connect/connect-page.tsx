@@ -23,7 +23,16 @@ type TokenRow = {
   owner?: string;
 };
 
+type PageRow = {
+  id: string;
+  owner?: string;
+  title: string;
+  updatedAt: string;
+};
+
 const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
+const pageFetcher = (url: string): Promise<{ data: PageRow[] }> =>
+  fetch(url).then((r) => (r.ok ? r.json() : { data: [] }));
 const fetcher = (url: string): Promise<{ data: TokenRow[] }> =>
   fetch(url).then((r) => (r.ok ? r.json() : { data: [] }));
 
@@ -140,6 +149,51 @@ function TokenList({
   );
 }
 
+function PageItem({
+  row,
+  onDelete,
+}: {
+  row: PageRow;
+  onDelete: (row: PageRow) => void;
+}) {
+  const remove = useCallback(() => onDelete(row), [onDelete, row]);
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-line border-t py-3 first:border-t-0">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <Link
+          className="truncate font-medium text-sm hover:underline"
+          href={`/r/${row.id}`}
+        >
+          {row.title}
+        </Link>
+        <span className="font-ds-mono text-[11px] text-muted-foreground">
+          {row.owner ? `${row.owner} · ` : ""}
+          updated {day(row.updatedAt)}
+        </span>
+      </div>
+      <Button onClick={remove} size="sm" variant="outline">
+        Delete
+      </Button>
+    </li>
+  );
+}
+
+function PageList({
+  rows,
+  onDelete,
+}: {
+  rows: PageRow[];
+  onDelete: (row: PageRow) => void;
+}) {
+  return (
+    <ul className="flex flex-col">
+      {rows.map((p) => (
+        <PageItem key={p.id} onDelete={onDelete} row={p} />
+      ))}
+    </ul>
+  );
+}
+
 const LIMIT_LABELS: Record<McpLimit, string> = {
   callsPerDay: "Tool calls a day",
   callsPerMinute: "Tool calls a minute",
@@ -160,6 +214,11 @@ export function ConnectPage({
 }) {
   const mine = useSWR(`${base}/api/tokens`, fetcher);
   const everyone = useSWR(isAdmin ? `${base}/api/tokens?all=1` : null, fetcher);
+  const pages = useSWR(`${base}/api/results`, pageFetcher);
+  const allPages = useSWR(
+    isAdmin ? `${base}/api/results?all=1` : null,
+    pageFetcher
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The token just made: shown once, and filled into the snippets below.
@@ -219,13 +278,32 @@ export function ConnectPage({
     [mine, everyone]
   );
 
+  const myPages = pages.data?.data ?? [];
+  const otherPages = (allPages.data?.data ?? []).filter(
+    (p) => !myPages.some((m) => m.id === p.id)
+  );
+  const onDeletePage = useCallback(
+    async (row: PageRow) => {
+      const res = await fetch(`${base}/api/results/${row.id}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        toast.success(`Deleted "${row.title}". Its link no longer works.`);
+      } else {
+        toast.error("Could not delete the page. Try again.");
+      }
+      await Promise.all([pages.mutate(), allPages.mutate()]);
+    },
+    [pages, allPages]
+  );
+
   const shown = snippets(endpoint, fresh ?? TOKEN_PLACEHOLDER);
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-8 px-4 pt-8 pb-16 md:px-10">
       <PageHeader
         breadcrumb="Connect"
-        description="Let an AI agent such as Claude Code or Cursor search these videos and look at what it finds, through the Model Context Protocol (MCP). Agents can read; they cannot add or change anything."
+        description="Let an AI agent such as Claude Code or Cursor search these videos and look at what it finds, through the Model Context Protocol (MCP). Agents can read, and save pages of results for you; they cannot add or change videos."
         title="Connect your agent"
       />
 
@@ -321,6 +399,21 @@ export function ConnectPage({
       </Section>
 
       <Section
+        description="Pages of moments your agents saved with share_results. Anyone with a page's link can open it; deleting a page ends that."
+        title="Results pages"
+      >
+        {myPages.length ? (
+          <PageList onDelete={onDeletePage} rows={myPages} />
+        ) : (
+          <p className="text-muted-foreground text-sm">
+            {pages.isLoading
+              ? "Loading…"
+              : "None yet. Ask your agent to share what it found as a page."}
+          </p>
+        )}
+      </Section>
+
+      <Section
         description="Per token. An agent that goes over is told when it may try again."
         title="Limits"
       >
@@ -351,6 +444,15 @@ export function ConnectPage({
           title="Everyone's tokens"
         >
           <TokenList onRevoke={onRevoke} rows={others} showOwner />
+        </Section>
+      ) : null}
+
+      {isAdmin && otherPages.length ? (
+        <Section
+          description="Results pages other people's agents saved."
+          title="Everyone's results pages"
+        >
+          <PageList onDelete={onDeletePage} rows={otherPages} />
         </Section>
       ) : null}
     </div>

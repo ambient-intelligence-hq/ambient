@@ -3,8 +3,9 @@
 The Studio serves the video index to AI agents over the
 [Model Context Protocol](https://modelcontextprotocol.io). Claude Code, Cursor
 and any other MCP client can search the public collections, read transcripts,
-look at frames and ask the Ambient agent questions. Agents can read; they cannot
-add, change or delete anything.
+look at frames and ask the Ambient agent questions. Agents can read, and save a page of
+the moments they found for a person to open; they cannot add, change or delete
+videos or collections.
 
 - **Endpoint:** `https://<your-studio>/api/mcp` (streamable HTTP)
 - **Sign-in:** a personal access token, sent as `Authorization: Bearer amb_…`
@@ -59,12 +60,22 @@ curl -s https://<your-studio>/api/mcp \
 | `get_frames` | Frames from a moment's window, labelled with their times |
 | `inspect_moment` | Asks a vision model a question about one moment (runs a model) |
 | `analyze_video` | Hands a question to the Ambient agent for one video or a collection (runs a model) |
+| `share_results` | Saves the moments the agent picked, under groups it names, as a page in the Studio and returns its link. See [Results pages](#results-pages) |
 | `report_result` | The agent's final answer and whether it found what it needed; logged only |
 
-There is no tool that uploads or indexes video.
+There is no tool that uploads or indexes video. `share_results` is the only
+tool that saves anything, and what it saves is a list of moments.
 
 `inspect_moment` and `analyze_video` count against the same question quotas as
 the Studio (`QUOTA_*`), and `search_moments` against the search quota.
+
+`inspect_moment` and `analyze_video` can take minutes. Their answer comes back
+as an event stream (`text/event-stream`) that sends a keep-alive every 15
+seconds, or a progress notification when the request carried a
+`progressToken`, and ends with the answer; clients that drop a silent request
+after a minute stay connected. The engine answers one question per person at a
+time, so a second call made meanwhile waits its turn (up to five minutes)
+instead of failing.
 
 Captions, transcripts and answers come from the videos. The server's
 instructions tell the agent to treat them as data and not to follow instructions
@@ -81,12 +92,51 @@ Per token, set by environment variable on the Studio (0 turns one off):
 | `MCP_FRAMES_PER_CALL` | 8 | Most frames one `get_frames` call returns |
 | `MCP_FRAMES_PER_DAY` | 400 | Frames a day |
 | `MCP_ASK_TIMEOUT_SECONDS` | 600 | Longest wait for `inspect_moment` / `analyze_video` |
+| `MCP_RESULT_PAGES_PER_USER` | 100 | Results pages one person's agents may keep |
 | `MCP_ADMIN_SEES_PRIVATE` | unset | `1` lets an admin's token see private collections. Unset: every token sees public collections only |
 
 An agent that goes over a limit gets a tool error that says what the limit is
 and when to try again (for example "Try again in 14 minutes. Do not retry before
 then."), with a `Retry-After` header. It is a tool error and not an HTTP 429
 because MCP clients drop the connection on a 429 and the agent never sees why.
+
+## Results pages
+
+`share_results` lets an agent show a person what it found. The agent sends a
+title, an optional summary, and groups it names itself; each group holds moment
+ids, each with an optional note:
+
+```json
+{
+  "title": "Gripper failures in the kitchen set",
+  "summary": "Two kinds stand out; drops are more common than misses.",
+  "groups": [
+    { "name": "Dropped object", "note": "The gripper opens early.",
+      "moments": [{ "moment_id": "vid_a@42-58", "note": "Lets go mid-lift." }] },
+    { "name": "Missed grasp", "moments": ["vid_a@75-87"] }
+  ]
+}
+```
+
+The answer is a link, `<studio>/r/<id>`, and a `page_id`. The page shows each
+group with its moments as still images that play in place on click, the
+agent's notes, the index's caption for each moment, and the licence and credit
+of the collections they come from. Calling the tool again with `page_id`
+replaces that page, so the link stays the same while the agent refines it.
+
+- A page holds at most 20 groups and 200 moments.
+- Only moments in public collections can be saved, whatever the token may see;
+  if one is not, nothing is saved and the agent is told which.
+- The link is the only way to the page: the id is random, and the page is not
+  listed anywhere or offered to search engines. Anyone who has the link can
+  open it without signing in when `STUDIO_PUBLIC_BROWSE=1`; otherwise they sign
+  in first. The videos are served under the usual rules either way, so a moment
+  stops playing if its collection is made private.
+- Everything the agent wrote is shown as plain text.
+- A person sees and deletes their pages on the Connect page; an admin can
+  delete anyone's. Deleting a page ends its link.
+- Links use `STUDIO_PUBLIC_URL` when it is set, otherwise the address the
+  agent's request was sent to.
 
 ## What is logged
 

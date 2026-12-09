@@ -92,10 +92,15 @@ export function visitorsAllowed(): boolean {
   return accessMode() === "github" && process.env.STUDIO_PUBLIC_BROWSE === "1";
 }
 
-// The pages a visitor may open: the library, a collection, and search.
+// The pages a visitor may open: the library, a collection, search, and a
+// results page someone was sent the link to.
 // Not /library/new. Which API calls a visitor may make is decided in proxy.ts.
 export function isVisitorPage(pathname: string): boolean {
-  if (pathname === "/library" || pathname === "/search") {
+  if (
+    pathname === "/library" ||
+    pathname === "/search" ||
+    /^\/r\/[A-Za-z0-9_-]{16,32}$/.test(pathname)
+  ) {
     return true;
   }
   // A collection, and the picture shown when its link is shared.

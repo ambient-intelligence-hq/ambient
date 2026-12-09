@@ -11,6 +11,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { ResultContent } from "../mcp/results";
 
 export const user = pgTable("User", {
   createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -209,3 +210,19 @@ export const accessToken = pgTable("AccessToken", {
 });
 
 export type AccessToken = InferSelectModel<typeof accessToken>;
+
+// A page of moments an agent picked and grouped, opened by its link (/r/<id>).
+// The id is random and is the only way to find the page.
+export const resultPage = pgTable("ResultPage", {
+  content: json("content").$type<ResultContent>().notNull(),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  id: varchar("id", { length: 32 }).primaryKey().notNull(),
+  title: varchar("title", { length: 120 }).notNull(),
+  tokenId: uuid("tokenId"),
+  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  userId: uuid("userId")
+    .notNull()
+    .references(() => user.id),
+});
+
+export type ResultPage = InferSelectModel<typeof resultPage>;

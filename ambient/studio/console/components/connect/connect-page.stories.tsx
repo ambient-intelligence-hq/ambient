@@ -57,12 +57,22 @@ export default meta;
 
 type Story = StoryObj<typeof ConnectPage>;
 
+const PAGES = [
+  {
+    id: "Ab3_-Ab3_-Ab3_-Ab3_-xy",
+    title: "Gripper failures in the kitchen set",
+    updatedAt: "2026-12-08T09:00:00Z",
+  },
+];
+
 const withTokens = (mine: unknown[], all: unknown[] = []) =>
   function Decorator(StoryFn: () => React.ReactNode) {
     return (
       <SWRConfig
         value={{
           fallback: {
+            "/api/results": { data: mine.length ? PAGES : [] },
+            "/api/results?all=1": { data: [] },
             "/api/tokens": { data: mine },
             "/api/tokens?all=1": { data: all },
           },
