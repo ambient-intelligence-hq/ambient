@@ -19,7 +19,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
-import { Eyebrow } from "@/components/ds";
+import { Chip, Eyebrow } from "@/components/ds";
 import { PageHeader } from "@/components/library/page-header";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -41,11 +41,31 @@ import type {
 } from "@/lib/ambient/index-types";
 import { MomentPreview } from "./moment-preview";
 import { ResultCard } from "./result-card";
+import {
+  isResultView,
+  ResultTile,
+  type ResultView,
+  sharedMeta,
+  VideoGroups,
+  ViewSwitch,
+} from "./result-views";
 
 const ALL = "all";
 const PAGE = 10;
 // Metadata keys with at most this many values get a pick list; others a text box.
 const MAX_LIST_VALUES = 12;
+// The layout and the ranking-details switch are a person's own preference,
+// kept in their browser, not part of a search someone might share.
+const VIEW_KEY = "ambient.search.view";
+const RANK_KEY = "ambient.search.rank";
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage is blocked (private window): the choice lasts for this visit.
+  }
+}
 
 type Params = {
   q: string;
@@ -338,6 +358,31 @@ export function SearchPage() {
     [collections]
   );
 
+  const [view, setViewState] = useState<ResultView>("grid");
+  const [showRank, setShowRankState] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_KEY);
+      if (isResultView(saved)) {
+        setViewState(saved);
+      }
+      setShowRankState(localStorage.getItem(RANK_KEY) === "1");
+    } catch {
+      // Storage is blocked: keep the defaults.
+    }
+  }, []);
+  const setView = useCallback((v: ResultView) => {
+    setViewState(v);
+    remember(VIEW_KEY, v);
+  }, []);
+  const setShowRank = useCallback((v: boolean) => {
+    setShowRankState(v);
+    remember(RANK_KEY, v ? "1" : "0");
+  }, []);
+  const shared = useMemo(() => sharedMeta(moments), [moments]);
+  const sharedKeys = useMemo(() => new Set(shared.map(([k]) => k)), [shared]);
+  const allNames = params.collection === ALL ? names : undefined;
+
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 pt-8 pb-5 md:px-9">
       <PageHeader
@@ -398,6 +443,11 @@ export function SearchPage() {
               onChange={(rerank) => setParams({ rerank })}
             />
           ) : null}
+          <LabeledCheck
+            checked={showRank}
+            label="Ranking details"
+            onChange={setShowRank}
+          />
         </span>
       </div>
 
@@ -413,6 +463,25 @@ export function SearchPage() {
           aria-label="Results"
           className="flex min-w-0 flex-[999_1_380px] flex-col gap-3"
         >
+          {moments.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              {shared.length > 0 ? (
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <Eyebrow className="pr-1">All results</Eyebrow>
+                  {shared.map(([k, v]) => (
+                    <Chip className="max-w-full" dashed key={k} title={v}>
+                      <span className="truncate">
+                        {k.replaceAll("_", " ")}: {v}
+                      </span>
+                    </Chip>
+                  ))}
+                </div>
+              ) : null}
+              <span className="ml-auto">
+                <ViewSwitch onChange={setView} view={view} />
+              </span>
+            </div>
+          ) : null}
           <div className="border border-line bg-panel">
             {result.error ? (
               <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
@@ -439,22 +508,50 @@ export function SearchPage() {
                 </div>
               ) : (
                 <>
-                  {moments.map((m, i) => (
-                    <ResultCard
-                      collectionName={
-                        params.collection === ALL
-                          ? names.get(m.collection_id ?? "")
-                          : undefined
-                      }
-                      key={m.moment_id}
-                      moment={m}
+                  {view === "grid" ? (
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-x-3.5 gap-y-5 p-3.5">
+                      {moments.map((m, i) => (
+                        <ResultTile
+                          collectionName={allNames?.get(m.collection_id ?? "")}
+                          key={m.moment_id}
+                          moment={m}
+                          onOpen={onOpen}
+                          onToggleSelect={onToggleSelect}
+                          open={open?.moment_id === m.moment_id}
+                          rank={i + 1}
+                          selected={selected.has(m.moment_id)}
+                          sharedKeys={sharedKeys}
+                          showRank={showRank}
+                        />
+                      ))}
+                    </div>
+                  ) : view === "video" ? (
+                    <VideoGroups
+                      moments={moments}
+                      names={allNames}
                       onOpen={onOpen}
                       onToggleSelect={onToggleSelect}
-                      open={open?.moment_id === m.moment_id}
-                      rank={i + 1}
-                      selected={selected.has(m.moment_id)}
+                      openId={open?.moment_id ?? null}
+                      selected={selected}
+                      sharedKeys={sharedKeys}
+                      showRank={showRank}
                     />
-                  ))}
+                  ) : (
+                    moments.map((m, i) => (
+                      <ResultCard
+                        collectionName={allNames?.get(m.collection_id ?? "")}
+                        key={m.moment_id}
+                        moment={m}
+                        onOpen={onOpen}
+                        onToggleSelect={onToggleSelect}
+                        open={open?.moment_id === m.moment_id}
+                        rank={i + 1}
+                        selected={selected.has(m.moment_id)}
+                        sharedKeys={sharedKeys}
+                        showRank={showRank}
+                      />
+                    ))
+                  )}
                   {moments.length >= params.k && params.k < 50 ? (
                     <div className="flex justify-center border-line border-t p-3">
                       <Button
@@ -625,6 +722,10 @@ function Filters({
   onChange: (f: Record<string, string>) => void;
 }) {
   const keys = Object.entries(facets).filter(([, f]) => f.distinct > 1);
+  // Nothing to filter by: leave the room to the results.
+  if (!allMode && keys.length === 0) {
+    return null;
+  }
   const set = (key: string, value: string | null) => {
     const next = { ...filter };
     if (value) {
@@ -642,10 +743,6 @@ function Filters({
       {allMode ? (
         <p className="text-muted-foreground text-xs">
           Pick one collection to filter by its metadata.
-        </p>
-      ) : keys.length === 0 ? (
-        <p className="text-muted-foreground text-xs">
-          No metadata to filter by.
         </p>
       ) : (
         <>
