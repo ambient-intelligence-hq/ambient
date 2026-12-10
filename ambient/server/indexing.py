@@ -16,6 +16,7 @@ from ambient.index.pipeline import IndexPipeline
 from ambient.index.registry import collection_index, resolve_collection, resolve_index_config
 from ambient.index.store.base import new_id, now
 from ambient.index.types import IndexConfig, error_text
+from ambient.server import tables
 from ambient.server.store import Store
 from ambient.server import thumbnails
 from ambient.server.video_store import upload_source
@@ -358,8 +359,18 @@ class ImportRunner:
         keeper = asyncio.create_task(self._keep_lock(import_id), name=f"import-lock-{import_id}")
         try:
             await self._queue_refs(import_id, connector, refs, collection, override, extra_meta)
+            await self._refresh_tables(collection["id"], body.get("uri"), refs)
         finally:
             keeper.cancel()
+
+    async def _refresh_tables(self, collection_id: str, uri: Optional[str], refs) -> None:
+        """Rebuild the collection's tables file after an import (never fails it)."""
+        try:
+            if uri and any((r.meta or {}).get("episode_index") is not None for r in refs):
+                await tables.add_source(self.index, collection_id, uri)
+            await tables.rebuild(self.index, self.store, collection_id)
+        except Exception:  # noqa: BLE001
+            log.exception("could not rebuild tables for collection %s", collection_id)
 
     async def _keep_lock(self, import_id: str) -> None:
         while True:

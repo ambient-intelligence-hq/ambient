@@ -231,6 +231,42 @@ There is deliberately no REST "inspect" endpoint that runs a VLM over a
 moment. Asking a question about pixels is what a session is for (below); the
 MCP `inspect_moment` tool wraps a one-turn session in server mode.
 
+### Tables
+
+Each collection has a set of **tables** you can query with SQL: its videos'
+metadata, and the tables its datasets ship with. They are built when an import
+finishes and are read-only.
+
+| Table | Rows | From |
+|---|---|---|
+| `videos` | One per video: `video_id`, `filename`, `duration_s`, and a column per metadata key. | Every collection. |
+| `episodes` | One per episode, as the dataset describes it, plus `dataset`. | LeRobot datasets. |
+| `frames` | One per recorded frame: the dataset's columns (state, action, reward, ...) plus `dataset` and `t`, seconds from the start of the episode's videos. | LeRobot datasets, when the per-frame files are under `TABLES_MAX_FRAMES_MB`. |
+
+Column names are the dataset's own with anything but letters, digits and `_`
+replaced by `_` (`next.reward` becomes `next_reward`). Join `episodes` and
+`frames` to `videos` on `(dataset, episode_index)`.
+
+| Method | Path | Does |
+|---|---|---|
+| `GET` | `/v1/collections/{id}/tables` | The tables: columns, types, row counts, a note and two sample rows each. Read this before writing SQL. |
+| `POST` | `/v1/collections/{id}/tables/query` | Body `{"sql": "...", "max_rows": 100}`. Returns `{"columns", "rows", "truncated"}`. |
+| `POST` | `/v1/collections/{id}/tables/rebuild` | Build the tables again from the collection's videos and datasets. |
+
+```json
+{"sql": "SELECT v.video_id, round(min(f.t), 1) AS t FROM frames f JOIN videos v USING (dataset, episode_index) WHERE f.next_reward > 0.9 GROUP BY ALL"}
+```
+
+Use the returned `video_id`s (and times) with `POST /v1/search` (`video_ids`,
+`time_range`) and the moment routes: SQL picks the videos, search ranks what
+happens in them.
+
+The SQL dialect is DuckDB's. A query is stopped after `TABLES_QUERY_TIMEOUT_S`
+(`408 timeout`), returns at most `TABLES_MAX_ROWS` rows, and cannot read files,
+reach the network or change anything. Errors in the SQL come back as
+`400 query_failed` with DuckDB's message; `404 no_tables` means the collection
+has none yet. These routes are not available to the public scope.
+
 ### Sessions (extended)
 
 `POST /v1/sessions` takes `resources`, which today holds one

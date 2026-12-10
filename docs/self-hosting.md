@@ -615,6 +615,11 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `MEDIA_PUBLIC_BASE` | unset | Base URL of a public bucket or CDN; videos in public collections are served from it |
 | `MEDIA_URL_TTL_SECONDS` | `3600` | How long a signed video URL stays valid |
 | `IMPORT_STORE_SOURCES` | `true` | Copy imported videos to the bucket when one is configured |
+| `TABLES_FOLDER` | `~/.local/share/ambient/tables` | Where each collection's tables file (DuckDB) is kept. With a bucket configured it is also stored there under `tables/`, and fetched by any worker that lacks it |
+| `TABLES_MAX_FRAMES_MB` | `512` | A dataset's per-frame files larger than this are left out of the tables |
+| `TABLES_MAX_ROWS` | `500` | Rows one tables query may return |
+| `TABLES_QUERY_TIMEOUT_S` | `5` | A tables query running longer is stopped |
+| `TABLES_QUERY_MEMORY_MB` | `256` | Memory one tables query may use |
 | `INDEX_THUMBNAILS` | `true` | Write a poster and per-segment thumbnails when indexing |
 | `THUMBNAIL_MAX_DIM` | `480` | Longest side of those images, in pixels |
 | `THUMBNAIL_MAX_PER_VIDEO` | `400` | Most thumbnails written per video at index time (the rest are made when asked for) |
