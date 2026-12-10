@@ -14,7 +14,8 @@ from typing import Any, Optional, Sequence
 
 import numpy as np
 
-from ambient.index.store.base import bm25_text, check_meta_filter, now, query_terms
+from ambient.index.store.base import (ANNOTATION_IN_SEGMENT, bm25_text, check_meta_filter, now,
+                                      query_terms)
 from ambient.index.types import Hit, SearchQuery, Segment, StoredSegment
 
 _SCHEMA = """
@@ -34,6 +35,14 @@ CREATE TABLE IF NOT EXISTS segment_embeddings (
   segment_id INTEGER NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, dims INTEGER NOT NULL,
   emb BLOB NOT NULL, PRIMARY KEY (segment_id, kind, model));
 CREATE INDEX IF NOT EXISTS seg_emb_model ON segment_embeddings(model, kind);
+CREATE TABLE IF NOT EXISTS annotations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  video_id TEXT NOT NULL, collection_id TEXT, layer TEXT NOT NULL,
+  start_s REAL, end_s REAL, text TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT '{}', created_at TEXT);
+CREATE INDEX IF NOT EXISTS annotations_video ON annotations(video_id, layer, start_s);
+CREATE INDEX IF NOT EXISTS annotations_collection ON annotations(collection_id, layer);
+CREATE VIRTUAL TABLE IF NOT EXISTS annotations_fts USING fts5(text, tokenize='porter unicode61');
 """
 
 
@@ -101,6 +110,10 @@ class SqliteSegmentIndex:
             else:
                 ids = [r[0] for r in db.execute("SELECT id FROM segments WHERE collection_id = ?", [collection_id])]
                 self._delete_segment_ids(db, ids)
+            # Annotations stay with their videos, which move to the default
+            # collection or are removed one by one by the caller.
+            db.execute("UPDATE annotations SET collection_id = ? WHERE collection_id = ?",
+                       [move_segments_to, collection_id])
             db.execute("DELETE FROM collections WHERE id = ?", [collection_id])
             db.commit()
         await self._run(fn)
@@ -270,3 +283,106 @@ class SqliteSegmentIndex:
         return await self._run(lambda db: [r[0] for r in db.execute(
             f"SELECT DISTINCT e.model FROM segment_embeddings e JOIN segments s ON s.id = e.segment_id"
             f" WHERE {' AND '.join(where)}", args)])
+
+    # ------------------------------------------------------------ annotations
+    @staticmethod
+    def _delete_annotation_ids(db, ids: list[int]) -> None:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            db.execute(f"DELETE FROM annotations_fts WHERE rowid IN ({marks})", chunk)
+            db.execute(f"DELETE FROM annotations WHERE id IN ({marks})", chunk)
+
+    async def replace_annotations(self, video_id: str, collection_id: Optional[str], layer: str,
+                                  rows: Sequence[dict], source: Optional[dict] = None) -> int:
+        source_json, at = json.dumps(source or {}), now()
+        def fn(db):
+            old = [r[0] for r in db.execute("SELECT id FROM annotations WHERE video_id = ? AND layer = ?",
+                                            [video_id, layer])]
+            self._delete_annotation_ids(db, old)
+            for r in rows:
+                cur = db.execute(
+                    "INSERT INTO annotations (video_id, collection_id, layer, start_s, end_s, text, data,"
+                    " source, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                    [video_id, collection_id, layer, r["start"], r["end"], r["text"],
+                     json.dumps(r["data"] or {}), source_json, at])
+                if r["text"]:
+                    db.execute("INSERT INTO annotations_fts (rowid, text) VALUES (?, ?)", [cur.lastrowid, r["text"]])
+            db.commit()
+            return len(rows)
+        return await self._run(fn)
+
+    @staticmethod
+    def _annotation(r) -> dict:
+        return {"id": r["id"], "video_id": r["video_id"], "collection_id": r["collection_id"],
+                "layer": r["layer"], "start": r["start_s"], "end": r["end_s"], "text": r["text"],
+                "data": json.loads(r["data"] or "{}"), "source": json.loads(r["source"] or "{}"),
+                "created_at": r["created_at"]}
+
+    async def list_annotations(self, video_id: str, *, layer: Optional[str] = None,
+                               start: Optional[float] = None, end: Optional[float] = None,
+                               limit: int = 1000) -> list[dict]:
+        where, args = ["video_id = ?"], [video_id]
+        if layer:
+            where.append("layer = ?"); args.append(layer)
+        if start is not None or end is not None:
+            lo = 0.0 if start is None else float(start)
+            hi = float("inf") if end is None else float(end)
+            # whole-video rows, spans that overlap the window, points inside it
+            where.append("(start_s IS NULL OR (start_s < ? AND end_s > ?)"
+                         " OR (start_s = end_s AND start_s >= ? AND start_s < ?))")
+            args.extend([hi, lo, lo, hi])
+        return await self._run(lambda db: [self._annotation(r) for r in db.execute(
+            f"SELECT * FROM annotations WHERE {' AND '.join(where)}"
+            f" ORDER BY start_s IS NOT NULL, start_s, layer, id LIMIT ?", [*args, int(limit)])])
+
+    async def annotation_layers(self, collection_id: Optional[str] = None,
+                                video_id: Optional[str] = None) -> list[dict]:
+        where, args = ["1=1"], []
+        if collection_id:
+            where.append("collection_id = ?"); args.append(collection_id)
+        if video_id:
+            where.append("video_id = ?"); args.append(video_id)
+        return await self._run(lambda db: [
+            {"layer": r["layer"], "annotations": r["n"], "videos": r["v"]} for r in db.execute(
+                f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v FROM annotations"
+                f" WHERE {' AND '.join(where)} GROUP BY layer ORDER BY layer", args)])
+
+    async def delete_annotations(self, video_id: str, layer: Optional[str] = None) -> int:
+        def fn(db):
+            sql, args = "SELECT id FROM annotations WHERE video_id = ?", [video_id]
+            if layer:
+                sql += " AND layer = ?"; args.append(layer)
+            ids = [r[0] for r in db.execute(sql, args)]
+            self._delete_annotation_ids(db, ids)
+            db.commit()
+            return len(ids)
+        return await self._run(fn)
+
+    async def search_annotations(self, q: SearchQuery, limit: int) -> list[Hit]:
+        terms = query_terms(q.text)
+        if not terms:
+            return []
+        match = " OR ".join(f'"{t}"' for t in terms)
+        inner, inner_args = ["annotations_fts MATCH ?"], [match]
+        if q.collection_id:
+            inner.append("a.collection_id = ?"); inner_args.append(q.collection_id)
+        if q.video_ids:
+            inner.append(f"a.video_id IN ({','.join('?' * len(q.video_ids))})"); inner_args.extend(q.video_ids)
+        if q.annotation_layers:
+            inner.append(f"a.layer IN ({','.join('?' * len(q.annotation_layers))})")
+            inner_args.extend(q.annotation_layers)
+        where, args = self._scope(q)
+        def fn(db):
+            rows = db.execute(
+                # MATERIALIZED: bm25() only works directly on the FTS query.
+                f"WITH a AS MATERIALIZED ("
+                f"  SELECT a.video_id, a.start_s, a.end_s, bm25(annotations_fts) AS score"
+                f"  FROM annotations_fts JOIN annotations a ON a.id = annotations_fts.rowid"
+                f"  WHERE {' AND '.join(inner)})"
+                f" SELECT s.id, MIN(a.score) AS score FROM a"
+                f" JOIN segments s ON s.video_id = a.video_id AND {ANNOTATION_IN_SEGMENT}"
+                f" WHERE {where} GROUP BY s.id ORDER BY score, s.video_id, s.start_s LIMIT ?",
+                [*inner_args, *args, limit]).fetchall()
+            return [Hit(segment_id=r["id"], rank=i + 1, score=-float(r["score"])) for i, r in enumerate(rows)]
+        return await self._run(fn)

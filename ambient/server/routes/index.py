@@ -17,7 +17,8 @@ from ambient.index import media
 from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
                                     capabilities, collection_index, resolve_collection)
 from ambient.index.search import SearchError
-from ambient.index.store.base import new_id, now
+from ambient.index.store.base import (annotation_view, check_layer, clean_annotations, clean_source,
+                                      new_id, now)
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.server import media_urls, spend, thumbnails, usage_log
 from ambient.server.file_cleanup import purge_file
@@ -443,7 +444,16 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     rerank = body.get("rerank")
     if rerank is not False and not await spend.paid_search_allowed(_broker(request)):
         rerank = False
+    layers = body.get("annotation_layers")
+    if isinstance(layers, str):
+        layers = [layers]
+    if layers is not None:
+        try:
+            layers = [check_layer(x) for x in layers] if isinstance(layers, list) else check_layer(layers)
+        except ValueError as exc:
+            raise bad_request(f"annotation_layers: {exc}")
     q = SearchQuery(text=text, collection_id=collection_id, video_ids=video_ids,
+                    annotation_layers=tuple(layers) if layers else None,
                     time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
                     k=k, level=level, rerank=rerank,
                     group_by=tuple(group_by) if group_by else None)
@@ -577,3 +587,54 @@ async def file_transcript(file_id: str, request: Request, start: Optional[float]
     segs = await _index(request).list_segments(file_id, level=0, start=start, end=end)
     return {"video_id": file_id, "segments": [{"start": s.start, "end": s.end, "text": s.transcript}
                                               for s in segs if s.transcript]}
+
+
+# -------------------------------------------------------------- annotations
+# Text and data attached to a whole video, a time span or a point in it, kept
+# in named layers (e.g. "dataset" for what a dataset ships with, or one layer
+# per labelling pass). Search uses the text and returns it on each moment.
+async def _file_or_404(request: Request, file_id: str) -> dict:
+    rec = await request.app.state.store.get_file(file_id)
+    if rec is None:
+        raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
+    return rec
+
+
+@router.get("/files/{file_id}/annotations")
+async def list_file_annotations(file_id: str, request: Request, layer: Optional[str] = Query(None),
+                                start: Optional[float] = Query(None), end: Optional[float] = Query(None),
+                                limit: int = Query(1000, ge=1, le=5000)) -> dict:
+    await _file_or_404(request, file_id)
+    idx = _index(request)
+    rows = await idx.list_annotations(file_id, layer=layer, start=start, end=end, limit=limit + 1)
+    return {"data": [annotation_view(r) for r in rows[:limit]], "has_more": len(rows) > limit,
+            "layers": await idx.annotation_layers(video_id=file_id)}
+
+
+@router.put("/files/{file_id}/annotations/{layer}")
+async def put_file_annotations(file_id: str, layer: str, request: Request,
+                               body: dict[str, Any] = Body(...)) -> dict:
+    """Replace one layer of one video. Sending an empty list clears it."""
+    rec = await _file_or_404(request, file_id)
+    try:
+        check_layer(layer)
+        rows = clean_annotations(body.get("annotations"))
+        source = clean_source(body.get("source"))
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    n = await _index(request).replace_annotations(file_id, rec.get("collection_id"), layer, rows, source)
+    return {"type": "annotation_layer", "video_id": file_id, "layer": layer, "annotations": n}
+
+
+@router.delete("/files/{file_id}/annotations/{layer}")
+async def delete_file_annotations(file_id: str, layer: str, request: Request) -> dict:
+    await _file_or_404(request, file_id)
+    n = await _index(request).delete_annotations(file_id, layer)
+    return {"type": "annotation_layer_deleted", "video_id": file_id, "layer": layer, "annotations": n}
+
+
+@router.get("/collections/{collection_id}/annotation_layers")
+async def collection_annotation_layers(collection_id: str, request: Request) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    return {"data": await _index(request).annotation_layers(collection_id=col["id"]), "has_more": False}
