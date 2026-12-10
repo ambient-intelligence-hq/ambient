@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from ambient.config import settings
 from ambient.index.registry import build_reranker, collection_index, embedder_for
+from ambient.index.store.base import annotation_view
 from ambient.index.types import Moment, SearchQuery, StoredSegment, format_moment_id, parse_moment_id
 
 log = logging.getLogger(__name__)
@@ -15,6 +16,7 @@ log = logging.getLogger(__name__)
 RRF_K = 60
 CANDIDATES = 50
 MERGE_GAP_S = 1.0
+ANNOTATIONS_PER_MOMENT = 20
 
 
 class SearchError(ValueError):
@@ -141,8 +143,12 @@ class SearchService:
                 out["frames"] = [h.segment_id for h in frames]
             return out
 
-        bm25, vec = await asyncio.gather(self.index.search_bm25(q, CANDIDATES), vector_hits())
-        fused = rrf({"bm25": [h.segment_id for h in bm25], **vec})
+        bm25, vec, ann = await asyncio.gather(self.index.search_bm25(q, CANDIDATES), vector_hits(),
+                                              self.index.search_annotations(q, CANDIDATES))
+        signals = {"bm25": [h.segment_id for h in bm25], **vec}
+        if ann:
+            signals["annotations"] = [h.segment_id for h in ann]
+        fused = rrf(signals)
         top = fused[: max(q.k * (8 if q.group_by else 4), 20)]
         segs = {s.id: s for s in await self.index.get_segments([sid for sid, _, _ in top])}
         moments: list[Moment] = []
@@ -164,7 +170,23 @@ class SearchService:
                     moments = await reranker.rerank(q.text, moments[: settings.rerank_top_n], settings.rerank_top_n)
                 except Exception as exc:  # noqa: BLE001 - fall back to fused order
                     log.warning("rerank failed, keeping fused order: %s", exc)
-        return moments[: q.k]
+        moments = moments[: q.k]
+        await self._attach_annotations(moments, q)
+        return moments
+
+    async def _attach_annotations(self, moments: list[Moment], q: SearchQuery) -> None:
+        """Put on each moment the annotations that fall inside it."""
+        has: dict[str, bool] = {}
+        for m in moments:
+            if m.video_id not in has:
+                has[m.video_id] = bool(await self.index.annotation_layers(video_id=m.video_id))
+            if not has[m.video_id]:
+                continue
+            rows = await self.index.list_annotations(m.video_id, start=m.start, end=m.end,
+                                                     limit=ANNOTATIONS_PER_MOMENT * 5)
+            if q.annotation_layers:
+                rows = [r for r in rows if r["layer"] in q.annotation_layers]
+            m.annotations = [annotation_view(r) for r in rows[:ANNOTATIONS_PER_MOMENT]]
 
     @staticmethod
     def _moment(s: StoredSegment, score: float, why: dict) -> Moment:

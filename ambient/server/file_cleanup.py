@@ -62,6 +62,7 @@ async def purge_file(index: Any, rec: dict) -> dict:
     if index is not None and video_id:
         try:
             await index.delete_video(video_id)
+            await index.delete_annotations(video_id)
             removed["index"] = True
         except Exception:  # noqa: BLE001
             log.exception("could not remove %s from the index", video_id)

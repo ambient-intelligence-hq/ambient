@@ -124,6 +124,8 @@ class Moment:
     why: dict[str, Any] = field(default_factory=dict)
     collection_id: Optional[str] = None
     segment_ids: list[int] = field(default_factory=list)
+    # Annotations that fall inside this moment (see docs/video-index-api.md).
+    annotations: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -145,6 +147,8 @@ class SearchQuery:
     # Collapse results that share these metadata values AND overlap in time (e.g.
     # ("episode_index",) folds the cameras of one episode into one result).
     group_by: Optional[tuple[str, ...]] = None
+    # Limit the annotation signal to these layers (None = every layer).
+    annotation_layers: Optional[tuple[str, ...]] = None
 
 
 @dataclass(frozen=True)
