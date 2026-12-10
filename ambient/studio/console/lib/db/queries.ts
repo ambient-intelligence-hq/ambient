@@ -32,6 +32,7 @@ import {
   document,
   message,
   quotaUsage,
+  resultFeedback,
   resultPage,
   type Suggestion,
   stream,
@@ -1075,4 +1076,47 @@ export async function deleteResultPage(
     )
     .returning({ id: resultPage.id });
   return rows.length > 0;
+}
+
+// ---- feedback on results pages ----------------------------------------------
+export async function saveResultFeedback(values: {
+  comment?: string;
+  itemId: string;
+  pageId: string;
+  userId: string;
+  verdict: string;
+}) {
+  const now = new Date();
+  await db
+    .insert(resultFeedback)
+    .values({ ...values, comment: values.comment ?? null, updatedAt: now })
+    .onConflictDoUpdate({
+      set: {
+        comment: values.comment ?? null,
+        updatedAt: now,
+        verdict: values.verdict,
+      },
+      target: [
+        resultFeedback.pageId,
+        resultFeedback.itemId,
+        resultFeedback.userId,
+      ],
+    });
+}
+
+// Everything said about a page, newest first. No names: who said it is kept,
+// not handed out.
+export function listResultFeedback(pageId: string, limit = 2000) {
+  return db
+    .select({
+      comment: resultFeedback.comment,
+      itemId: resultFeedback.itemId,
+      updatedAt: resultFeedback.updatedAt,
+      userId: resultFeedback.userId,
+      verdict: resultFeedback.verdict,
+    })
+    .from(resultFeedback)
+    .where(eq(resultFeedback.pageId, pageId))
+    .orderBy(desc(resultFeedback.updatedAt))
+    .limit(limit);
 }

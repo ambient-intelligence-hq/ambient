@@ -8,6 +8,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
@@ -226,3 +227,32 @@ export const resultPage = pgTable("ResultPage", {
 });
 
 export type ResultPage = InferSelectModel<typeof resultPage>;
+
+// What someone said about one item on a results page: a short verdict the page
+// chose ("agree", "fail", ...) and an optional comment. One row for each person
+// and item; saying something new replaces what they said before.
+export const resultFeedback = pgTable(
+  "ResultFeedback",
+  {
+    comment: text("comment"),
+    id: uuid("id").primaryKey().notNull().defaultRandom(),
+    itemId: varchar("itemId", { length: 200 }).notNull(),
+    pageId: varchar("pageId", { length: 32 })
+      .notNull()
+      .references(() => resultPage.id, { onDelete: "cascade" }),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+    userId: uuid("userId")
+      .notNull()
+      .references(() => user.id),
+    verdict: varchar("verdict", { length: 32 }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("ResultFeedback_page_item_user").on(
+      t.pageId,
+      t.itemId,
+      t.userId
+    ),
+  ]
+);
+
+export type ResultFeedback = InferSelectModel<typeof resultFeedback>;

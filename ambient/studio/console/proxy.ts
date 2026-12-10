@@ -101,12 +101,15 @@ export async function proxy(request: NextRequest) {
 const INDEX_API = "/api/ambient/index/";
 // A video's bytes and its still images.
 const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/(content|thumbnail)$/;
+// How many people said what on a results page (no names).
+const PAGE_FEEDBACK = /^\/api\/results\/[A-Za-z0-9_-]{16,32}\/feedback$/;
 
 function isVisitorRequest(method: string, pathname: string): boolean {
   if (
     method === "GET" &&
     (isVisitorPage(pathname) ||
       FILE_CONTENT.test(pathname) ||
+      PAGE_FEEDBACK.test(pathname) ||
       pathname === "/api/quota")
   ) {
     return true;

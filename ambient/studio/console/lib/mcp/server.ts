@@ -22,6 +22,8 @@ import {
   countResultPages,
   createResultPage,
   findAccessToken,
+  getResultPage,
+  listResultFeedback,
   removeQuotaUse,
   replaceResultPage,
   touchAccessToken,
@@ -278,6 +280,12 @@ function envFor(caller: McpCaller, origin: string): ToolEnv {
     fetchImage,
     framesAllowed,
     publicGet: (path) => engineJson(caller, "GET", path, undefined, "public"),
+    readFeedback: async (pageId) => {
+      const page = await getResultPage(pageId);
+      return page && page.userId === caller.userId
+        ? await listResultFeedback(pageId)
+        : null;
+    },
     saveResults: async (title, content, replaceId) => {
       if (replaceId) {
         return (await replaceResultPage(replaceId, caller.userId, {

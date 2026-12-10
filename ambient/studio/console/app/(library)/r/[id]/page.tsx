@@ -31,6 +31,7 @@ async function Body({ params }: { params: Promise<{ id: string }> }) {
   return (
     <ResultsPage
       content={row.content}
+      pageId={row.id}
       title={row.title}
       updatedAt={row.updatedAt.toISOString()}
     />

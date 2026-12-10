@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { framesAllowed, mcpLimits, mcpWindow, refusal } from "./limits";
 import { handleMessage, streamAnswer } from "./protocol";
-import { parsePageId, parseResults, type ResultContent } from "./results";
+import { tally } from "../results/feedback";
+import {
+  askedFromFrame,
+  frameDocument,
+  framePolicy,
+  storageSource,
+} from "../results/frame";
+import {
+  parseFeedback,
+  parsePageId,
+  parseResults,
+  type ResultContent,
+} from "./results";
 import { bearerToken, hashToken, newToken, tokenHint } from "./token";
 import { parseTokenName } from "./token-rules";
 import {
@@ -153,6 +165,7 @@ test("the tool list has no tool that changes the library, with schemas", async (
       "inspect_moment",
       "analyze_video",
       "share_results",
+      "read_feedback",
       "report_result",
     ]
   );
@@ -281,6 +294,7 @@ function fake(
     fetchImage: () => Promise.resolve(null),
     framesAllowed: (n) => Math.min(Number(n ?? 4), 8),
     publicGet: (path) => Promise.resolve().then(() => reply(`PUBLIC ${path}`)),
+    readFeedback: () => Promise.resolve([]),
     refunded,
     saveResults: (_title, _content, replaceId) =>
       Promise.resolve({
@@ -816,4 +830,139 @@ test("a slow answer is streamed: a beat at once, more while waiting, then the an
   assert.equal(failed, ": working\n\n");
   assert.ok(isSlowTool("analyze_video") && isSlowTool("inspect_moment"));
   assert.ok(!isSlowTool("search_moments"));
+});
+
+// ---- pages an agent designs itself ------------------------------------------
+const ONE_GROUP = [{ moments: ["vid_1@1-2"], name: "A" }];
+
+test("share_results keeps the agent's html and data, within limits", () => {
+  const ok = parseResults({
+    data: { queue: [1, 2] },
+    groups: ONE_GROUP,
+    html: "<h1>Hi</h1>",
+    title: "T",
+  });
+  assert.ok("draft" in ok);
+  assert.deepEqual(ok.draft.page, {
+    data: { queue: [1, 2] },
+    html: "<h1>Hi</h1>",
+  });
+  const plain = parseResults({ groups: ONE_GROUP, title: "T" });
+  assert.ok("draft" in plain && plain.draft.page === undefined);
+  for (const bad of [
+    { html: 5 },
+    { html: "x".repeat(200_001) },
+    { data: { a: 1 } },
+    { data: "y".repeat(100_001), html: "<p>" },
+  ]) {
+    const out = parseResults({ groups: ONE_GROUP, title: "T", ...bad });
+    assert.ok("problem" in out, JSON.stringify(bad).slice(0, 40));
+  }
+});
+
+test("the frame's policy takes away origin, network, forms and pop-ups", () => {
+  const policy = framePolicy("https://studio.test");
+  const parts = policy.split("; ");
+  assert.ok(parts.includes("sandbox allow-scripts"));
+  assert.ok(parts.includes("default-src 'none'"));
+  assert.ok(parts.includes("form-action 'none'"));
+  assert.ok(parts.includes("base-uri 'none'"));
+  assert.ok(parts.includes("frame-ancestors https://studio.test"));
+  assert.ok(!policy.includes("'self'"));
+  assert.ok(parts.includes("media-src https://studio.test/api/ambient/files/"));
+  for (const never of [
+    "allow-same-origin",
+    "allow-forms",
+    "allow-popups",
+    "allow-top-navigation",
+    "connect-src",
+    "unsafe-eval",
+    "*",
+  ]) {
+    assert.ok(!policy.includes(never), never);
+  }
+});
+
+test("the frame's document runs our kit before the agent's html", () => {
+  const doc = frameDocument("<p id=mine>x</p>");
+  assert.ok(doc.indexOf("window.ambient") < doc.indexOf("<p id=mine>"));
+  assert.ok(doc.startsWith("<!doctype html>"));
+});
+
+test("the frame's document is refused as a tab of its own", () => {
+  const from = (dest?: string) =>
+    askedFromFrame(new Headers(dest ? { "sec-fetch-dest": dest } : {}));
+  assert.ok(from("iframe"));
+  assert.ok(from());
+  assert.ok(!from("document"));
+  assert.ok(!from("empty"));
+});
+
+test("feedback is checked, and added up without names", () => {
+  assert.deepEqual(
+    parseFeedback({ comment: " ok ", itemId: "vid_1@1-2", verdict: "Agree" }),
+    { feedback: { comment: "ok", itemId: "vid_1@1-2", verdict: "agree" } }
+  );
+  for (const bad of [
+    null,
+    { verdict: "agree" },
+    { itemId: "a", verdict: "two words" },
+    { itemId: "a".repeat(201), verdict: "agree" },
+    { comment: "c".repeat(1001), itemId: "a", verdict: "agree" },
+  ]) {
+    assert.ok("problem" in parseFeedback(bad));
+  }
+  const rows = [
+    { comment: null, itemId: "a", userId: "u1", verdict: "agree" },
+    { comment: "no", itemId: "a", userId: "u2", verdict: "disagree" },
+    { comment: null, itemId: "b", userId: "u2", verdict: "agree" },
+  ];
+  assert.deepEqual(tally(rows, "u2"), {
+    counts: { a: { agree: 1, disagree: 1 }, b: { agree: 1 } },
+    mine: { a: "disagree", b: "agree" },
+  });
+  assert.deepEqual(tally(rows).mine, {});
+});
+
+test("read_feedback answers only for the caller's own page", async () => {
+  const theirs = await run(
+    "read_feedback",
+    { page_id: "p".repeat(22) },
+    fake({ readFeedback: () => Promise.resolve(null) })
+  );
+  assert.equal(theirs.isError, true);
+  const mine = await run(
+    "read_feedback",
+    { page_id: "p".repeat(22) },
+    fake({
+      readFeedback: () =>
+        Promise.resolve([
+          { comment: "wrong clip", itemId: "a", userId: "u", verdict: "no" },
+        ]),
+    })
+  );
+  const { text } = mine.content[0] as { text: string };
+  assert.ok(text.includes("wrong clip") && text.includes('"no": 1'));
+  assert.ok(!text.includes('"u"'));
+});
+
+test("the frame may load video from where this page's videos are stored", () => {
+  assert.equal(
+    storageSource("https://acct.r2.example.com/bucket/videos/a.mp4?sig=1"),
+    "https://acct.r2.example.com/bucket/"
+  );
+  assert.equal(
+    storageSource("https://cdn.example.com/a.mp4"),
+    "https://cdn.example.com"
+  );
+  assert.equal(storageSource("http://plain.example.com/b/a.mp4"), null);
+  assert.equal(storageSource(null), null);
+  const policy = framePolicy("https://studio.test", [
+    "https://acct.r2.example.com/bucket/",
+  ]);
+  assert.ok(
+    policy.includes(
+      "media-src https://studio.test/api/ambient/files/ https://acct.r2.example.com/bucket/;"
+    )
+  );
 });

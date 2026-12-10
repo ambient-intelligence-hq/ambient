@@ -99,12 +99,14 @@ export function isVisitorPage(pathname: string): boolean {
   if (
     pathname === "/library" ||
     pathname === "/search" ||
-    /^\/r\/[A-Za-z0-9_-]{16,32}$/.test(pathname)
+    /^\/r\/[A-Za-z0-9_-]{16,32}(\/frame)?$/.test(pathname)
   ) {
     return true;
   }
   // A collection, and the picture shown when its link is shared.
-  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(pathname);
+  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(
+    pathname
+  );
   return collection !== null && collection[1] !== "new";
 }
 
