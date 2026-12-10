@@ -99,6 +99,13 @@ class Settings(BaseSettings):
     index_enabled: bool = True
     index_backend: str = "auto"                 # auto | postgres | sqlite
     index_sqlite_path: str = os.path.expanduser("~/.local/share/ambient/index.sqlite")
+    # Collection tables (ambient/index/tables.py): one DuckDB file per collection,
+    # queried with SQL in a separate locked-down process. Needs the `index` extra.
+    tables_folder: str = os.path.expanduser("~/.local/share/ambient/tables")
+    tables_max_frames_mb: int = 512             # per-frame Parquet larger than this is left out
+    tables_max_rows: int = 500                  # rows one query may return
+    tables_query_timeout_s: float = 5.0
+    tables_query_memory_mb: int = 256
     # Segmentation: fixed | shots | vlm (Tempora-1 or any VLM returning chunks JSON)
     segmenter: str = "fixed"
     segment_seconds: float = 45.0

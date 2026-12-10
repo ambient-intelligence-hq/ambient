@@ -19,7 +19,8 @@ from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, E
 from ambient.index.search import SearchError
 from ambient.index.store.base import new_id, now
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
-from ambient.server import media_urls, spend, thumbnails, usage_log
+from ambient.index.tables import TablesError
+from ambient.server import media_urls, spend, tables, thumbnails, usage_log
 from ambient.server.file_cleanup import purge_file
 from ambient.server.import_sources import check_import_source
 from ambient.server.auth import require_api_key
@@ -210,6 +211,7 @@ async def delete_collection(collection_id: str, request: Request,
         raise bad_request("the default collection cannot be deleted")
     store = request.app.state.store
     files = await store.find_files(collection_id=rec["id"], limit=100000)
+    await tables.remove(rec)
     if delete_files:
         await idx.delete_collection(rec["id"])
         for f in files:
@@ -577,3 +579,50 @@ async def file_transcript(file_id: str, request: Request, start: Optional[float]
     segs = await _index(request).list_segments(file_id, level=0, start=start, end=end)
     return {"video_id": file_id, "segments": [{"start": s.start, "end": s.end, "text": s.transcript}
                                               for s in segs if s.transcript]}
+
+
+# ------------------------------------------------------------------- tables
+# A collection's videos' metadata and its datasets' own tables, queried with
+# SQL (docs/video-index-api.md). Not open to the public scope.
+def _tables_error(exc: TablesError) -> APIError:
+    status = {"no_tables": 404, "timeout": 408}.get(exc.code, 400)
+    return APIError(status, exc.code, str(exc))
+
+
+@router.get("/collections/{collection_id}/tables")
+async def collection_tables(collection_id: str, request: Request) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    try:
+        out = await tables.describe(col)
+    except TablesError as exc:
+        raise _tables_error(exc)
+    entry = col.get("tables") or {}
+    return {"type": "tables", "collection_id": col["id"], "built_at": entry.get("built_at"),
+            "size_bytes": entry.get("size_bytes"), "data": out["tables"]}
+
+
+@router.post("/collections/{collection_id}/tables/query")
+async def collection_tables_query(collection_id: str, request: Request,
+                                  body: dict[str, Any] = Body(...)) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    sql = body.get("sql")
+    if not isinstance(sql, str) or not sql.strip():
+        raise bad_request("sql is required")
+    if len(sql) > 20000:
+        raise bad_request("sql is longer than 20000 characters")
+    try:
+        out = await tables.query(col, sql, body.get("max_rows"))
+    except TablesError as exc:
+        raise _tables_error(exc)
+    except (TypeError, ValueError):
+        raise bad_request("max_rows must be an integer")
+    return {"type": "table_rows", "collection_id": col["id"], **out}
+
+
+@router.post("/collections/{collection_id}/tables/rebuild")
+async def collection_tables_rebuild(collection_id: str, request: Request) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    entry = await tables.rebuild(_index(request), request.app.state.store, col["id"])
+    if entry is None:
+        raise APIError(503, "tables_unavailable", "collection tables need the `index` extra (duckdb)")
+    return {"type": "tables_built", "collection_id": col["id"], **entry}
