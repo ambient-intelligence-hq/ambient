@@ -7,6 +7,7 @@ import {
   frameHeaders,
   storageSource,
 } from "@/lib/results/frame";
+import { frameKeyOk } from "@/lib/results/frame-key";
 import { originFor } from "@/lib/site";
 
 // GET /r/<id>/frame: the agent's own HTML for a results page, as a sealed
@@ -24,7 +25,19 @@ export async function GET(
   const id = parsePageId((await params).id);
   const row = id ? await getResultPage(id) : null;
   const html = row?.content.page?.html;
-  if (!html) {
+  if (!(row && html)) {
+    return new Response("Not found", { status: 404 });
+  }
+  // The frame is asked for without the viewer's sign-in (it is sealed), so
+  // it is served only with the key the Studio page made for a viewer it
+  // checked.
+  if (
+    !frameKeyOk(
+      row.id,
+      new URL(request.url).searchParams.get("k"),
+      process.env.AUTH_SECRET ?? ""
+    )
+  ) {
     return new Response("Not found", { status: 404 });
   }
   // The page may play its own moments, from wherever those videos are stored,

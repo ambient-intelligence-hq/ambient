@@ -128,11 +128,16 @@ replaces that page, so the link stays the same while the agent refines it.
 - A page holds at most 20 groups and 200 moments.
 - Only moments in public collections can be saved, whatever the token may see;
   if one is not, nothing is saved and the agent is told which.
-- The link is the only way to the page: the id is random, and the page is not
-  listed anywhere or offered to search engines. Anyone who has the link can
-  open it without signing in when `STUDIO_PUBLIC_BROWSE=1`; otherwise they sign
-  in first. The videos are served under the usual rules either way, so a moment
-  stops playing if its collection is made private.
+- The person whose agent saved a page chooses who can open it, on the page
+  itself: only them, signed-in people who have the link, or anyone who has the
+  link. A new page starts as only them. The agent cannot change this, and
+  replacing a page keeps its setting. Pages saved before this setting existed
+  stay open to anyone with the link.
+- The link stays the same whatever the setting. The id is random, and the
+  page is not listed anywhere or offered to search engines. Opening a page
+  without signing in also needs `STUDIO_PUBLIC_BROWSE=1`. The videos are
+  served under the usual rules, so a moment stops playing if its collection
+  is made private.
 - Everything the agent wrote is shown as plain text, unless it sends its own
   page (below).
 
@@ -159,7 +164,8 @@ The page runs with nothing but what the Studio hands it:
 | `await ambient.moments()` | The page's moments: `id`, `group`, `note`, `label`, `caption`, `start`, `end`, `thumb`, `video` |
 | `await ambient.pageData()` | The `data` the agent sent |
 | `await ambient.feedback(itemId, verdict, comment)` | Saves what the viewer says about an item. `verdict` is a short word the page picks (`agree`, `fail`); the viewer must be signed in |
-| `await ambient.feedbackCounts()` | `{ counts, mine }`: how many people gave each verdict on each item, and the viewer's own |
+| `await ambient.feedbackCounts()` | `{ [itemId]: { [verdict]: n } }`: how many people gave each verdict on each item |
+| `await ambient.myFeedback()` | `{ [itemId]: verdict }`: what the signed-in viewer said; empty when signed out. Read both on load so saved feedback shows on a later visit |
 | `<ambient-clip moment="<moment id>">` | A still of the moment that plays it as a loop on click |
 
 The Studio's colours are there as CSS variables that follow light and dark:

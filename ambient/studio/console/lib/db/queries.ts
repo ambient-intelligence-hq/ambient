@@ -998,6 +998,7 @@ const RESULT_COLUMNS = {
   id: resultPage.id,
   title: resultPage.title,
   updatedAt: resultPage.updatedAt,
+  visibility: resultPage.visibility,
 };
 
 export async function getResultPage(id: string) {
@@ -1019,8 +1020,24 @@ export async function createResultPage(values: {
   title: string;
   tokenId: string | null;
   userId: string;
+  visibility: string;
 }): Promise<void> {
   await db.insert(resultPage).values(values);
+}
+
+// Change who may open a page, only if it is that person's. Leaves updatedAt
+// alone: the page's contents did not change.
+export async function setResultVisibility(
+  id: string,
+  userId: string,
+  visibility: string
+): Promise<boolean> {
+  const rows = await db
+    .update(resultPage)
+    .set({ visibility })
+    .where(and(eq(resultPage.id, id), eq(resultPage.userId, userId)))
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
 }
 
 // Replace a page's contents, only if it is that person's. Returns whether

@@ -71,9 +71,12 @@ class BridgeError extends Error {}
 export function AgentFrame({
   pageId,
   content,
+  frameKey,
 }: {
   pageId: string;
   content: ResultContent;
+  // Lets the frame load a page that is not open to everyone.
+  frameKey?: string;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const loads = useRef(0);
@@ -221,7 +224,7 @@ export function AgentFrame({
         ref={ref}
         referrerPolicy="no-referrer"
         sandbox="allow-scripts"
-        src={`${base}/r/${pageId}/frame`}
+        src={`${base}/r/${pageId}/frame${frameKey ? `?k=${encodeURIComponent(frameKey)}` : ""}`}
         style={{ height }}
         title="Page designed by an AI agent"
       />

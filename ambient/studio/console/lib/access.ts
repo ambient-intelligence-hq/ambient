@@ -99,7 +99,7 @@ export function isVisitorPage(pathname: string): boolean {
   if (
     pathname === "/library" ||
     pathname === "/search" ||
-    /^\/r\/[A-Za-z0-9_-]{16,32}(\/frame)?$/.test(pathname)
+    /^\/r\/[A-Za-z0-9_-]{16,32}$/.test(pathname)
   ) {
     return true;
   }

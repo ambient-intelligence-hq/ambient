@@ -30,6 +30,7 @@ import {
 } from "@/lib/db/queries";
 import { type Bucket, isLimited, quotaSubject } from "@/lib/quota";
 import { takeQuota } from "@/lib/quota-server";
+import { NEW_PAGE_VISIBILITY } from "@/lib/results/visibility";
 import {
   framesAllowed,
   mcpLimit,
@@ -313,6 +314,7 @@ function envFor(caller: McpCaller, origin: string): ToolEnv {
         title,
         tokenId: caller.tokenId,
         userId: caller.userId,
+        visibility: NEW_PAGE_VISIBILITY,
       });
       return { id, ok: true, url: `${origin}/r/${id}` };
     },

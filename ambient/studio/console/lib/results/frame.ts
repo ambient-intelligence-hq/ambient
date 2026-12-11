@@ -118,7 +118,10 @@ const KIT = `
     moments: () => (moments ??= call("moments")),
     feedback: (itemId, verdict, comment) =>
       call("feedback", { itemId, verdict, comment }),
-    feedbackCounts: () => call("feedbackCounts"),
+    // { [itemId]: { [verdict]: how many people } }
+    feedbackCounts: () => call("feedbackCounts").then((r) => r.counts),
+    // { [itemId]: verdict } for the signed-in viewer; {} when signed out.
+    myFeedback: () => call("feedbackCounts").then((r) => r.mine),
   };
   call("theme").then(paint);
   // The frame is as tall as what the page drew, so it never scrolls inside.

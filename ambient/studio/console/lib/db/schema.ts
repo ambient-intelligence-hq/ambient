@@ -224,6 +224,9 @@ export const resultPage = pgTable("ResultPage", {
   userId: uuid("userId")
     .notNull()
     .references(() => user.id),
+  // Who may open it: "private", "members" or "link" (lib/results/visibility.ts).
+  // Pages from before this setting stay open by link; new ones start private.
+  visibility: varchar("visibility", { length: 16 }).notNull().default("link"),
 });
 
 export type ResultPage = InferSelectModel<typeof resultPage>;

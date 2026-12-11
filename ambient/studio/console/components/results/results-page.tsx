@@ -11,8 +11,10 @@ import {
   type ResultContent,
   type ResultMoment,
 } from "@/lib/mcp/results";
+import type { Visibility } from "@/lib/results/visibility";
 import { cn } from "@/lib/utils";
 import { AgentFrame } from "./agent-frame";
+import { VisibilityControl } from "./visibility-control";
 
 // The moment playing in place of its still image, as a loop.
 function Player({ moment: m }: { moment: ResultMoment }) {
@@ -108,8 +110,16 @@ export function ResultsPage({
   title,
   content,
   updatedAt,
+  visibility,
+  isOwner = false,
+  frameKey,
 }: {
   pageId: string;
+  visibility: Visibility;
+  // Whether the viewer is the person whose agent saved the page.
+  isOwner?: boolean;
+  // For the agent's own frame, when the page is not open to everyone.
+  frameKey?: string;
   title: string;
   content: ResultContent;
   updatedAt: string;
@@ -120,6 +130,11 @@ export function ResultsPage({
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-4 pt-8 pb-16 md:px-10">
       <PageHeader
+        actions={
+          isOwner ? (
+            <VisibilityControl pageId={pageId} visibility={visibility} />
+          ) : undefined
+        }
         breadcrumb="Results"
         description={
           content.summary ? (
@@ -151,7 +166,7 @@ export function ResultsPage({
             The part inside the dashed line was written by an AI agent. It runs
             sealed off: it cannot see your account or send anything anywhere.
           </p>
-          <AgentFrame content={content} pageId={pageId} />
+          <AgentFrame content={content} frameKey={frameKey} pageId={pageId} />
         </section>
       ) : (
         content.groups.map((g, gi) => (

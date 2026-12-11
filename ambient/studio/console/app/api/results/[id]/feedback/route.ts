@@ -7,12 +7,18 @@ import {
 } from "@/lib/db/queries";
 import { parseFeedback, parsePageId } from "@/lib/mcp/results";
 import { tally } from "@/lib/results/feedback";
+import { canOpen } from "@/lib/results/visibility";
 
 type Ctx = { params: Promise<{ id: string }> };
 
+// The page, if there is one and this viewer may open it.
 async function pageFor(ctx: Ctx) {
   const id = parsePageId((await ctx.params).id);
-  return id ? await getResultPage(id) : null;
+  const page = id ? await getResultPage(id) : null;
+  if (!page) {
+    return null;
+  }
+  return canOpen(page, (await currentUser()) ?? null) === "yes" ? page : null;
 }
 
 // GET /api/results/<id>/feedback: how many people gave each verdict on each

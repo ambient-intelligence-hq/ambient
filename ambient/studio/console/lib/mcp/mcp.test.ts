@@ -3,6 +3,8 @@ import { afterEach, test } from "node:test";
 import { framesAllowed, mcpLimits, mcpWindow, refusal } from "./limits";
 import { handleMessage, streamAnswer } from "./protocol";
 import { tally } from "../results/feedback";
+import { frameKey, frameKeyOk } from "../results/frame-key";
+import { canOpen, parseVisibility } from "../results/visibility";
 import {
   askedFromFrame,
   frameDocument,
@@ -965,4 +967,34 @@ test("the frame may load video from where this page's videos are stored", () => 
       "media-src https://studio.test/api/ambient/files/ https://acct.r2.example.com/bucket/;"
     )
   );
+});
+
+// ---- who may open a page ----------------------------------------------------
+test("a page opens for whom its owner chose", () => {
+  const owner = { id: "u1" };
+  const other = { id: "u2" };
+  const admin = { id: "u3", role: "admin" };
+  const page = (visibility: string) => ({ userId: "u1", visibility });
+  assert.equal(canOpen(page("link"), null), "yes");
+  assert.equal(canOpen(page("members"), null), "sign_in");
+  assert.equal(canOpen(page("members"), other), "yes");
+  assert.equal(canOpen(page("private"), null), "sign_in");
+  assert.equal(canOpen(page("private"), other), "no");
+  assert.equal(canOpen(page("private"), owner), "yes");
+  assert.equal(canOpen(page("private"), admin), "yes");
+  // An unknown setting is the tightest one.
+  assert.equal(canOpen(page("public"), other), "no");
+  assert.equal(parseVisibility("link"), "link");
+  assert.equal(parseVisibility("everyone"), null);
+});
+
+test("a frame key opens one page for a short while", () => {
+  const key = frameKey("page-a", "secret", 1000);
+  assert.ok(frameKeyOk("page-a", key, "secret", 2000));
+  assert.ok(!frameKeyOk("page-b", key, "secret", 2000));
+  assert.ok(!frameKeyOk("page-a", key, "other-secret", 2000));
+  assert.ok(!frameKeyOk("page-a", key, "secret", 1000 + 11 * 60 * 1000));
+  assert.ok(!frameKeyOk("page-a", null, "secret", 2000));
+  assert.ok(!frameKeyOk("page-a", "9999999999999.forged", "secret", 2000));
+  assert.ok(!frameKeyOk("page-a", frameKey("page-a", "", 1000), "", 2000));
 });

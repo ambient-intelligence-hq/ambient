@@ -723,7 +723,7 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    description: `Save the moments you picked as a page the person can open in a browser: thumbnails that play on click, under groups you name (by kind, by camera, strong and weak evidence, whatever fits). Returns a link: give it to the person. Anyone with the link can open the page. Pass page_id to replace a page you made earlier instead of making another. At most ${RESULT_LIMITS.groups} groups and ${RESULT_LIMITS.moments} moments.`,
+    description: `Save the moments you picked as a page the person can open in a browser: thumbnails that play on click, under groups you name (by kind, by camera, strong and weak evidence, whatever fits). Returns a link: give it to the person. A new page is private to them; they choose on the page whether to share it, and you cannot. Pass page_id to replace a page you made earlier instead of making another. At most ${RESULT_LIMITS.groups} groups and ${RESULT_LIMITS.moments} moments.`,
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -752,7 +752,7 @@ export const TOOLS: Tool[] = [
         },
         html: {
           description:
-            'Optional: your own HTML, CSS and inline JavaScript for the page body, to lay the results out your way (a chart, a labelling queue, a comparison). It runs in a sealed frame with no network: no external scripts, styles, fonts or fetch. Use `await ambient.moments()` (the moments in groups: id, group, note, label, caption, start, end, thumb, video), `await ambient.pageData()`, `await ambient.feedback(itemId, verdict, comment)` (verdict: a short word such as agree; needs the viewer signed in) and `await ambient.feedbackCounts()`. `<ambient-clip moment="<moment id>">` shows a still that plays on click. Colours: var(--ambient-text), --ambient-text-secondary, --ambient-line, --ambient-panel, --ambient-brand, --ambient-good, --ambient-bad. Without html the Studio lays the groups out itself.',
+            'Optional: your own HTML, CSS and inline JavaScript for the page body, to lay the results out your way (a chart, a labelling queue, a comparison). It runs in a sealed frame with no network: no external scripts, styles, fonts or fetch. Use `await ambient.moments()` (the moments in groups: id, group, note, label, caption, start, end, thumb, video), `await ambient.pageData()`, `await ambient.feedback(itemId, verdict, comment)` (verdict: a short word such as agree; needs the viewer signed in), `await ambient.feedbackCounts()` ({ [itemId]: { [verdict]: number of people } }, for everyone) and `await ambient.myFeedback()` ({ [itemId]: verdict } for the signed-in viewer, empty when signed out). Read both when the page loads, so saved feedback shows again on a later visit. `<ambient-clip moment="<moment id>">` shows a still that plays on click. Colours: var(--ambient-text), --ambient-text-secondary, --ambient-line, --ambient-panel, --ambient-brand, --ambient-good, --ambient-bad. Without html the Studio lays the groups out itself.',
           maxLength: RESULT_LIMITS.html,
           type: "string",
         },
@@ -811,7 +811,7 @@ export const TOOLS: Tool[] = [
         }
         const moments = momentCount(draft.groups);
         return say(
-          `${replaceId ? "Page updated" : "Page saved"}: ${plural(draft.groups.length, "group")}, ${plural(moments, "moment")}.\nLink for the person: ${saved.url}\npage_id: ${saved.id} (pass it as page_id to change this page instead of making another)`,
+          `${replaceId ? "Page updated" : "Page saved"}: ${plural(draft.groups.length, "group")}, ${plural(moments, "moment")}.\nLink for the person: ${saved.url}${replaceId ? "" : "\nThe page is private to them (they open it signed in). They can share it from the page."}\npage_id: ${saved.id} (pass it as page_id to change this page instead of making another)`,
           {
             groups: draft.groups.length,
             moments,
