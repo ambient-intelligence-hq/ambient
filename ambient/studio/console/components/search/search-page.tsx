@@ -2,9 +2,11 @@
 
 import {
   ArrowRightIcon,
+  ChevronDownIcon,
   DownloadIcon,
   Loader2Icon,
   SearchIcon,
+  SlidersHorizontalIcon,
   XIcon,
 } from "lucide-react";
 import Link from "next/link";
@@ -19,10 +21,20 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import useSWR from "swr";
-import { Chip, Eyebrow } from "@/components/ds";
+import { Chip, CornerBox, Eyebrow } from "@/components/ds";
 import { PageHeader } from "@/components/library/page-header";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Select,
   SelectContent,
@@ -39,6 +51,7 @@ import type {
   MetadataFacets,
   Moment,
 } from "@/lib/ambient/index-types";
+import { cn } from "@/lib/utils";
 import { MomentPreview } from "./moment-preview";
 import { ResultCard } from "./result-card";
 import {
@@ -74,7 +87,11 @@ type Params = {
   fold: boolean;
   rerank: boolean;
   k: number;
+  // Search only these videos (a Tables query picked them). Empty: all of them.
+  videos: string[];
 };
+
+const MAX_VIDEOS = 100;
 
 function readParams(sp: URLSearchParams): Params {
   const filter: Record<string, string> = {};
@@ -90,6 +107,10 @@ function readParams(sp: URLSearchParams): Params {
     k: Math.min(50, Math.max(PAGE, Number(sp.get("k")) || PAGE)),
     q: sp.get("q") ?? "",
     rerank: sp.get("rerank") === "1",
+    videos: (sp.get("videos") ?? "")
+      .split(",")
+      .filter(Boolean)
+      .slice(0, MAX_VIDEOS),
   };
 }
 
@@ -113,19 +134,17 @@ function writeParams(p: Params): string {
   if (p.k !== PAGE) {
     sp.set("k", String(p.k));
   }
+  if (p.videos.length) {
+    sp.set("videos", p.videos.join(","));
+  }
   return sp.toString();
 }
 
-// The old engine's listing has no `facets`; build them from the rows.
-function facetsOf(page?: CollectionVideosPage): MetadataFacets {
-  if (!page) {
-    return {};
-  }
-  if (page.facets) {
-    return page.facets;
-  }
+// Facets counted from video rows: for an old engine whose listing has no
+// `facets`, and for a search limited to some videos.
+function facetsOfRows(rows: CollectionVideosPage["data"]): MetadataFacets {
   const counts: Record<string, Map<string, number>> = {};
-  for (const v of page.data) {
+  for (const v of rows) {
     for (const [k, val] of Object.entries(v.metadata ?? {})) {
       if (k === "path" || val === null || typeof val === "object") {
         continue;
@@ -140,13 +159,23 @@ function facetsOf(page?: CollectionVideosPage): MetadataFacets {
       {
         count: [...m.values()].reduce((a, b) => a + b, 0),
         distinct: m.size,
-        values: [...m.entries()]
-          .sort((a, b) => b[1] - a[1])
-          .map(([value, count]) => ({ count, value })),
+        values: [...m.entries()].map(([value, count]) => ({ count, value })),
       },
     ])
   );
 }
+
+function facetsOf(page?: CollectionVideosPage): MetadataFacets {
+  if (!page) {
+    return {};
+  }
+  return page.facets ?? facetsOfRows(page.data);
+}
+
+// Up to this many rows are read to count filter values for a search limited
+// to some videos; a larger collection keeps its whole-collection filters.
+const ROWS_FOR_FACETS = 500;
+const natural = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
 type SearchResult = { moments: Moment[]; pending: number; ms: number };
 
@@ -166,6 +195,7 @@ async function runSearch(
     k: p.k,
     query: p.q,
     rerank: p.rerank,
+    video_ids: p.videos.length ? p.videos : undefined,
   };
   if (p.collection !== ALL) {
     const r = await indexApi.search({ ...base, collection_id: p.collection });
@@ -257,7 +287,26 @@ export function SearchPage() {
       : null,
     indexFetcher
   );
-  const facets = useMemo(() => facetsOf(videos), [videos]);
+  // A search limited to some videos filters by what those videos hold.
+  const limited = Boolean(single && params.videos.length);
+  const { data: rows } = useSWR<CollectionVideosPage>(
+    limited && single
+      ? indexPath(`collections/${encodeURIComponent(single)}/videos`, {
+          limit: ROWS_FOR_FACETS,
+        })
+      : null,
+    indexFetcher
+  );
+  const facets = useMemo(() => {
+    if (limited && rows) {
+      const ids = new Set(params.videos);
+      const mine = rows.data.filter((v) => ids.has(v.video_id));
+      if (mine.length === ids.size) {
+        return facetsOfRows(mine);
+      }
+    }
+    return facetsOf(videos);
+  }, [limited, rows, params.videos, videos]);
   const { data: caps } = useSWR<IndexCapabilities>(
     indexPath("index/capabilities"),
     indexFetcher,
@@ -382,6 +431,22 @@ export function SearchPage() {
   const shared = useMemo(() => sharedMeta(moments), [moments]);
   const sharedKeys = useMemo(() => new Set(shared.map(([k]) => k)), [shared]);
   const allNames = params.collection === ALL ? names : undefined;
+  const busy = result.isLoading || result.isValidating;
+  const summary = [
+    busy ? null : result.data
+      ? `${moments.length} ${moments.length === 1 ? "moment" : "moments"} in ${(result.data.ms / 1000).toFixed(1)} s`
+      : null,
+    current && params.videos.length
+      ? `${params.videos.length} of ${current.counts.files.toLocaleString()} videos searched`
+      : null,
+    current && !params.videos.length
+      ? `${current.counts.indexed.toLocaleString()} of ${current.counts.files.toLocaleString()} videos indexed`
+      : null,
+    params.collection === ALL ? `${collections.length} collections` : null,
+    result.data?.pending ? `${result.data.pending} still indexing` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-4 pt-8 pb-5 md:px-9">
@@ -410,79 +475,92 @@ export function SearchPage() {
         }
       />
 
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-3.5 pb-5 text-[13px]">
-        <span className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
-          {result.isLoading || result.isValidating ? (
-            <span className="inline-flex items-center gap-1.5">
-              <Loader2Icon className="size-3.5 animate-spin" /> Searching…
-            </span>
-          ) : result.data ? (
-            `${moments.length} moments in ${(result.data.ms / 1000).toFixed(1)} s`
+      <CornerBox className="mt-4 mb-24 flex flex-col">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-2 border-line border-b bg-bg-subtle px-3 py-2">
+          {params.videos.length > 0 ? (
+            <button
+              className="flex h-8 items-center gap-1.5 rounded-md border border-brand bg-accent-soft px-2.5 text-[12.5px] hover:bg-panel"
+              onClick={() => setParams({ k: PAGE, videos: [] })}
+              title="A table query picked these videos. Click to search the whole collection."
+              type="button"
+            >
+              {params.videos.length === 1
+                ? "1 video"
+                : `${params.videos.length} videos`}{" "}
+              from a table query
+              <XIcon aria-label="Remove" className="size-3.5" />
+            </button>
           ) : null}
-          {current
-            ? ` · ${current.counts.indexed.toLocaleString()} of ${current.counts.files.toLocaleString()} videos indexed`
-            : params.collection === ALL
-              ? ` · ${collections.length} collections`
-              : ""}
-          {result.data?.pending
-            ? ` · ${result.data.pending} still indexing`
-            : ""}
-        </span>
-        <span className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-1">
-          {canFold ? (
-            <LabeledCheck
-              checked={params.fold}
-              label="One result per episode (fold camera views)"
-              onChange={(fold) => setParams({ fold })}
-            />
-          ) : null}
-          {caps?.rerank.available ? (
-            <LabeledCheck
-              checked={params.rerank}
-              label="Rerank (slower, costs per search)"
-              onChange={(rerank) => setParams({ rerank })}
-            />
-          ) : null}
-          <LabeledCheck
-            checked={showRank}
-            label="Ranking details"
-            onChange={setShowRank}
+          <Filters
+            allMode={params.collection === ALL}
+            facets={facets}
+            filter={params.filter}
+            onChange={(filter) => setParams({ filter, k: PAGE })}
           />
-        </span>
-      </div>
-
-      <div className="flex flex-wrap items-start gap-5 pb-24">
-        <Filters
-          allMode={params.collection === ALL}
-          facets={facets}
-          filter={params.filter}
-          onChange={(filter) => setParams({ filter, k: PAGE })}
-        />
-
-        <section
-          aria-label="Results"
-          className="flex min-w-0 flex-[999_1_380px] flex-col gap-3"
-        >
-          {moments.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              {shared.length > 0 ? (
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                  <Eyebrow className="pr-1">All results</Eyebrow>
-                  {shared.map(([k, v]) => (
-                    <Chip className="max-w-full" dashed key={k} title={v}>
-                      <span className="truncate">
-                        {k.replaceAll("_", " ")}: {v}
-                      </span>
-                    </Chip>
-                  ))}
-                </div>
+          <span className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
+              {busy ? (
+                <span className="inline-flex items-center gap-1.5 pr-1.5">
+                  <Loader2Icon className="size-3.5 animate-spin" /> Searching…
+                </span>
               ) : null}
-              <span className="ml-auto">
-                <ViewSwitch onChange={setView} view={view} />
-              </span>
-            </div>
-          ) : null}
-          <div className="border border-line bg-panel">
+              {summary}
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  aria-label="Search options"
+                  size="icon-sm"
+                  title="Search options"
+                  variant="outline"
+                >
+                  <SlidersHorizontalIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {canFold ? (
+                  <DropdownMenuCheckboxItem
+                    checked={params.fold}
+                    onCheckedChange={(fold) => setParams({ fold })}
+                  >
+                    One result per episode (fold camera views)
+                  </DropdownMenuCheckboxItem>
+                ) : null}
+                {caps?.rerank.available ? (
+                  <DropdownMenuCheckboxItem
+                    checked={params.rerank}
+                    onCheckedChange={(rerank) => setParams({ rerank })}
+                  >
+                    Rerank (slower, costs per search)
+                  </DropdownMenuCheckboxItem>
+                ) : null}
+                <DropdownMenuCheckboxItem
+                  checked={showRank}
+                  onCheckedChange={setShowRank}
+                >
+                  Ranking details
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <ViewSwitch onChange={setView} view={view} />
+          </span>
+        </div>
+
+        {moments.length > 0 && shared.length > 0 ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-line border-b px-3.5 py-2">
+            <Eyebrow className="pr-1">All results</Eyebrow>
+            {shared.map(([k, v]) => (
+              <Chip className="max-w-full" dashed key={k} title={v}>
+                <span className="truncate">
+                  {k.replaceAll("_", " ")}: {v}
+                </span>
+              </Chip>
+            ))}
+          </div>
+        ) : null}
+
+        <div className="flex flex-col lg:flex-row">
+          <section aria-label="Results" className="min-w-0 flex-1">
             {result.error ? (
               <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
                 <p className="font-medium">Search failed</p>
@@ -576,17 +654,21 @@ export function SearchPage() {
                 </p>
               </div>
             )}
-          </div>
-        </section>
+          </section>
 
-        {open ? (
-          <div className="flex min-w-0 flex-[1_1_320px] lg:sticky lg:top-4 lg:max-w-[400px]">
-            <div className="w-full">
-              <MomentPreview moment={open} onOpenMoment={onOpenMoment} />
+          {open ? (
+            <div className="w-full shrink-0 border-line border-t bg-bg-subtle lg:w-[380px] lg:border-t-0 lg:border-l">
+              <div className="lg:sticky lg:top-4">
+                <MomentPreview
+                  embedded
+                  moment={open}
+                  onOpenMoment={onOpenMoment}
+                />
+              </div>
             </div>
-          </div>
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      </CornerBox>
 
       {/* Portalled: SidebarInset has a transform, which would pin a fixed bar
           to the page instead of the window. */}
@@ -690,26 +772,16 @@ function SearchBar({
   );
 }
 
-function LabeledCheck({
-  checked,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  label: string;
-  onChange: (v: boolean) => void;
-}) {
-  return (
-    <label className="flex min-h-10 cursor-pointer items-center gap-2 text-text-secondary">
-      <Checkbox
-        checked={checked}
-        onCheckedChange={(v) => onChange(v === true)}
-      />
-      {label}
-    </label>
+const chipClass = (on: boolean) =>
+  cn(
+    "flex h-8 max-w-[260px] items-center gap-1.5 rounded-md border px-2.5 text-[12.5px] transition-colors",
+    on
+      ? "border-brand bg-accent-soft text-foreground"
+      : "border-line bg-panel text-text-secondary hover:text-foreground"
   );
-}
 
+// The collection's metadata as a row of filter chips: a short list of values
+// opens as a menu, anything longer as a text box.
 function Filters({
   facets,
   filter,
@@ -721,11 +793,17 @@ function Filters({
   allMode: boolean;
   onChange: (f: Record<string, string>) => void;
 }) {
-  const keys = Object.entries(facets).filter(([, f]) => f.distinct > 1);
-  // Nothing to filter by: leave the room to the results.
-  if (!allMode && keys.length === 0) {
-    return null;
+  if (allMode) {
+    return (
+      <span className="text-muted-foreground text-xs">
+        Pick one collection to filter by its metadata.
+      </span>
+    );
   }
+  // A field with one value has nothing to choose, unless it is already set.
+  const keys = Object.entries(facets).filter(
+    ([k, f]) => f.distinct > 1 || k in filter
+  );
   const set = (key: string, value: string | null) => {
     const next = { ...filter };
     if (value) {
@@ -736,57 +814,71 @@ function Filters({
     onChange(next);
   };
   return (
-    <aside
-      aria-label="Filters"
-      className="flex w-full flex-col gap-6 text-[13px] lg:w-48"
-    >
-      {allMode ? (
-        <p className="text-muted-foreground text-xs">
-          Pick one collection to filter by its metadata.
-        </p>
-      ) : (
-        <>
-          {keys.map(([key, f]) =>
-            f.distinct <= MAX_LIST_VALUES ? (
-              <fieldset className="flex min-w-0 flex-col gap-0.5" key={key}>
-                <legend className="pb-2 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
-                  {key.replaceAll("_", " ")}
-                </legend>
-                {f.values.map(({ value, count }) => (
-                  <label
-                    className="flex min-h-8 cursor-pointer items-center gap-2"
-                    key={value}
-                  >
-                    <Checkbox
-                      checked={filter[key] === value}
-                      onCheckedChange={(v) =>
-                        set(key, v === true ? value : null)
-                      }
-                    />
-                    <span className="min-w-0 flex-1 truncate" title={value}>
-                      {value}
-                    </span>
-                    <span className="font-ds-mono text-[11px] text-muted-foreground">
-                      {count}
-                    </span>
-                  </label>
-                ))}
-              </fieldset>
-            ) : (
-              <TextFilter
-                key={key}
-                label={key.replaceAll("_", " ")}
-                onChange={(v) => set(key, v)}
-                value={filter[key] ?? ""}
-              />
-            )
-          )}
-          <p className="text-muted-foreground text-xs">
-            Filters come from the metadata saved on each video.
-          </p>
-        </>
-      )}
-    </aside>
+    <>
+      {keys.map(([key, f]) => {
+        const label = key.replaceAll("_", " ");
+        const chosen = filter[key];
+        const trigger = (
+          <button className={chipClass(Boolean(chosen))} type="button">
+            <span className="shrink-0 capitalize">{label}</span>
+            {chosen ? (
+              <span className="truncate font-medium">{chosen}</span>
+            ) : null}
+            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+        );
+        if (f.distinct > MAX_LIST_VALUES) {
+          return (
+            <Popover key={key}>
+              <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+              <PopoverContent align="start" className="w-64 p-3">
+                <TextFilter
+                  label={label}
+                  onChange={(v) => set(key, v)}
+                  value={chosen ?? ""}
+                />
+              </PopoverContent>
+            </Popover>
+          );
+        }
+        const values = [...f.values].sort((a, b) =>
+          natural.compare(a.value, b.value)
+        );
+        return (
+          <DropdownMenu key={key}>
+            <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="start"
+              className="max-h-80 max-w-[min(90vw,420px)]"
+            >
+              {values.map(({ value, count }) => (
+                <DropdownMenuCheckboxItem
+                  checked={chosen === value}
+                  key={value}
+                  onCheckedChange={(v) => set(key, v ? value : null)}
+                >
+                  <span className="min-w-0 flex-1 truncate" title={value}>
+                    {value}
+                  </span>
+                  <span className="pl-4 font-ds-mono text-[11px] text-muted-foreground">
+                    {count}
+                  </span>
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        );
+      })}
+      {Object.keys(filter).length > 0 ? (
+        <button
+          className="px-1 text-[12.5px] text-muted-foreground hover:text-foreground hover:underline"
+          onClick={() => onChange({})}
+          type="button"
+        >
+          Clear filters
+        </button>
+      ) : null}
+    </>
   );
 }
 
