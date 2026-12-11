@@ -44,11 +44,13 @@ import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
 import type {
   Collection,
   EstimateRequest,
+  ImportMapping,
   ImportPreview,
   IndexCapabilities,
   IndexRecipe,
   Segmenter,
 } from "@/lib/ambient/index-types";
+import { type MappingChoice, MappingReview } from "./mapping-review";
 import { cn } from "@/lib/utils";
 import {
   bucketUri,
@@ -160,6 +162,17 @@ export function NewCollectionPage() {
   const [episodes, setEpisodes] = useState("");
   const [cameras, setCameras] = useState<string[] | null>(null);
   const [tasks, setTasks] = useState<string[] | null>(null);
+  // How many videos to bring in (empty: all of them).
+  const [limit, setLimit] = useState("");
+  // The dataset's mapping: the engine's proposal, the person's edits to it,
+  // and their decision. Nothing is applied until they choose to.
+  const [proposal, setProposal] = useState<ImportPreview | null>(null);
+  const [mapEdit, setMapEdit] = useState<ImportMapping | null>(null);
+  const [mapChoice, setMapChoice] = useState<MappingChoice>("apply");
+  // Folders to import; null is all of them, an empty list none.
+  const [groups, setGroups] = useState<string[] | null>(null);
+  // Splits to import; null is all of them.
+  const [splits, setSplits] = useState<string[] | null>(null);
 
   const [preset, setPreset] = useState<Preset>("actions");
   const [recipe, setRecipe] = useState<IndexRecipe>({});
@@ -186,7 +199,19 @@ export function NewCollectionPage() {
   const links = useMemo(() => youtubeLinks(ytText), [ytText]);
   const episodeList = parseEpisodes(episodes);
   const options = useMemo(() => {
-    const o: { episodes?: number[]; cameras?: string[]; tasks?: string[] } = {};
+    const o: {
+      episodes?: number[];
+      cameras?: string[];
+      tasks?: string[];
+      splits?: string[];
+      groups?: string[];
+    } = {};
+    if (groups?.length) {
+      o.groups = groups;
+    }
+    if (splits) {
+      o.splits = splits;
+    }
     if (episodeList) {
       o.episodes = episodeList;
     }
@@ -197,11 +222,22 @@ export function NewCollectionPage() {
       o.tasks = tasks;
     }
     return Object.keys(o).length ? o : undefined;
-  }, [episodeList, cameras, tasks]);
+  }, [episodeList, cameras, tasks, splits, groups]);
 
   // The listing preview: only when the source itself changes (listing can be slow).
+  const limitN = Math.max(0, Math.floor(Number(limit))) || undefined;
+  const mapping: ImportMapping | undefined =
+    mapChoice === "skip"
+      ? { preset: "files", tables: [], videos: {} }
+      : (mapEdit ?? undefined);
   const listKey = uri
-    ? JSON.stringify({ glob: glob || undefined, options, uri })
+    ? JSON.stringify({
+        glob: glob || undefined,
+        limit: limitN,
+        mapping,
+        options,
+        uri,
+      })
     : null;
   const debouncedListKey = useDebounced(listKey, 600);
   const preview = useSWR<ImportPreview>(
@@ -213,12 +249,34 @@ export function NewCollectionPage() {
       }),
     { revalidateOnFocus: false, shouldRetryOnError: false }
   );
-  // Reset camera/task picks when the source changes.
+  // Reset camera/task picks and the mapping when the source changes.
   useEffect(() => {
     setCameras(null);
     setTasks(null);
     setEpisodes("");
+    setSplits(null);
+    setGroups(null);
+    setProposal(null);
+    setMapEdit(null);
+    setMapChoice("apply");
   }, [uri]);
+  useEffect(() => {
+    if (preview.data?.mapping_source === "proposed") {
+      setProposal(preview.data);
+    }
+  }, [preview.data]);
+  // What the review shows: the edited mapping's preview once it is back, else
+  // the proposal. Declining keeps the proposal on screen to change one's mind.
+  const edited =
+    preview.data?.mapping_source === "given" &&
+    preview.data.mapping?.preset !== "files"
+      ? preview.data
+      : null;
+  const review = mapChoice === "skip" ? proposal : (edited ?? proposal);
+  // A dataset with a mapping to show: the import button then says what it brings.
+  const mapped =
+    Boolean(proposal?.mapping_needs_confirmation) && mapChoice === "apply";
+  const noneChosen = mapped && groups?.length === 0;
 
   // Durations to price: every listed video at the source's average, or the
   // uploads' real durations, or unknown YouTube lengths (the engine assumes 2 min).
@@ -259,7 +317,8 @@ export function NewCollectionPage() {
   const ready =
     count > 0 &&
     (addTo ? Boolean(existing) : name.trim().length > 0) &&
-    !price.isLoading;
+    !price.isLoading &&
+    !noneChosen;
 
   const [busy, setBusy] = useState<null | {
     label: string;
@@ -287,6 +346,12 @@ export function NewCollectionPage() {
             const imp = await indexApi.createImport({
               collection_id: collectionId,
               glob: glob || undefined,
+              limit: limitN,
+              // Only a mapping the person accepted is applied.
+              mapping:
+                mapChoice === "apply"
+                  ? (mapEdit ?? proposal?.mapping)
+                  : undefined,
               // A guard, not a budget: refuse if listing finds far more than shown.
               max_cost_usd:
                 cost === undefined
@@ -335,6 +400,10 @@ export function NewCollectionPage() {
     [
       addTo,
       cost,
+      limitN,
+      mapChoice,
+      mapEdit,
+      proposal,
       files,
       glob,
       links,
@@ -483,6 +552,8 @@ export function NewCollectionPage() {
                 cameras={cameras}
                 episodes={episodes}
                 error={preview.error ? (preview.error as Error).message : null}
+                // The mapping review lists the fields while one is on the table.
+                hideFields={Boolean(review) && mapChoice !== "skip"}
                 loading={preview.isLoading || listKey !== debouncedListKey}
                 preview={preview.data}
                 setCameras={setCameras}
@@ -490,6 +561,41 @@ export function NewCollectionPage() {
                 setTasks={setTasks}
                 tasks={tasks}
               />
+            ) : null}
+            {uri && review && proposal?.mapping && !preview.error ? (
+              <MappingReview
+                base={proposal.mapping}
+                choice={mapChoice}
+                groups={groups}
+                onChange={setMapEdit}
+                onChoice={setMapChoice}
+                onGroups={setGroups}
+                onSplits={setSplits}
+                preview={review}
+                splits={splits}
+              />
+            ) : null}
+            {uri && !proposal?.mapping_needs_confirmation ? (
+              <SplitPicker
+                all={preview.data?.splits ?? review?.splits ?? {}}
+                chosen={splits}
+                onChange={setSplits}
+              />
+            ) : null}
+            {uri && preview.data?.counts.listed ? (
+              <Field
+                className="max-w-48"
+                hint="Empty imports all of them."
+                label="Videos to import"
+              >
+                <input
+                  className={INPUT}
+                  inputMode="numeric"
+                  onChange={(e) => setLimit(e.target.value.replace(/\D/g, ""))}
+                  placeholder="All"
+                  value={limit}
+                />
+              </Field>
             ) : null}
           </Section>
 
@@ -593,7 +699,13 @@ export function NewCollectionPage() {
             disabled={!ready || Boolean(busy)}
             onClick={() => submit(true)}
           >
-            {addTo ? "Add and start indexing" : "Create and start indexing"}
+            {noneChosen
+              ? "Tick a folder to import"
+              : mapped && count
+                ? `${addTo ? "Import" : "Create and import"} ${plural(count, "video")}`
+                : addTo
+                  ? "Add and start indexing"
+                  : "Create and start indexing"}
             <ArrowRightIcon />
           </Button>
           {addTo ? null : (
@@ -821,10 +933,57 @@ function UploadPicker({
   );
 }
 
+// Which of the source's splits to import. Shown only when it has more than one.
+function SplitPicker({
+  all,
+  chosen,
+  onChange,
+}: {
+  all: Record<string, number>;
+  chosen: string[] | null;
+  onChange: (next: string[] | null) => void;
+}) {
+  const names = Object.keys(all);
+  if (names.length < 2) {
+    return null;
+  }
+  const cur = chosen ?? names;
+  return (
+    <fieldset className="flex min-w-0 flex-col gap-1.5">
+      <legend className="pb-1.5 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
+        Splits to import
+      </legend>
+      <div className="flex flex-wrap gap-x-5 gap-y-1">
+        {names.map((n) => (
+          <label className="flex min-h-7 items-center gap-2 text-[13px]" key={n}>
+            <Checkbox
+              checked={cur.includes(n)}
+              onCheckedChange={() => {
+                const next = cur.includes(n)
+                  ? cur.filter((x) => x !== n)
+                  : [...cur, n];
+                // None ticked would import nothing: treat it as all.
+                onChange(
+                  next.length === 0 || next.length === names.length ? null : next
+                );
+              }}
+            />
+            {n}
+            <span className="font-ds-mono text-[11px] text-muted-foreground">
+              {all[n].toLocaleString()}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 function SourcePreview({
   preview,
   loading,
   error,
+  hideFields,
   episodes,
   setEpisodes,
   cameras,
@@ -835,6 +994,7 @@ function SourcePreview({
   preview?: ImportPreview;
   loading: boolean;
   error: string | null;
+  hideFields?: boolean;
   episodes: string;
   setEpisodes: (v: string) => void;
   cameras: string[] | null;
@@ -977,7 +1137,7 @@ function SourcePreview({
         </div>
       ) : null}
 
-      {keys.length ? (
+      {keys.length && !hideFields ? (
         <div className="flex flex-col gap-1.5">
           <span className="font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
             Metadata kept on every video
