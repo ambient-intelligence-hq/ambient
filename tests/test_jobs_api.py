@@ -1,0 +1,243 @@
+"""The /v1/jobs routes and the in-engine job service, against a real Postgres
+when one is reachable (skipped otherwise). No model is called."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import unittest
+import uuid
+from unittest import mock
+
+import httpx
+from fastapi import FastAPI
+
+from ambient.config import settings
+from ambient.jobs.engine import EngineExecutor
+from ambient.jobs.store import JobStore
+from ambient.jobs.worker import work
+from ambient.server import pricing
+from ambient.server.jobs import JobService
+from ambient.server.routes import jobs as jobs_routes
+
+PG = os.environ.get("TEST_DATABASE_URL") or settings.database_url
+FAKE = {"executor": "fake", "fake": {"seconds": 0.02}}
+
+
+class _Files:
+    async def find_files(self, collection_id=None, limit=0, **_):
+        return [{"video_id": f"vid_{i:02d}"} for i in range(12)] if collection_id == "col_1" else []
+
+
+class _Index:
+    async def get_collection(self, ref):
+        return {"id": "col_1", "name": "demo"} if ref in ("col_1", "demo") else None
+
+
+class ApiCase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        try:
+            import asyncpg
+            self.admin = await asyncpg.connect(PG, timeout=2)
+        except Exception as exc:
+            self.skipTest(f"no Postgres: {exc}")
+        self.schema = f"jobs_api_{uuid.uuid4().hex[:10]}"
+        self.app = FastAPI()
+        self.app.include_router(jobs_routes.router)
+        self.app.state.store = _Files()
+        self.app.state.index = _Index()
+        self.svc = JobService(self.app, broker=None, store=JobStore(PG, schema=self.schema))
+        self.app.state.jobs = self.svc
+        with mock.patch.object(settings, "jobs_poll_seconds", 0.2):
+            await self.svc.start()
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://t/v1/jobs",
+                                      headers={"x-api-key": settings.api_key})
+
+    async def asyncTearDown(self) -> None:
+        await self.http.aclose()
+        await self.svc.stop()
+        await self.admin.execute(f'DROP SCHEMA IF EXISTS "{self.schema}" CASCADE')
+        await self.admin.close()
+
+    async def wait(self, run_id: str, until=lambda r: r["status"] == "done", seconds: float = 15) -> dict:
+        for _ in range(int(seconds / 0.1)):
+            run = (await self.http.get(f"/runs/{run_id}")).json()
+            if until(run):
+                return run
+            await asyncio.sleep(0.1)
+        self.fail(f"run did not get there: {run}")
+
+
+class RoutesTest(ApiCase):
+    async def test_needs_the_full_key_and_is_closed_to_the_public_scope(self):
+        self.assertEqual((await self.http.get("/runs", headers={"x-api-key": "wrong"})).status_code, 401)
+        self.assertEqual((await self.http.get("/runs", headers={"x-ambient-scope": "public"})).status_code, 403)
+
+    async def test_recipe_versions(self):
+        r = await self.http.post("/recipes", json={"name": "r", "spec": FAKE})
+        self.assertEqual((r.status_code, r.json()["version"]), (201, 1))
+        self.assertEqual((await self.http.post("/recipes", json={"name": "r", "spec": FAKE})).json()["version"], 1)
+        changed = {**FAKE, "fake": {"seconds": 0.02, "label": "b"}}
+        self.assertEqual((await self.http.post("/recipes", json={"name": "r", "spec": changed})).json()["version"], 2)
+        self.assertEqual((await self.http.get("/recipes/r", params={"version": 1})).json()["spec"]["fake"],
+                         FAKE["fake"])
+        self.assertEqual((await self.http.get("/recipes/nope")).status_code, 404)
+
+    async def test_recipe_is_checked(self):
+        for body in ({"name": "bad name", "spec": FAKE}, {"name": "r", "spec": {"executor": "shell"}},
+                     {"name": "r", "spec": {"executor": "engine"}},
+                     {"name": "r", "spec": {"prompt": "x", "mode": "slow"}}):
+            self.assertEqual((await self.http.post("/recipes", json=body)).status_code, 400, body)
+
+    async def test_sample_from_a_collection_is_fixed(self):
+        r = await self.http.post("/samples", json={"name": "s", "collection_id": "demo", "count": 5, "seed": 3})
+        self.assertEqual((r.status_code, r.json()["count"]), (201, 5))
+        again = await self.http.post("/samples", json={"name": "s2", "collection_id": "demo", "count": 5, "seed": 3})
+        self.assertEqual(again.json()["items"], r.json()["items"])
+        clash = await self.http.post("/samples", json={"name": "s", "collection_id": "demo", "count": 6})
+        self.assertEqual(clash.status_code, 409)
+        self.assertEqual((await self.http.post("/samples", json={"name": "x", "collection_id": "nope"})).status_code, 404)
+        self.assertEqual((await self.http.get("/samples/s")).json()["count"], 5)
+
+    async def test_a_run_is_worked_by_the_engine_and_its_items_can_be_read(self):
+        await self.http.post("/recipes", json={"name": "r", "spec": FAKE})
+        r = await self.http.post("/runs", json={"recipe": "r", "collection_id": "col_1", "concurrency": 3})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual((r.json()["total"], r.json()["warnings"]), (12, ["no budget_usd: this run has no spend limit"]))
+        run = await self.wait(r.json()["id"])
+        self.assertEqual((run["done"], run["failed"]), (12, 0))
+        self.assertAlmostEqual(run["spent"], 0.012)
+        page = (await self.http.get(f"/runs/{run['id']}/items", params={"limit": 5})).json()
+        self.assertEqual((len(page["data"]), page["has_more"], page["last_position"]), (5, True, 4))
+        rest = (await self.http.get(f"/runs/{run['id']}/items", params={"after": 4, "state": "done"})).json()
+        self.assertEqual(len(rest["data"]), 7)
+        self.assertEqual(rest["data"][0]["output"]["item"], "vid_05")
+        self.assertIn(run["id"], [x["id"] for x in (await self.http.get("/runs")).json()["data"]])
+
+    async def test_pause_resume_cancel(self):
+        await self.http.post("/recipes", json={"name": "r", "spec": {**FAKE, "fake": {"seconds": 0.3}}})
+        run = (await self.http.post("/runs", json={"recipe": "r", "collection_id": "col_1", "concurrency": 2})).json()
+        paused = await self.http.post(f"/runs/{run['id']}/pause")
+        self.assertEqual((paused.json()["status"], paused.json()["pause_reason"]), ("paused", "by_hand"))
+        settled = await self.wait(run["id"], lambda r: r["running"] == 0)
+        await asyncio.sleep(0.6)
+        self.assertEqual((await self.http.get(f"/runs/{run['id']}")).json()["done"], settled["done"])
+        self.assertEqual((await self.http.post(f"/runs/{run['id']}/resume")).json()["status"], "running")
+        await self.wait(run["id"], lambda r: r["done"] > settled["done"])
+        self.assertEqual((await self.http.post(f"/runs/{run['id']}/cancel")).json()["status"], "cancelled")
+        self.assertEqual((await self.http.post(f"/runs/{run['id']}/resume")).status_code, 409)
+        self.assertEqual((await self.http.post("/runs/run_nope/pause")).status_code, 404)
+
+    async def test_budget_pause_then_resume_with_a_higher_budget(self):
+        await self.http.post("/recipes", json={"name": "r", "spec": FAKE})
+        run = (await self.http.post("/runs", json={"recipe": "r", "collection_id": "col_1", "concurrency": 2,
+                                                   "budget_usd": 0.004})).json()
+        held = await self.wait(run["id"], lambda r: r["status"] == "paused")
+        self.assertEqual(held["pause_reason"], "budget")
+        await self.http.post(f"/runs/{run['id']}/resume", json={"budget_usd": 1})
+        self.assertEqual((await self.wait(run["id"]))["done"], 12)
+
+    async def test_compare_two_versions(self):
+        await self.http.post("/recipes", json={"name": "r", "spec": FAKE})
+        a = (await self.http.post("/runs", json={"recipe": "r", "collection_id": "col_1"})).json()
+        await self.http.post("/recipes", json={"name": "r", "spec": {**FAKE, "fake": {"seconds": 0.02, "label": "b"}}})
+        b = (await self.http.post("/runs", json={"recipe": "r", "collection_id": "col_1"})).json()
+        await self.wait(a["id"])
+        await self.wait(b["id"])
+        cmp = (await self.http.get(f"/runs/{a['id']}/compare/{b['id']}")).json()
+        self.assertEqual((cmp["shared"], cmp["finished_in_both"], cmp["changed"]), (12, 12, 12))
+        self.assertEqual((cmp["a"]["recipe_version"], cmp["b"]["recipe_version"]), (1, 2))
+
+    async def test_a_run_that_calls_a_model_needs_a_budget_and_a_price(self):
+        spec = {"executor": "engine", "prompt": "what happens?", "model": "nobody/unpriced-model"}
+        await self.http.post("/recipes", json={"name": "e", "spec": spec})
+        body = {"recipe": "e", "items": ["vid_x"]}
+        self.assertIn("budget_usd is required", (await self.http.post("/runs", json=body)).text)
+        r = await self.http.post("/runs", json={**body, "budget_usd": 1})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("has no price", r.text)
+        self.assertEqual((await self.http.post("/runs", json={**body, "concurrency": 999, "budget_usd": 1})).status_code, 400)
+        self.assertEqual((await self.http.post("/runs", json={"recipe": "e"})).status_code, 400)
+
+
+class HoldTest(ApiCase):
+    """The engine refusing runs (daily spend cap) pauses the job without using up attempts."""
+
+    async def asyncSetUp(self) -> None:
+        # The service's own loop stays off: the test drives the run itself.
+        with mock.patch.object(settings, "jobs_worker", False):
+            await super().asyncSetUp()
+
+    async def test_spend_cap_holds_the_run_and_it_starts_again_when_runs_are_allowed(self):
+        state = {"refuse": True, "sessions": 0}
+
+        def engine(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path.endswith("/agents"):
+                return httpx.Response(200, json={"id": "agt_1"})
+            if path.endswith("/sessions"):
+                if state["refuse"]:
+                    return httpx.Response(429, json={"detail": {"error": {
+                        "code": "daily_spend_cap_reached", "message": "cap reached"}}})
+                state["sessions"] += 1
+                return httpx.Response(201, json={"id": f"ses_{state['sessions']}"})
+            if request.method == "POST":
+                return httpx.Response(200, json={})
+            return httpx.Response(200, json={"last_seq": 2, "data": [
+                {"type": "agent.message", "content": [{"type": "text", "text": json.dumps({"answer": "yes"})}]},
+                {"type": "session.status_idle", "stop_reason": "end_turn", "usage": {"cost": 0.01}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(engine), base_url="http://engine/v1")
+        store = self.svc.store
+        spec = {"executor": "engine", "prompt": "q", "output_schema": {"type": "object", "required": ["answer"]}}
+        version = await store.save_recipe("e", spec)
+        run = await store.create_run("e", version, ["v1", "v2", "v3"], concurrency=2, budget_usd=1)
+        self.assertEqual(await work(store, run, executor=EngineExecutor(client), poll_seconds=0.01), "paused")
+        p = await store.progress(run)
+        self.assertEqual((p["status"], p["pause_reason"], p["pending"], p["failed"]), ("paused", "spend_cap", 3, 0))
+        self.assertTrue(all(i["attempts"] == 0 for i in await store.list_items(run)))
+
+        state["refuse"] = False
+        # No Redis here, so the engine reports runs as allowed: the service resumes the run.
+        with mock.patch.object(JobService, "_work", lambda self, r: asyncio.sleep(0)):
+            await self.svc.tick()
+        self.assertEqual((await store.get_run(run))["status"], "running")
+        self.assertEqual(await work(store, run, executor=EngineExecutor(client), poll_seconds=0.01), "done")
+        p = await store.progress(run)
+        self.assertEqual(p["done"], 3)
+        self.assertAlmostEqual(p["spent"], 0.03)
+        self.assertEqual((await store.list_items(run))[0]["output"]["answer"], "yes")
+        await client.aclose()
+
+
+class ReservedSlotsTest(unittest.IsolatedAsyncioTestCase):
+    async def test_jobs_leave_run_slots_free_for_people(self):
+        svc = JobService(app=None, broker=None, store=object())
+        with mock.patch("ambient.server.jobs.concurrency.running", mock.AsyncMock(return_value=3)):
+            with mock.patch.object(settings, "max_concurrent_runs", 0):
+                self.assertTrue(await svc.may_claim())
+            with mock.patch.object(settings, "max_concurrent_runs", 4), \
+                    mock.patch.object(settings, "jobs_reserved_run_slots", 1):
+                self.assertFalse(await svc.may_claim())
+            with mock.patch.object(settings, "max_concurrent_runs", 5), \
+                    mock.patch.object(settings, "jobs_reserved_run_slots", 1):
+                self.assertTrue(await svc.may_claim())
+
+
+class ModelPricesTest(unittest.TestCase):
+    def tearDown(self) -> None:
+        pricing._overrides.cache_clear()
+
+    def test_a_price_given_in_settings_is_used_for_a_model_the_catalogue_lacks(self):
+        usage = {"input_tokens": 1_000_000, "output_tokens": 500_000}
+        self.assertEqual(pricing.estimate_cost("nobody/unpriced-model", usage), 0.0)
+        self.assertFalse(pricing.is_priced("nobody/unpriced-model"))
+        pricing._overrides.cache_clear()
+        prices = json.dumps({"nobody/unpriced-model": {"input_per_mtok": 0.4, "output_per_mtok": 1.2}})
+        with mock.patch.object(settings, "model_prices", prices):
+            self.assertAlmostEqual(pricing.estimate_cost("nobody/unpriced-model", usage), 1.0)
+            self.assertTrue(pricing.is_priced("nobody/unpriced-model"))
+
+
+if __name__ == "__main__":
+    unittest.main()
