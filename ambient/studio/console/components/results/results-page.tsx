@@ -136,6 +136,8 @@ export function ResultsPage({
           ) : undefined
         }
         breadcrumb="Results"
+        // The sharing control sits at the top right, level with the eyebrow.
+        className={isOwner ? "items-start" : undefined}
         description={
           content.summary ? (
             <span className="whitespace-pre-line">{content.summary}</span>

@@ -9,8 +9,8 @@ export const NEW_PAGE_VISIBILITY: Visibility = "private";
 
 export const VISIBILITY_LABELS: Record<Visibility, string> = {
   link: "Anyone with the link",
-  members: "Signed-in people with the link",
-  private: "Only me",
+  members: "Signed-in people",
+  private: "Only you",
 };
 
 export const parseVisibility = (v: unknown): Visibility | null =>

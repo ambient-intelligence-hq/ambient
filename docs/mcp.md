@@ -129,7 +129,7 @@ replaces that page, so the link stays the same while the agent refines it.
 - Only moments in public collections can be saved, whatever the token may see;
   if one is not, nothing is saved and the agent is told which.
 - The person whose agent saved a page chooses who can open it, on the page
-  itself: only them, signed-in people who have the link, or anyone who has the
+  itself, from a menu at the top right: only them, signed-in people who have the link, or anyone who has the
   link. A new page starts as only them. The agent cannot change this, and
   replacing a page keeps its setting. Pages saved before this setting existed
   stay open to anyone with the link.
