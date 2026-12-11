@@ -252,6 +252,8 @@ replaced by `_` (`next.reward` becomes `next_reward`). Join `episodes` and
 | `GET` | `/v1/collections/{id}/tables` | The tables: columns, types, row counts, a note and two sample rows each. Read this before writing SQL. |
 | `POST` | `/v1/collections/{id}/tables/query` | Body `{"sql": "...", "max_rows": 100}`. Returns `{"columns", "rows", "truncated"}`. |
 | `POST` | `/v1/collections/{id}/tables/rebuild` | Build the tables again from the collection's videos and datasets. |
+| `GET` | `/v1/collections/{id}/tables/files` | Each table as a Parquet file: `table`, `file`, `rows`, `size_bytes`, `columns` and a note. `needs_rebuild` is true for tables built before these files were written. |
+| `GET` | `/v1/collections/{id}/tables/files/{file}` | One of those files. Answers byte-range requests. |
 
 ```json
 {"sql": "SELECT v.video_id, round(min(f.t), 1) AS t FROM frames f JOIN videos v USING (dataset, episode_index) WHERE f.next_reward > 0.9 GROUP BY ALL"}
@@ -265,7 +267,13 @@ The SQL dialect is DuckDB's. A query is stopped after `TABLES_QUERY_TIMEOUT_S`
 (`408 timeout`), returns at most `TABLES_MAX_ROWS` rows, and cannot read files,
 reach the network or change anything. Errors in the SQL come back as
 `400 query_failed` with DuckDB's message; `404 no_tables` means the collection
-has none yet. These routes are not available to the public scope.
+has none yet.
+
+The two `files` routes are for readers that run the SQL themselves: the Studio's
+Tables tab loads them into DuckDB in the browser, so its queries never reach the
+engine. They follow the collection's visibility, so the public scope can read
+them for a public collection. The other three routes are not available to the
+public scope.
 
 ### Sessions (extended)
 

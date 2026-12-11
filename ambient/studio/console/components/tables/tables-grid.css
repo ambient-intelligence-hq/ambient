@@ -1,0 +1,24 @@
+/* The Tables tab's data grid, in the Studio's table look (loaded after the grid's own styles): row hairlines only,
+   quiet headers, and the accent for the selected cell. */
+.tables-grid .rdg-cell {
+  border-inline-end: none;
+  box-shadow: none;
+  padding-inline: 12px;
+}
+.tables-grid .rdg-header-row .rdg-cell {
+  border-block-end: 1px solid var(--ds-color-line-strong);
+  font-weight: 400;
+}
+.tables-grid .rdg-cell-frozen {
+  border-inline-end: 1px solid var(--ds-color-line);
+}
+.tables-grid .rdg-row:last-child .rdg-cell {
+  border-block-end-color: transparent;
+}
+.tables-grid .rdg-cell[aria-selected="true"] {
+  outline: 1.5px solid var(--ds-brand-accent);
+  outline-offset: -1.5px;
+}
+.tables-grid .tables-grid-row-selected .rdg-cell {
+  background-color: var(--ds-color-wash);
+}

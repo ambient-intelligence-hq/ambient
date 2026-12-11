@@ -16,6 +16,8 @@ const MEMBER_ROUTES: Record<string, RegExp[]> = {
     /^collections$/,
     new RegExp(`^collections/${ID}$`),
     new RegExp(`^collections/${ID}/videos$`),
+    new RegExp(`^collections/${ID}/tables/files$`),
+    new RegExp(`^collections/${ID}/tables/files/${ID}$`),
     /^moments$/,
     new RegExp(`^files/${ID}/segments$`),
     new RegExp(`^files/${ID}/transcript$`),
@@ -24,7 +26,9 @@ const MEMBER_ROUTES: Record<string, RegExp[]> = {
 };
 
 export function roleNeeded(method: string, path: string): Role {
-  return (MEMBER_ROUTES[method] ?? []).some((re) => re.test(path))
+  // HEAD is GET without the body (DuckDB asks a table file's size that way).
+  const routes = MEMBER_ROUTES[method === "HEAD" ? "GET" : method] ?? [];
+  return routes.some((re) => re.test(path))
     ? "member"
     : "admin";
 }

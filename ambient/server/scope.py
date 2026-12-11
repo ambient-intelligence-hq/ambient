@@ -26,6 +26,8 @@ _ALLOWED = {
     ("GET", "/v1/collections"),
     ("GET", "/v1/collections/{collection_id}"),
     ("GET", "/v1/collections/{collection_id}/videos"),
+    ("GET", "/v1/collections/{collection_id}/tables/files"),
+    ("GET", "/v1/collections/{collection_id}/tables/files/{name}"),
     ("GET", "/v1/moments"),
     ("GET", "/v1/moments/frames"),
     ("GET", "/v1/files"),

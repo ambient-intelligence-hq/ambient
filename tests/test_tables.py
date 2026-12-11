@@ -152,7 +152,10 @@ class TestService(Base):
         col = await self.index.get_collection("col_t")
         self.assertEqual(col["tables_sources"], [f"lerobot://{self.root}"])
         self.assertEqual(col["tables"]["build_id"], second["build_id"])
-        self.assertEqual(os.listdir(os.path.join(settings.tables_folder, "col_t")), [f"{second['build_id']}.duckdb"])
+        self.assertEqual(sorted(os.listdir(os.path.join(settings.tables_folder, "col_t"))),
+                         [second["build_id"], f"{second['build_id']}.duckdb"])
+        self.assertEqual(sorted(os.listdir(os.path.join(settings.tables_folder, "col_t", second["build_id"]))),
+                         ["episodes.parquet", "frames.parquet", "videos.parquet"])
         out = await server_tables.query(col, "SELECT count(*) FROM episodes")
         self.assertEqual(out["rows"], [[2]])
         await server_tables.remove(col)
@@ -171,6 +174,44 @@ class TestService(Base):
         bad = c.post("/v1/collections/col_t/tables/query", json={"sql": "SELECT nope FROM videos"})
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(c.post("/v1/collections/col_t/tables/query", json={}).status_code, 400)
+
+    def test_table_files(self):
+        c = self.client
+        self.assertEqual(c.get("/v1/collections/col_t/tables/files").status_code, 404)
+        c.post("/v1/collections/col_t/tables/rebuild")
+        got = c.get("/v1/collections/col_t/tables/files").json()
+        self.assertFalse(got["needs_rebuild"])
+        (videos,) = got["data"]
+        self.assertEqual((videos["table"], videos["file"], videos["rows"]), ("videos", "videos.parquet", 2))
+        self.assertIn({"name": "video_id", "type": "VARCHAR"}, videos["columns"])
+        self.assertNotIn("key", videos)
+        whole = c.get("/v1/collections/col_t/tables/files/videos.parquet")
+        self.assertEqual(whole.status_code, 200)
+        self.assertEqual(whole.content[:4], b"PAR1")
+        self.assertEqual(len(whole.content), videos["size_bytes"])
+        part = c.get("/v1/collections/col_t/tables/files/videos.parquet", headers={"range": "bytes=0-3"})
+        self.assertEqual((part.status_code, part.content), (206, b"PAR1"))
+        for name in ("nope.parquet", "..%2F..%2Fetc%2Fpasswd", "videos.duckdb"):
+            self.assertEqual(c.get(f"/v1/collections/col_t/tables/files/{name}").status_code, 404, name)
+
+    async def test_a_build_without_files_asks_for_a_rebuild(self):
+        await server_tables.rebuild(self.index, self.store, "col_t")
+        col = await self.index.get_collection("col_t")
+        del col["tables"]["files"]
+        await self.index.put_collection(col)
+        got = self.client.get("/v1/collections/col_t/tables/files").json()
+        self.assertEqual((got["needs_rebuild"], got["data"]), (True, []))
+
+    def test_public_scope_reads_files_of_public_collections_only(self):
+        c = self.client
+        self.store.rows.append({**_videos()[0], "video_id": "vid_open", "collection_id": "col_open"})
+        c.post("/v1/collections/col_open/tables/rebuild")
+        c.post("/v1/collections/col_t/tables/rebuild")
+        self.assertEqual(c.get("/v1/collections/col_open/tables/files", headers=PUBLIC).status_code, 200)
+        self.assertEqual(c.get("/v1/collections/col_open/tables/files/videos.parquet", headers=PUBLIC).status_code, 200)
+        self.assertIn(c.get("/v1/collections/col_t/tables/files", headers=PUBLIC).status_code, (403, 404))
+        self.assertIn(c.get("/v1/collections/col_t/tables/files/videos.parquet", headers=PUBLIC).status_code,
+                      (403, 404))
 
     def test_public_scope_cannot_use_tables(self):
         c = self.client
