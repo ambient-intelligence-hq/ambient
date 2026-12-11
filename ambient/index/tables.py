@@ -176,6 +176,33 @@ def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles]) -> li
     return list(notes)
 
 
+def export_parquet(db_path: str, out_dir: str) -> list[dict]:
+    """Write every table of a tables file as ``<out_dir>/<table>.parquet``, for
+    readers that take Parquet (a browser). Returns one entry per table: ``table``,
+    ``file``, ``rows``, ``size_bytes``, ``columns`` (name and type) and ``note``."""
+    import duckdb
+    os.makedirs(out_dir, exist_ok=True)
+    db = duckdb.connect(db_path, read_only=True)
+    try:
+        names = [r[0] for r in db.execute("SELECT table_name FROM information_schema.tables "
+                                          "WHERE table_schema = 'main' ORDER BY table_name").fetchall()]
+        notes = dict(db.execute("SELECT table_name, note FROM _about").fetchall()) if "_about" in names else {}
+        out = []
+        for name in [n for n in notes if n in names] + [n for n in names if n not in notes and n != "_about"]:
+            file = f"{name}.parquet"
+            path = os.path.join(out_dir, file).replace("'", "''")
+            # Small row groups, so a reader that fetches byte ranges can skip most of a large table.
+            db.execute(f'COPY "{name}" TO \'{path}\' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 20000)')
+            out.append({"table": name, "file": file, "note": notes.get(name),
+                        "rows": db.execute(f'SELECT count(*) FROM "{name}"').fetchall()[0][0],
+                        "size_bytes": os.path.getsize(os.path.join(out_dir, file)),
+                        "columns": [{"name": r[0], "type": r[1]}
+                                    for r in db.execute(f'DESCRIBE "{name}"').fetchall()]})
+        return out
+    finally:
+        db.close()
+
+
 def run(db_path: str, op: str, sql: Optional[str] = None, *, max_rows: int = 500, timeout_s: float = 5.0,
         memory_mb: int = 256) -> dict:
     """Run one request in the worker process. Blocking."""

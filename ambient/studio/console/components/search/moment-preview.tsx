@@ -3,7 +3,7 @@
 import { ExternalLinkIcon, RepeatIcon } from "lucide-react";
 import { useMemo, useRef } from "react";
 import useSWR from "swr";
-import { Chip, CornerBox, Eyebrow } from "@/components/ds";
+import { CornerBox, Eyebrow } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { indexFetcher, indexPath } from "@/lib/ambient/index-client";
@@ -28,9 +28,12 @@ import {
 export function MomentPreview({
   moment: m,
   onOpenMoment,
+  embedded = false,
 }: {
   moment: Moment;
   onOpenMoment: (momentId: string) => void;
+  // Inside another panel (the search page): no box of its own.
+  embedded?: boolean;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   useClipLoop(ref, m.start, m.end);
@@ -60,13 +63,17 @@ export function MomentPreview({
   }, [segments, m.start, m.end]);
   const also = m.why.also ?? [];
   const md = m.metadata;
+  const Box = embedded ? "div" : CornerBox;
 
   return (
-    <CornerBox
+    <Box
       aria-label="Selected moment"
-      className="flex flex-col gap-4 border-line-strong p-3.5"
+      className={cn(
+        "flex flex-col gap-4 p-3.5",
+        embedded ? "" : "border-line-strong"
+      )}
       role="complementary"
-      ticks="top"
+      {...(embedded ? {} : { ticks: "top" as const })}
     >
       <video
         className="aspect-[4/3] w-full rounded-sm bg-media object-contain"
@@ -159,13 +166,23 @@ export function MomentPreview({
         </ol>
       ) : null}
 
-      <div className="flex flex-wrap gap-1.5">
-        {visibleMeta(md).map(([k, v]) => (
-          <Chip key={k}>
-            {k}: {String(v)}
-          </Chip>
-        ))}
-      </div>
+      {visibleMeta(md).length > 0 ? (
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 border-line border-t pt-3 text-[12.5px]">
+          {visibleMeta(md).map(([k, v]) => (
+            <div className="contents" key={k}>
+              <dt className="font-ds-mono text-[11px] text-muted-foreground leading-5">
+                {k}
+              </dt>
+              <dd
+                className="line-clamp-2 break-words text-text-secondary leading-5"
+                title={String(v)}
+              >
+                {String(v)}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         {also.map((id) => {
@@ -188,6 +205,6 @@ export function MomentPreview({
           </a>
         </Button>
       </div>
-    </CornerBox>
+    </Box>
   );
 }

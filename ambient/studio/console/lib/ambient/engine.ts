@@ -452,6 +452,23 @@ export async function proxyContent(
   });
 }
 
+// One of a collection's tables as a Parquet file, with Range passthrough (the
+// Tables tab reads these from the browser).
+export function proxyTableFile(
+  collectionId: string,
+  file: string,
+  range: string | null,
+  scope?: EngineScope
+): Promise<Response> {
+  return fetch(
+    `${ENGINE_URL}/v1/collections/${seg(collectionId)}/tables/files/${seg(file)}`,
+    {
+      headers: headers({ ...(range ? { range } : {}), ...scoped(scope) }),
+      cache: "no-store",
+    }
+  );
+}
+
 // A video's still image (its poster, or the frame at `t` seconds). The engine
 // answers with the image, or a redirect to object storage that is passed on.
 export function proxyThumbnail(

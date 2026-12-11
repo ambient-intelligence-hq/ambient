@@ -4,6 +4,10 @@ The file lives under ``TABLES_FOLDER/<collection_id>/<build_id>.duckdb`` and,
 when a bucket is configured, under ``tables/<collection_id>/<build_id>.duckdb``
 there. The collection record points at the current build; any worker that does
 not have the file downloads it before the first query.
+
+Next to it, each table is also written as Parquet
+(``<build_id>/<table>.parquet``, same place in the bucket): the copy a browser
+reads to run queries on its own, so no SQL from it reaches this server.
 """
 from __future__ import annotations
 
@@ -24,6 +28,10 @@ KEY_PREFIX = "tables"
 
 def _local(collection_id: str, build_id: str) -> str:
     return os.path.join(settings.tables_folder, collection_id, f"{build_id}.duckdb")
+
+
+def _files_dir(collection_id: str, build_id: str) -> str:
+    return os.path.join(settings.tables_folder, collection_id, build_id)
 
 
 def _bucket():
@@ -64,11 +72,16 @@ def _download(key: str, dest: str) -> None:
 def _prune(collection_id: str, keep: str) -> None:
     folder = os.path.join(settings.tables_folder, collection_id)
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
-        if name != f"{keep}.duckdb":
-            try:
-                os.remove(os.path.join(folder, name))
-            except OSError:
-                pass
+        if name in (f"{keep}.duckdb", keep):
+            continue
+        path = os.path.join(folder, name)
+        if os.path.isdir(path):
+            shutil.rmtree(path, True)
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 async def add_source(index, collection_id: str, uri: str) -> None:
@@ -104,16 +117,25 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
     path = _local(collection_id, build_id)
     names = await asyncio.to_thread(tables.build, path, videos, datasets)
     key = await asyncio.to_thread(_upload, path, f"{KEY_PREFIX}/{collection_id}/{build_id}.duckdb")
+    files = await asyncio.to_thread(tables.export_parquet, path, _files_dir(collection_id, build_id))
+    for f in files:
+        f["key"] = await asyncio.to_thread(_upload, os.path.join(_files_dir(collection_id, build_id), f["file"]),
+                                           f"{KEY_PREFIX}/{collection_id}/{build_id}/{f['file']}")
     entry = {"build_id": build_id, "key": key, "size_bytes": os.path.getsize(path), "built_at": now(),
-             "tables": names}
+             "tables": names, "files": files}
     rec = await index.get_collection(collection_id) or rec     # it may have changed meanwhile
     old = rec.get("tables") or {}
     rec["tables"] = entry
     await index.put_collection(rec)
     await asyncio.to_thread(_prune, collection_id, build_id)
-    if old.get("key") and old.get("key") != key:
-        await asyncio.to_thread(_delete_key, old["key"])
+    for stale in _keys(old):
+        if stale not in _keys(entry):
+            await asyncio.to_thread(_delete_key, stale)
     return entry
+
+
+def _keys(entry: dict) -> list[str]:
+    return [k for k in [entry.get("key"), *(f.get("key") for f in entry.get("files") or [])] if k]
 
 
 def _delete_key(key: str) -> None:
@@ -129,8 +151,7 @@ def _delete_key(key: str) -> None:
 async def remove(collection: dict) -> None:
     """Delete a collection's tables file everywhere."""
     await asyncio.to_thread(shutil.rmtree, os.path.join(settings.tables_folder, collection["id"]), True)
-    key = (collection.get("tables") or {}).get("key")
-    if key:
+    for key in _keys(collection.get("tables") or {}):
         await asyncio.to_thread(_delete_key, key)
 
 
@@ -148,6 +169,36 @@ async def _path(collection: dict) -> str:
             log.warning("tables: could not fetch %s: %s", entry["key"], exc)
             raise tables.TablesError("no_tables", "this collection's tables need to be rebuilt")
         await asyncio.to_thread(_prune, collection["id"], entry["build_id"])
+    return path
+
+
+def files(collection: dict) -> Optional[list[dict]]:
+    """The Parquet copies of the current build's tables, or None when this
+    build has none (it was made before they were written: rebuild it)."""
+    entry = collection.get("tables") or {}
+    if not entry.get("build_id"):
+        raise tables.TablesError("no_tables", "this collection has no tables yet")
+    if entry.get("files") is None:
+        return None
+    return [{k: v for k, v in f.items() if k != "key"} for f in entry["files"]]
+
+
+async def file_path(collection: dict, name: str) -> str:
+    """Local path of one table's Parquet file, fetched from the bucket if this
+    host does not have it."""
+    entry = collection.get("tables") or {}
+    f = next((f for f in entry.get("files") or [] if f["file"] == name), None)
+    if f is None:
+        raise tables.TablesError("no_tables", f"no table file named {name}")
+    path = os.path.join(_files_dir(collection["id"], entry["build_id"]), f["file"])
+    if not os.path.exists(path):
+        try:
+            if not f.get("key"):
+                raise FileNotFoundError(name)
+            await asyncio.to_thread(_download, f["key"], path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tables: could not fetch %s: %s", f.get("key") or name, exc)
+            raise tables.TablesError("no_tables", "this collection's tables need to be rebuilt")
     return path
 
 
