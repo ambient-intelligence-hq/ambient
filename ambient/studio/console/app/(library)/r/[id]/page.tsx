@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import { ResultsPage } from "@/components/results/results-page";
+import { currentUser } from "@/lib/auth-guard";
 import { getResultPage } from "@/lib/db/queries";
 import { parsePageId } from "@/lib/mcp/results";
+import { frameKey } from "@/lib/results/frame-key";
+import { canOpen, parseVisibility } from "@/lib/results/visibility";
 
 // Opened by link only: kept out of search engines.
 export const metadata: Metadata = {
@@ -28,11 +32,48 @@ async function Body({ params }: { params: Promise<{ id: string }> }) {
   if (!row) {
     notFound();
   }
+  const user = (await currentUser()) ?? null;
+  const open = canOpen(row, user);
+  // Someone the page is not shared with learns nothing about it, not even
+  // that it exists.
+  if (open === "no") {
+    notFound();
+  }
+  if (open === "sign_in") {
+    return (
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-4 px-4 pt-24 pb-16 md:px-10">
+        <h1 className="font-medium text-2xl tracking-[-0.02em]">
+          Sign in to open this page
+        </h1>
+        <p className="text-sm text-text-secondary leading-relaxed">
+          If there is a results page at this link, it is not shared with
+          everyone. Sign in to see whether it is shared with you.
+        </p>
+        <Link
+          className="font-medium text-brand-text text-sm hover:underline"
+          href={`/login?next=${encodeURIComponent(`/r/${row.id}`)}`}
+        >
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+  const visibility = parseVisibility(row.visibility) ?? "private";
   return (
     <ResultsPage
       content={row.content}
+      // The frame is asked for without the viewer's sign-in, so it gets a
+      // short-lived key from here, where the viewer was checked.
+      frameKey={
+        row.content.page
+          ? frameKey(row.id, process.env.AUTH_SECRET ?? "")
+          : undefined
+      }
+      isOwner={user?.id === row.userId}
+      pageId={row.id}
       title={row.title}
       updatedAt={row.updatedAt.toISOString()}
+      visibility={visibility}
     />
   );
 }

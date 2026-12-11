@@ -61,6 +61,7 @@ curl -s https://<your-studio>/api/mcp \
 | `inspect_moment` | Asks a vision model a question about one moment (runs a model) |
 | `analyze_video` | Hands a question to the Ambient agent for one video or a collection (runs a model) |
 | `share_results` | Saves the moments the agent picked, under groups it names, as a page in the Studio and returns its link. See [Results pages](#results-pages) |
+| `read_feedback` | What people said on a page the agent made: counts for each item and comments, without names |
 | `report_result` | The agent's final answer and whether it found what it needed; logged only |
 
 There is no tool that uploads or indexes video. `share_results` is the only
@@ -127,12 +128,55 @@ replaces that page, so the link stays the same while the agent refines it.
 - A page holds at most 20 groups and 200 moments.
 - Only moments in public collections can be saved, whatever the token may see;
   if one is not, nothing is saved and the agent is told which.
-- The link is the only way to the page: the id is random, and the page is not
-  listed anywhere or offered to search engines. Anyone who has the link can
-  open it without signing in when `STUDIO_PUBLIC_BROWSE=1`; otherwise they sign
-  in first. The videos are served under the usual rules either way, so a moment
-  stops playing if its collection is made private.
-- Everything the agent wrote is shown as plain text.
+- The person whose agent saved a page chooses who can open it, on the page
+  itself, from a menu at the top right: only them, signed-in people who have the link, or anyone who has the
+  link. A new page starts as only them. The agent cannot change this, and
+  replacing a page keeps its setting. Pages saved before this setting existed
+  stay open to anyone with the link.
+- The link stays the same whatever the setting. The id is random, and the
+  page is not listed anywhere or offered to search engines. Opening a page
+  without signing in also needs `STUDIO_PUBLIC_BROWSE=1`. The videos are
+  served under the usual rules, so a moment stops playing if its collection
+  is made private.
+- Everything the agent wrote is shown as plain text, unless it sends its own
+  page (below).
+
+### Pages the agent lays out itself
+
+An agent can also send `html` (its own HTML, CSS and inline JavaScript, up to
+200,000 characters) and `data` (any JSON, up to 100,000 characters) with
+`share_results`. The Studio then shows the agent's page in place of its own
+layout, inside a frame, under the Studio's header and the note that an agent
+wrote it. This is for layouts the Studio has no view for: a chart that filters
+the moments, a queue to label one clip at a time, two answers side by side.
+
+The page runs with nothing but what the Studio hands it:
+
+- It has no address of its own on the site: no cookies, no storage, and no way
+  to read the Studio page around it.
+- It loads nothing from the network except still images and video of the
+  page's moments. External scripts, styles, fonts, `fetch`, forms and pop-ups
+  do not work, and the frame cannot be sent to another site.
+- What it needs, it asks the Studio for:
+
+| In the page | Gives |
+|---|---|
+| `await ambient.moments()` | The page's moments: `id`, `group`, `note`, `label`, `caption`, `start`, `end`, `thumb`, `video` |
+| `await ambient.pageData()` | The `data` the agent sent |
+| `await ambient.feedback(itemId, verdict, comment)` | Saves what the viewer says about an item. `verdict` is a short word the page picks (`agree`, `fail`); the viewer must be signed in |
+| `await ambient.feedbackCounts()` | `{ [itemId]: { [verdict]: n } }`: how many people gave each verdict on each item |
+| `await ambient.myFeedback()` | `{ [itemId]: verdict }`: what the signed-in viewer said; empty when signed out. Read both on load so saved feedback shows on a later visit |
+| `<ambient-clip moment="<moment id>">` | A still of the moment that plays it as a loop on click |
+
+The Studio's colours are there as CSS variables that follow light and dark:
+`--ambient-bg`, `--ambient-text`, `--ambient-text-secondary`, `--ambient-line`,
+`--ambient-panel`, `--ambient-brand`, `--ambient-good`, `--ambient-bad`.
+
+A page shows what was saved with it. It cannot search the index while someone
+is viewing it; to change what it shows, the agent calls `share_results` again
+with the `page_id`. One person's feedback on an item replaces what they said
+before, and deleting a page deletes its feedback. `read_feedback(page_id)`
+returns the counts and comments for the agent's own pages.
 - A person sees and deletes their pages on the Connect page; an admin can
   delete anyone's. Deleting a page ends its link.
 - Links use `STUDIO_PUBLIC_URL` when it is set, otherwise the address the

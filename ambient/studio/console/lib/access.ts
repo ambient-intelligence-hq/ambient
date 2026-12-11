@@ -104,7 +104,9 @@ export function isVisitorPage(pathname: string): boolean {
     return true;
   }
   // A collection, and the picture shown when its link is shared.
-  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(pathname);
+  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(
+    pathname
+  );
   return collection !== null && collection[1] !== "new";
 }
 
