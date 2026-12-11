@@ -353,6 +353,9 @@ class MappedConnector(Connector):
         want = set((options or {}).get("splits") or [])
         if want:
             videos = [v for v in videos if v[1].get("split") in want]
+        groups = set((options or {}).get("groups") or [])
+        if groups:
+            videos = [v for v in videos if v[1].get("group") in groups]
         if limit and limit < len(videos):
             # A limit takes videos spread evenly over the source, not the first
             # few, so a small import still covers its folders and labels.

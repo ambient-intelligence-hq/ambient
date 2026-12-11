@@ -1,337 +1,449 @@
 "use client";
 
-import { AlertCircleIcon, CheckIcon } from "lucide-react";
-import { Chip, Eyebrow, StatusPill } from "@/components/ds";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { useState } from "react";
+import { Eyebrow, StatusPill } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import type {
   ImportMapping,
   ImportPreview,
-  MappingTable,
-  MappingTableReport,
+  MappingGroup,
 } from "@/lib/ambient/index-types";
-import { cn } from "@/lib/utils";
 
-export type MappingChoice = "apply" | "skip" | null;
-
-const PRESETS: Record<string, string> = {
-  custom: "Edited mapping",
-  folders: "Folder names",
-  inferred: "Found in the dataset's table",
-  video_folder: "Hub metadata file",
-};
-const NONE = "__none__";
-const INPUT =
-  "h-[34px] w-full rounded-md border border-line-strong bg-background px-2.5 font-ds-mono text-[12.5px] outline-none placeholder:text-text-faint focus-visible:ring-[3px] focus-visible:ring-ring/30";
+// "apply" brings the dataset's labels and tables in; "skip" imports plain videos.
+export type MappingChoice = "apply" | "skip";
 
 const count = (n: number, one: string, many = `${one}s`) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
-
-const isText = (type: string) => /^(VARCHAR|TEXT)/i.test(type);
 const isScalar = (type: string) =>
   !(/\]$/.test(type) || /^(STRUCT|MAP|UNION|BLOB|LIST)/i.test(type));
+const toggle = (list: string[], value: string) =>
+  list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
 
-// A field name from a column name, as the engine writes it.
-const fieldName = (column: string) =>
-  column
-    .replace(/[^A-Za-z0-9_]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .toLowerCase() || "col";
-
-function Counts({ report }: { report: MappingTableReport }) {
-  if (report.rows_matched === undefined) {
-    return (
-      <p className="text-muted-foreground text-xs">
-        {count(report.rows, "row")}. Not linked to videos: pick the column that
-        names each row's video to link it.
-      </p>
-    );
+// Videos of a group inside the chosen splits.
+function inSplits(g: MappingGroup, splits: string[] | null) {
+  if (!splits || Object.keys(g.splits).length === 0) {
+    return g.videos;
   }
-  const bad = report.rows_unmatched ?? 0;
-  const lonely = report.videos_without_rows ?? 0;
-  return (
-    <div className="flex flex-col gap-1 text-xs">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {bad === 0 ? (
-          <CheckIcon className="size-3.5 text-good" />
-        ) : (
-          <AlertCircleIcon className="size-3.5 text-brand-text" />
-        )}
-        <span>
-          {report.rows_matched.toLocaleString("en-US")} of{" "}
-          {count(report.rows, "row")} point at a video here
-        </span>
-        <span className="text-muted-foreground">
-          · {count(report.videos_matched ?? 0, "video")} with rows
-          {lonely ? `, ${lonely.toLocaleString("en-US")} without` : ""}
-        </span>
-      </p>
-      {bad > 0 && report.unmatched_sample?.length ? (
-        <p className="text-muted-foreground">
-          No video for: {report.unmatched_sample.join(", ")}
-          {bad > report.unmatched_sample.length ? ", …" : ""}. Those rows stay
-          in the table without a video.
-        </p>
-      ) : null}
-    </div>
-  );
+  return splits.reduce((n, s) => n + (g.splits[s] ?? 0), 0);
 }
 
-function TableReview({
-  table,
-  report,
-  onChange,
-}: {
-  table: MappingTable;
-  report?: MappingTableReport;
-  onChange: (t: MappingTable) => void;
-}) {
-  const columns = report?.columns ?? [];
-  const keys = columns.filter((c) => isText(c.type));
-  const fields = columns.filter(
-    (c) => c.name !== table.key && isScalar(c.type)
-  );
-  return (
-    <div className="flex flex-col gap-3 border-line border-t pt-3.5">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="font-ds-mono font-medium text-[13px]">
-          {table.name}
-        </span>
-        <span className="font-ds-mono text-[11px] text-muted-foreground">
-          {table.files.length === 1
-            ? table.files[0]
-            : `${table.files.length} ${table.format} files`}
-          {report ? ` · ${count(columns.length, "column")}` : ""}
-        </span>
-      </div>
-      <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
-        <label className="flex w-full max-w-60 flex-col gap-1.5">
-          <Eyebrow>Column naming the video</Eyebrow>
-          <Select
-            onValueChange={(v) =>
-              onChange({
-                ...table,
-                key: v === NONE ? null : v,
-                promote: v === NONE ? {} : table.promote,
-              })
-            }
-            value={table.key ?? NONE}
-          >
-            <SelectTrigger className="h-[34px] font-ds-mono text-[12.5px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={NONE}>None (table only)</SelectItem>
-              {keys.map((c) => (
-                <SelectItem key={c.name} value={c.name}>
-                  {c.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </label>
-        {report ? <Counts report={report} /> : null}
-      </div>
-      {table.key && fields.length > 0 ? (
-        <fieldset className="flex flex-col gap-1.5">
-          <legend className="pb-1.5 font-ds-mono text-[11px] text-muted-foreground uppercase tracking-[0.08em]">
-            Columns copied onto each video as search filters
-          </legend>
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-x-4">
-            {fields.map((c) => {
-              const on = c.name in table.promote;
-              return (
-                <label
-                  className="flex min-h-7 items-center gap-2 text-[13px]"
-                  key={c.name}
-                >
-                  <Checkbox
-                    checked={on}
-                    onCheckedChange={(v) => {
-                      const promote = { ...table.promote };
-                      if (v === true) {
-                        promote[c.name] = fieldName(c.name);
-                      } else {
-                        delete promote[c.name];
-                      }
-                      onChange({ ...table, promote });
-                    }}
-                  />
-                  <span className="truncate font-ds-mono text-[12.5px]">
-                    {c.name}
-                  </span>
-                  <span className="font-ds-mono text-[10px] text-muted-foreground uppercase">
-                    {c.type}
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-          <span className="text-muted-foreground text-xs">
-            Tick columns that describe the whole video (a category, a split).
-            Every column stays in the {table.name} table either way.
-          </span>
-        </fieldset>
-      ) : null}
-    </div>
-  );
-}
-
-// The step between reading a dataset and importing it: how its files map to
-// videos, fields and tables, as proposed by the engine, for the person to
-// adjust and then accept or decline. Nothing here is applied until accepted.
+// What a dataset holds and what an import would take from it: its splits and
+// folders to choose from, the labels each video would get, and its tables.
+// `base` is the engine's own proposal, which says what can be switched back on.
 export function MappingReview({
   preview,
+  base,
   choice,
   onChoice,
   onChange,
-  loading,
+  groups,
+  onGroups,
+  splits,
+  onSplits,
 }: {
-  // The preview of the mapping under review (the proposal, or the edited one).
   preview: ImportPreview;
+  base: ImportMapping;
   choice: MappingChoice;
   onChoice: (c: MappingChoice) => void;
   onChange: (m: ImportMapping) => void;
-  loading: boolean;
+  groups: string[] | null;
+  onGroups: (g: string[] | null) => void;
+  splits: string[] | null;
+  onSplits: (s: string[] | null) => void;
 }) {
-  const { mapping } = preview;
-  if (!mapping || mapping.preset === "lerobot" || mapping.preset === "files") {
+  const [open, setOpen] = useState<string | null>(null);
+  const mapping = preview.mapping;
+  const report = preview.mapping_report;
+  if (
+    !(mapping && report) ||
+    mapping.preset === "lerobot" ||
+    mapping.preset === "files"
+  ) {
     return null;
   }
+  if (choice === "skip") {
+    return (
+      <div className="flex flex-wrap items-center gap-3 border border-line bg-panel-raised px-4 py-3 text-[13px]">
+        <span className="text-text-secondary">
+          Importing the videos only: no labels, filters or tables from the
+          dataset.
+        </span>
+        <Button onClick={() => onChoice("apply")} size="sm" variant="outline">
+          Use the dataset's labels
+        </Button>
+      </div>
+    );
+  }
+
+  const all = report.groups ?? [];
+  const names = all.map((g) => g.name);
+  const chosen = groups ?? names;
+  const splitNames = Object.keys(report.splits ?? {});
+  const chosenSplits = splits ?? splitNames;
+  const labelled = report.videos_labelled ?? 0;
+  const withLabels = all.filter((g) => g.labelled > 0).map((g) => g.name);
   const edit = (next: Partial<ImportMapping>) =>
     onChange({ ...mapping, ...next, preset: "custom" });
-  const reports = new Map(
-    (preview.mapping_report?.tables ?? []).map((t) => [t.name, t])
-  );
-  const fields = Object.entries(preview.metadata).filter(
-    ([k]) => k !== "path" && k !== "dataset"
-  );
-  const outside = preview.mapping_report?.videos_outside_pattern ?? 0;
+  const setGroups = (next: string[]) =>
+    onGroups(next.length === names.length ? null : next);
+
+  // Filters: folder levels the proposal named, and columns of linked tables.
+  const levels = mapping.videos.levels ?? [];
+  const baseLevels = base.videos.levels ?? [];
+  const fields = report.fields ?? {};
+  const folderFilters = baseLevels
+    .map((name, i) => ({ i, name }))
+    .filter((x) => x.name !== "*");
+  const linked = mapping.tables
+    .map((t, i) => ({
+      i,
+      rep: report.tables.find((r) => r.name === t.name),
+      t,
+    }))
+    .filter((x) => x.t.key && x.rep);
 
   return (
-    <div
-      className={cn(
-        "flex flex-col gap-4 border bg-panel-raised px-4 py-4",
-        choice === null ? "border-brand" : "border-line"
-      )}
-    >
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Eyebrow live={choice === null}>How this dataset maps</Eyebrow>
-        <StatusPill tone="neutral">
-          {PRESETS[mapping.preset] ?? mapping.preset}
-        </StatusPill>
-        <span className="text-muted-foreground text-xs">
-          Check this before importing: it decides which labels land on which
-          video.
-        </span>
+    <div className="flex flex-col gap-4 border border-line bg-panel-raised px-4 py-4">
+      <div className="flex flex-col gap-1">
+        <Eyebrow>What is in this dataset</Eyebrow>
+        <p className="text-[15px]">
+          {count(report.videos_found, "video")}
+          {all.length > 1 ? ` in ${count(all.length, "folder")}` : ""}.
+          {labelled
+            ? ` ${labelled === report.videos_found ? "All" : labelled.toLocaleString("en-US")} of them come with labels.`
+            : mapping.tables.length
+              ? " None of them are linked to a label table."
+              : ""}
+        </p>
       </div>
 
+      <div className="flex flex-col gap-1.5">
+        <Eyebrow>Splits</Eyebrow>
+        {splitNames.length > 1 ? (
+          <div className="flex flex-wrap gap-x-5 gap-y-1">
+            {splitNames.map((s) => (
+              <label
+                className="flex min-h-7 items-center gap-2 text-[13px]"
+                key={s}
+              >
+                <Checkbox
+                  checked={chosenSplits.includes(s)}
+                  onCheckedChange={() => {
+                    const next = toggle(chosenSplits, s);
+                    // None ticked would import nothing: treat it as all.
+                    onSplits(
+                      next.length === 0 || next.length === splitNames.length
+                        ? null
+                        : next
+                    );
+                  }}
+                />
+                <span className="font-ds-mono">{s}</span>
+                <span className="font-ds-mono text-[11px] text-muted-foreground">
+                  {(report.splits?.[s] ?? 0).toLocaleString("en-US")}
+                </span>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[13px] text-muted-foreground">
+            {splitNames.length === 1
+              ? `One split, ${splitNames[0]}: every video is in it.`
+              : "This dataset has no splits (no train or test folders, files or column)."}
+          </p>
+        )}
+      </div>
+
+      {all.length > 1 ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Eyebrow className="mr-1">Folders to import</Eyebrow>
+            <Button onClick={() => onGroups(null)} size="sm" variant="outline">
+              All
+            </Button>
+            {withLabels.length && withLabels.length < names.length ? (
+              <Button
+                onClick={() => setGroups(withLabels)}
+                size="sm"
+                variant="outline"
+              >
+                With labels only
+              </Button>
+            ) : null}
+            <Button onClick={() => onGroups([])} size="sm" variant="outline">
+              None
+            </Button>
+          </div>
+          <div className="border border-line bg-panel">
+            {all.map((g) => {
+              const isOpen = open === g.name;
+              const n = inSplits(g, splits);
+              return (
+                <div
+                  className="border-line border-b last:border-b-0"
+                  key={g.name}
+                >
+                  <div className="flex items-center gap-3 px-3 py-2.5">
+                    <Checkbox
+                      aria-label={`Import ${g.name}`}
+                      checked={chosen.includes(g.name)}
+                      onCheckedChange={() => setGroups(toggle(chosen, g.name))}
+                    />
+                    <button
+                      aria-expanded={isOpen}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30"
+                      onClick={() => setOpen(isOpen ? null : g.name)}
+                      type="button"
+                    >
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate font-ds-mono text-[13px]">
+                          {g.name}
+                        </span>
+                        <span className="text-muted-foreground text-xs">
+                          {count(n, "video")}
+                          {g.variants.length
+                            ? ` · ${count(g.variants.length, "sub-folder")}`
+                            : ""}
+                        </span>
+                      </span>
+                      {g.labelled ? (
+                        <StatusPill
+                          tone={g.rows_unmatched ? "neutral" : "good"}
+                        >
+                          {g.labelled} of {g.videos} labelled
+                        </StatusPill>
+                      ) : labelled ? (
+                        <span className="text-text-faint text-xs">No labels</span>
+                      ) : null}
+                      {isOpen ? (
+                        <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
+                      )}
+                    </button>
+                  </div>
+                  {isOpen ? <GroupDetail g={g} /> : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      <div className="flex flex-col gap-2 border-line border-t pt-3">
+        <Eyebrow>Search filters on each video</Eyebrow>
+        <div className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+          {folderFilters.map(({ name, i }) => {
+            const on = levels[i] === name;
+            const f = fields[name];
+            // Splits and folders drive the lists above, so they stay on.
+            const fixed = name === "split" || name === "group";
+            return (
+              <FilterRow
+                checked={on}
+                disabled={fixed}
+                hint={
+                  f
+                    ? `${count(f.distinct, "value")}, from folder names`
+                    : "from folder names"
+                }
+                key={`folder-${name}`}
+                name={name}
+                onToggle={() =>
+                  edit({
+                    videos: {
+                      levels: baseLevels.map((b, j) =>
+                        j === i ? (on ? "*" : b) : (levels[j] ?? "*")
+                      ),
+                    },
+                  })
+                }
+              />
+            );
+          })}
+          {linked.flatMap(({ t, i, rep }) =>
+            (rep?.columns ?? [])
+              .filter(
+                (c) =>
+                  c.name !== t.key &&
+                  isScalar(c.type) &&
+                  !(t.folder_column && c.name === "folder")
+              )
+              .map((c) => {
+                const on = c.name in t.promote;
+                const f = on ? fields[t.promote[c.name]] : undefined;
+                return (
+                  <FilterRow
+                    checked={on}
+                    hint={
+                      f
+                        ? f.distinct <= 3
+                          ? f.values.map((v) => v.value).join(", ")
+                          : `${count(f.distinct, "value")} on ${count(f.videos, "video")}`
+                        : `column of ${t.name}`
+                    }
+                    key={`${t.name}-${c.name}`}
+                    name={c.name}
+                    onToggle={() => {
+                      const promote = { ...t.promote };
+                      if (on) {
+                        delete promote[c.name];
+                      } else {
+                        promote[c.name] = c.name;
+                      }
+                      edit({
+                        tables: mapping.tables.map((x, j) =>
+                          j === i ? { ...x, promote } : x
+                        ),
+                      });
+                    }}
+                  />
+                );
+              })
+          )}
+        </div>
+        {linked.length ? (
+          <p className="text-muted-foreground text-xs">
+            Unticked columns are not lost: they stay in the tables below.
+          </p>
+        ) : null}
+      </div>
+
+      {report.tables.length ? (
+        <div className="flex flex-col gap-1 border-line border-t pt-3 text-[13px]">
+          <Eyebrow>Tables added to the collection</Eyebrow>
+          {report.tables.map((t) => (
+            <p key={t.name}>
+              <span className="font-ds-mono">{t.name}</span>{" "}
+              <span className="text-muted-foreground">
+                {count(t.rows, "row")}
+                {(t.files ?? 1) > 1 ? ` from ${t.files} files` : ""},{" "}
+                {t.key
+                  ? `one video per row through its ${t.key} column`
+                  : "not linked to videos"}
+              </span>
+            </p>
+          ))}
+        </div>
+      ) : null}
+
       {(preview.mapping_notes ?? []).map((n) => (
-        <p className="text-[13px] text-text-secondary" key={n}>
+        <p className="text-muted-foreground text-xs" key={n}>
           {n}
         </p>
       ))}
 
-      {
-        <label className="flex max-w-md flex-col gap-1.5">
-          <Eyebrow>Fields from folder names</Eyebrow>
-          <input
-            className={INPUT}
-            onChange={(e) =>
-              edit({
-                videos: e.target.value.trim()
-                  ? { pattern: e.target.value.trim() }
-                  : {},
-              })
-            }
-            placeholder="{split}/{label}  (empty for none)"
-            value={mapping.videos.pattern ?? ""}
-          />
-          <span className="text-muted-foreground text-xs">
-            One part per folder level: {"{name}"} makes a field, * skips the
-            level.
-            {outside
-              ? ` ${count(outside, "video")} sit at another depth and get no fields.`
-              : ""}
+      <div>
+        <Button onClick={() => onChoice("skip")} size="sm" variant="ghost">
+          Import the videos only, without labels or tables
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function FilterRow({
+  name,
+  hint,
+  checked,
+  disabled,
+  onToggle,
+}: {
+  name: string;
+  hint: string;
+  checked: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <label className="flex min-h-7 min-w-0 items-center gap-2 text-[13px]">
+      <Checkbox
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onToggle}
+      />
+      <span className="font-ds-mono">{name}</span>
+      <span className="truncate text-muted-foreground text-xs">{hint}</span>
+    </label>
+  );
+}
+
+function GroupDetail({ g }: { g: MappingGroup }) {
+  return (
+    <div className="flex flex-col gap-2 border-line border-t bg-wash px-3 py-3 pl-10 text-[13px]">
+      {g.variants.length ? (
+        <p className="text-muted-foreground">
+          Sub-folders, kept as <span className="font-ds-mono">variant</span>:{" "}
+          <span className="font-ds-mono text-foreground">
+            {g.variants.join(", ")}
           </span>
-        </label>
-      }
-
-      {mapping.tables.map((t, i) => (
-        <TableReview
-          key={t.name}
-          onChange={(next) =>
-            edit({
-              tables: mapping.tables.map((x, j) => (j === i ? next : x)),
-            })
-          }
-          report={reports.get(t.name)}
-          table={t}
-        />
-      ))}
-
-      <div className="flex flex-col gap-1.5 border-line border-t pt-3.5">
-        <Eyebrow>Each video would get</Eyebrow>
-        {fields.length ? (
-          <div className="flex flex-wrap gap-1.5">
-            {fields.map(([k, f]) => (
-              <Chip key={k} title={f.values.map((v) => v.value).join(", ")}>
-                {k}
-                <span className="pl-1.5 text-muted-foreground">
-                  {f.distinct === 1
-                    ? f.values[0]?.value
-                    : `${f.distinct} values`}
-                </span>
-              </Chip>
-            ))}
+        </p>
+      ) : null}
+      {Object.keys(g.splits).length > 1 ? (
+        <p className="text-muted-foreground">
+          {Object.entries(g.splits)
+            .map(([s, n]) => `${s} ${n.toLocaleString("en-US")}`)
+            .join(" · ")}
+        </p>
+      ) : null}
+      {g.sample ? (
+        <>
+          <p className="flex items-center gap-1.5 text-muted-foreground">
+            <CheckIcon className="size-3.5 text-good" />
+            Labels come from the {g.sample.table} table. Its first rows for this
+            folder:
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full table-fixed border-collapse text-xs">
+              <thead>
+                <tr className="text-left text-muted-foreground">
+                  {g.sample.columns.map((c) => (
+                    <th
+                      className="border-line border-b py-1.5 pr-3 font-normal"
+                      key={c}
+                    >
+                      {c}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {g.sample.rows.map((row, r) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: rows have no id and never reorder
+                  <tr key={r}>
+                    {row.map((cell, c) => (
+                      <td
+                        className="truncate border-line border-b py-1.5 pr-3 font-ds-mono"
+                        // biome-ignore lint/suspicious/noArrayIndexKey: cells follow the columns
+                        key={c}
+                        title={String(cell ?? "")}
+                      >
+                        {cell === null ? "" : String(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ) : (
-          <span className="text-muted-foreground text-xs">
-            No fields: this mapping only adds tables.
-          </span>
-        )}
-        {mapping.tables.length ? (
-          <span className="text-muted-foreground text-xs">
-            Tables added to the collection:{" "}
-            {mapping.tables.map((t) => t.name).join(", ")}.
-          </span>
-        ) : null}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        <Button
-          disabled={loading}
-          onClick={() => onChoice("apply")}
-          size="sm"
-          type="button"
-          variant={choice === "apply" ? "default" : "outline"}
-        >
-          {choice === "apply" ? <CheckIcon /> : null}
-          Use this mapping
-        </Button>
-        <Button
-          disabled={loading}
-          onClick={() => onChoice("skip")}
-          size="sm"
-          type="button"
-          variant={choice === "skip" ? "default" : "outline"}
-        >
-          {choice === "skip" ? <CheckIcon /> : null}
-          Import the videos only
-        </Button>
-        {choice === null ? (
-          <span className="text-brand-text text-xs">
-            Choose one to continue.
-          </span>
-        ) : null}
-      </div>
+        </>
+      ) : (
+        <p className="text-muted-foreground">
+          No label table points at these videos.
+        </p>
+      )}
+      {g.rows_unmatched ? (
+        <p className="text-muted-foreground">
+          {count(g.rows_unmatched, "row")}{" "}
+          {g.rows_unmatched === 1 ? "names a video" : "name videos"} not in the
+          dataset ({g.unmatched_sample.join(", ")}
+          {g.rows_unmatched > g.unmatched_sample.length ? ", …" : ""}).{" "}
+          {g.rows_unmatched === 1 ? "It stays" : "They stay"} in the table
+          without a video.
+        </p>
+      ) : null}
     </div>
   );
 }

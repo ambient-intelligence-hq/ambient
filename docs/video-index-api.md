@@ -181,7 +181,7 @@ links, so a dataset's own fields and tables come in with its videos:
 
 ```json
 {"preset": "inferred",
- "videos": {"pattern": "{split}/{label}"},
+ "videos": {"levels": ["split", "group"]},
  "tables": [{"name": "videomme", "files": ["videomme/test-00000-of-00001.parquet"],
              "format": "parquet", "key": "videoID",
              "promote": {"domain": "domain", "duration": "duration"}}]}
@@ -189,8 +189,10 @@ links, so a dataset's own fields and tables come in with its videos:
 
 | Part | Meaning |
 |---|---|
-| `videos.pattern` | One part per folder level a video sits in: `{name}` makes a field from the folder's name, `*` skips the level. |
+| `videos.levels` | A field name (or `*`) per folder level, from the top: `["split", "group", "variant"]`. A video gets as many as it has folders for, and a folder with no siblings names nothing. Proposals use `split` for train/val/test folders, `group` for the folder that sorts videos into kinds, and `variant` for its sub-folders. |
+| `videos.pattern` | The strict form, instead of `levels`: one part per folder level, `{name}` or `*`, applied only to videos at exactly that depth. |
 | `tables[].files` | Table files inside the source (`csv`, `jsonl` or `parquet`); several files are one table. |
+| `tables[].folder_column` | The same table kept in several folders (a `metadata.jsonl` per folder) read as one: rows get a `folder` column, and `key` values are read relative to it. |
 | `tables[].key` | The column that names each row's video: a path, a file name, or a file name without its extension. `null` loads the table without a link to videos. |
 | `tables[].promote` | Columns copied onto each video as fields (search filters), as `column: field`. |
 
@@ -201,6 +203,11 @@ links, so a dataset's own fields and tables come in with its videos:
 - `mapping_report`: videos found and, per table, its columns and how many rows
   point at a video (`rows_matched`, `rows_unmatched`, `unmatched_sample`,
   `videos_matched`, `videos_without_rows`).
+  It also describes the whole source, whatever `limit` and `options` say:
+  `videos_labelled`, `fields` (each field a video would get, with its values and
+  how many videos carry it), `splits`, and `groups` (each folder with its video
+  count, sub-folders, labelled videos, rows naming missing videos, and a few
+  rows of its table).
 - `mapping_needs_confirmation`: true when a proposal would add fields or tables.
 - `metadata` and `sample` show what that mapping would put on the videos.
 
@@ -211,12 +218,15 @@ Proposals come from presets and inference:
 | `lerobot` | `meta/info.json` is present | Nothing to confirm: read by the LeRobot reader as before. |
 | `video_folder` | A `metadata.csv` / `metadata.jsonl` with a `file_name` column (the Hub's convention) | That table, linked on `file_name`. |
 | `inferred` | A table has a text column whose values name at least half of the video files | That table, linked on that column. |
-| `folders` | No table links to videos and videos sit in folders at one depth | A pattern (`{split}` for train/val/test folders, `{label}` for the last level). |
+| `folders` | No table links to videos and folders sort the videos | `videos.levels`. Folder levels are proposed next to a linked table too. |
 | `files` | Nothing else applies | Plain videos. |
 
 A column is proposed for `promote` when it has one value across all of a video's
-rows and is not different for every video (ids, links and captions stay in the
-table only).
+rows and is shared by several videos. Ids, file paths, captions and other long
+or per-video text stay in the table only.
+
+`options.groups: ["Real_ASMR"]` imports only those folders, as `options.splits`
+does for splits.
 
 **A proposal is never applied on its own.** `POST /v1/imports` applies a mapping
 only when the request carries `mapping`; without it the videos are imported
@@ -238,7 +248,7 @@ dataset states it:
 
 | Where the split is | How it is read |
 |---|---|
-| Folders of videos (`train/…`, `val/…`) | `{split}` in `videos.pattern`. Proposed alongside a linked table too. |
+| Folders of videos (`train/…`, `val/…`) | `split` in `videos.levels`. Proposed alongside a linked table too. |
 | A `split` column in a table | Promoted like any other column. |
 | Table files named after splits (`train-00000-of-00002.parquet`, `test.csv`) | `tables[].split_from_files`: rows get a `split` column from their file's name. Proposed when the table has no `split` column of its own. |
 | LeRobot `splits` in `meta/info.json` | Each episode's range gives `split` on its videos and in the `episodes` table. |

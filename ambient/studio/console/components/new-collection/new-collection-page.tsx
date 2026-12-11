@@ -168,7 +168,9 @@ export function NewCollectionPage() {
   // and their decision. Nothing is applied until they choose to.
   const [proposal, setProposal] = useState<ImportPreview | null>(null);
   const [mapEdit, setMapEdit] = useState<ImportMapping | null>(null);
-  const [mapChoice, setMapChoice] = useState<MappingChoice>(null);
+  const [mapChoice, setMapChoice] = useState<MappingChoice>("apply");
+  // Folders to import; null is all of them, an empty list none.
+  const [groups, setGroups] = useState<string[] | null>(null);
   // Splits to import; null is all of them.
   const [splits, setSplits] = useState<string[] | null>(null);
 
@@ -202,7 +204,11 @@ export function NewCollectionPage() {
       cameras?: string[];
       tasks?: string[];
       splits?: string[];
+      groups?: string[];
     } = {};
+    if (groups?.length) {
+      o.groups = groups;
+    }
     if (splits) {
       o.splits = splits;
     }
@@ -216,7 +222,7 @@ export function NewCollectionPage() {
       o.tasks = tasks;
     }
     return Object.keys(o).length ? o : undefined;
-  }, [episodeList, cameras, tasks, splits]);
+  }, [episodeList, cameras, tasks, splits, groups]);
 
   // The listing preview: only when the source itself changes (listing can be slow).
   const limitN = Math.max(0, Math.floor(Number(limit))) || undefined;
@@ -249,9 +255,10 @@ export function NewCollectionPage() {
     setTasks(null);
     setEpisodes("");
     setSplits(null);
+    setGroups(null);
     setProposal(null);
     setMapEdit(null);
-    setMapChoice(null);
+    setMapChoice("apply");
   }, [uri]);
   useEffect(() => {
     if (preview.data?.mapping_source === "proposed") {
@@ -266,8 +273,10 @@ export function NewCollectionPage() {
       ? preview.data
       : null;
   const review = mapChoice === "skip" ? proposal : (edited ?? proposal);
-  const needsChoice =
-    Boolean(proposal?.mapping_needs_confirmation) && mapChoice === null;
+  // A dataset with a mapping to show: the import button then says what it brings.
+  const mapped =
+    Boolean(proposal?.mapping_needs_confirmation) && mapChoice === "apply";
+  const noneChosen = mapped && groups?.length === 0;
 
   // Durations to price: every listed video at the source's average, or the
   // uploads' real durations, or unknown YouTube lengths (the engine assumes 2 min).
@@ -309,7 +318,7 @@ export function NewCollectionPage() {
     count > 0 &&
     (addTo ? Boolean(existing) : name.trim().length > 0) &&
     !price.isLoading &&
-    !needsChoice;
+    !noneChosen;
 
   const [busy, setBusy] = useState<null | {
     label: string;
@@ -553,19 +562,20 @@ export function NewCollectionPage() {
                 tasks={tasks}
               />
             ) : null}
-            {uri && review && !preview.error ? (
+            {uri && review && proposal?.mapping && !preview.error ? (
               <MappingReview
+                base={proposal.mapping}
                 choice={mapChoice}
-                loading={preview.isLoading || listKey !== debouncedListKey}
-                onChange={(m) => {
-                  setMapEdit(m);
-                  setMapChoice(null);
-                }}
+                groups={groups}
+                onChange={setMapEdit}
                 onChoice={setMapChoice}
+                onGroups={setGroups}
+                onSplits={setSplits}
                 preview={review}
+                splits={splits}
               />
             ) : null}
-            {uri && mapChoice !== "skip" ? (
+            {uri && !proposal?.mapping_needs_confirmation ? (
               <SplitPicker
                 all={preview.data?.splits ?? review?.splits ?? {}}
                 chosen={splits}
@@ -689,7 +699,13 @@ export function NewCollectionPage() {
             disabled={!ready || Boolean(busy)}
             onClick={() => submit(true)}
           >
-            {addTo ? "Add and start indexing" : "Create and start indexing"}
+            {noneChosen
+              ? "Tick a folder to import"
+              : mapped && count
+                ? `${addTo ? "Import" : "Create and import"} ${plural(count, "video")}`
+                : addTo
+                  ? "Add and start indexing"
+                  : "Create and start indexing"}
             <ArrowRightIcon />
           </Button>
           {addTo ? null : (

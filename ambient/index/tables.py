@@ -58,6 +58,7 @@ class MappedTable:
     key: Optional[str] = None
     links: dict[str, str] = field(default_factory=dict)
     source: str = ""
+    key_folder: bool = False                  # links are keyed by the row's ``folder`` column, chr(31), then key
 
 
 def column_name(name: str) -> str:
@@ -194,8 +195,9 @@ def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles],
                 db.register("_links", pa.table({"k": pa.array(list(m.links), pa.string()),
                                                 "video_id": pa.array(list(m.links.values()), pa.string())}))
                 key = 't."' + m.key.replace('"', '""') + '"'
+                prefix = 't."folder" || chr(31) || ' if m.key_folder and "folder" in names else ""
                 db.execute(f'CREATE TABLE "{m.name}" AS SELECT l.video_id, {", ".join(cols)} FROM {m.reader} t '
-                           f"LEFT JOIN _links l ON CAST({key} AS VARCHAR) = l.k")
+                           f"LEFT JOIN _links l ON {prefix}CAST({key} AS VARCHAR) = l.k")
                 db.unregister("_links")
                 notes[m.name] = (f"The dataset's own table ({m.source}), as published. video_id is set on rows "
                                  "whose video is in this collection; join videos on it.")

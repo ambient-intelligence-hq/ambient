@@ -126,7 +126,7 @@ def _mapped_tables(uri: str, mapping: dict, collection_id: str, present: set[str
             if vid in present:
                 links[value] = vid
         out.append(tables.MappedTable(name=spec.name, reader=spec.reader, key=spec.key,
-                                      links=links, source=spec.source))
+                                      links=links, source=spec.source, key_folder=spec.key_folder))
     return out
 
 

@@ -169,6 +169,7 @@ export interface ImportRequest {
     cameras?: string[];
     tasks?: string[];
     splits?: string[];
+    groups?: string[];
   };
   uri: string;
 }
@@ -190,17 +191,22 @@ export interface MappingTable {
   promote: Record<string, string>;
   // Rows get a split column from the name of the file they came from.
   split_from_files?: boolean;
+  // One table read from the same file in several folders: rows get a folder column.
+  folder_column?: boolean;
 }
 
 export interface ImportMapping {
   preset: "lerobot" | "video_folder" | "folders" | "inferred" | "files" | "custom";
   tables: MappingTable[];
   version?: number;
-  videos: { pattern?: string };
+  // levels: a field name (or *) per folder level; pattern is the strict form.
+  videos: { pattern?: string; levels?: string[] };
 }
 
 export interface MappingTableReport {
   columns: { name: string; type: string }[];
+  files?: number;
+  key?: string | null;
   name: string;
   rows: number;
   rows_matched?: number;
@@ -210,6 +216,25 @@ export interface MappingTableReport {
   videos_without_rows?: number;
 }
 
+// One folder that sorts the dataset's videos into kinds.
+export interface MappingGroup {
+  labelled: number;
+  name: string;
+  rows_unmatched: number;
+  sample: { table: string; columns: string[]; rows: unknown[][] } | null;
+  splits: Record<string, number>;
+  unmatched_sample: string[];
+  variants: string[];
+  videos: number;
+}
+
+export interface MappingField {
+  distinct: number;
+  from: "folder" | "table";
+  values: { value: string; count: number }[];
+  videos: number;
+}
+
 export interface ImportPreview {
   // Every split the source has, with its size, whatever is chosen.
   splits?: Record<string, number>;
@@ -217,8 +242,13 @@ export interface ImportPreview {
   mapping_needs_confirmation?: boolean;
   mapping_notes?: string[];
   mapping_report?: {
+    // Counted over the whole source, not the videos listed for the estimate.
+    fields?: Record<string, MappingField>;
+    groups?: MappingGroup[];
+    splits?: Record<string, number>;
     tables: MappingTableReport[];
     videos_found: number;
+    videos_labelled?: number;
     videos_outside_pattern?: number;
   } | null;
   mapping_source?: "proposed" | "given";

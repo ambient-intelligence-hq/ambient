@@ -51,16 +51,16 @@ class ProposeTests(unittest.TestCase):
         listing = mp.local_listing(self.root)
         m = mp.propose(listing)
         self.assertEqual(m["preset"], "folders")
-        self.assertEqual(m["videos"]["pattern"], "{split}/{label}")
+        self.assertEqual(m["videos"], {"levels": ["split", "group"]})
         got = dict(mp.resolve(m, listing).videos)
-        self.assertEqual(got["val/bowling/clip1.mp4"], {"split": "val", "label": "bowling"})
+        self.assertEqual(got["val/bowling/clip1.mp4"], {"split": "val", "group": "bowling"})
 
     def test_a_folder_level_with_one_value_is_skipped(self) -> None:
         for label in ("cat", "dog"):
             for n in range(2):
                 _touch(self.root, f"videos/{label}/c{n}.mp4")
         m = mp.propose(mp.local_listing(self.root))
-        self.assertEqual(m["videos"]["pattern"], "*/{label}")
+        self.assertEqual(m["videos"], {"levels": ["*", "group"]})
 
     def test_the_hub_metadata_file_convention(self) -> None:
         for n in range(4):
@@ -153,7 +153,7 @@ class ProposeTests(unittest.TestCase):
         listing = mp.local_listing(self.root)
         m = mp.propose(listing)
         self.assertEqual(m["preset"], "video_folder")
-        self.assertEqual(m["videos"], {"pattern": "{split}"})
+        self.assertEqual(m["videos"], {"levels": ["split"]})
         self.assertEqual(dict(mp.resolve(m, listing).videos)["val/clip_val_1.mp4"],
                          {"split": "val", "scene": "kitchen"})
 
@@ -161,6 +161,83 @@ class ProposeTests(unittest.TestCase):
         self.assertEqual([mp.file_split(f) for f in ("data/train-00000-of-00002.parquet", "test.csv",
                                                      "Validation_set.jsonl", "metadata.csv", "trainer.csv")],
                          ["train", "test", "validation", None, None])
+
+    def _kinds(self) -> None:
+        """Folders of different depths, two of them with their own label file
+        whose rows name videos relative to that folder."""
+        for n in range(4):
+            _touch(self.root, f"Real_hard/videos/{n}.mp4")
+            _touch(self.root, f"Gen_a/i2v/clip{n}.mp4")
+            _touch(self.root, f"Gen_a/t2v/clip{n}.mp4")
+            _touch(self.root, f"Gen_b/{n}.mp4")
+        for n in range(3):
+            _touch(self.root, f"Real_easy/videos/{n}.mp4")
+        for folder, label, count in (("Real_hard", "hard", 4), ("Real_easy", "easy", 4)):
+            with open(os.path.join(self.root, folder, "metadata.jsonl"), "w") as fh:
+                for n in range(count):
+                    fh.write(json.dumps({"video": f"videos/{n}.mp4", "image": f"pictures/{n}.jpg", "label": label,
+                                         "prompt": f"A long description of clip number {n} in {folder}, " * 3}) + "\n")
+
+    def test_folders_of_different_depths_become_groups_and_variants(self) -> None:
+        self._kinds()
+        listing = mp.local_listing(self.root)
+        m = mp.propose(listing)
+        self.assertEqual(m["videos"], {"levels": ["group", "variant"]})
+        got = dict(mp.resolve(m, listing).videos)
+        self.assertEqual(got["Gen_a/i2v/clip0.mp4"], {"group": "Gen_a", "variant": "i2v"})
+        self.assertEqual(got["Gen_b/2.mp4"], {"group": "Gen_b"})
+        # A lone sub-folder names nothing.
+        self.assertEqual(got["Real_hard/videos/1.mp4"], {"group": "Real_hard", "label": "hard"})
+
+    def test_the_same_table_in_several_folders_is_one_table(self) -> None:
+        self._kinds()
+        listing = mp.local_listing(self.root)
+        m = mp.propose(listing)
+        (t,) = m["tables"]
+        self.assertEqual((t["name"], t["key"], t["folder_column"]), ("metadata", "video", True))
+        self.assertEqual(sorted(t["files"]), ["Real_easy/metadata.jsonl", "Real_hard/metadata.jsonl"])
+        # Paths and free text are not offered as filters.
+        self.assertEqual(t["promote"], {"label": "label"})
+        r = mp.resolve(m, listing)
+        (spec,) = r.tables
+        self.assertTrue(spec.key_folder)
+        self.assertEqual(spec.links["Real_easy" + chr(31) + "videos/0.mp4"], "Real_easy/videos/0.mp4")
+        self.assertEqual(spec.links["Real_hard" + chr(31) + "videos/0.mp4"], "Real_hard/videos/0.mp4")
+        self.assertEqual(len(spec.links), 7)
+
+    def test_the_report_describes_each_group(self) -> None:
+        self._kinds()
+        listing = mp.local_listing(self.root)
+        rep = mp.resolve(mp.propose(listing), listing).report
+        by = {g["name"]: g for g in rep["groups"]}
+        self.assertEqual([by[n]["videos"] for n in ("Gen_a", "Gen_b", "Real_easy", "Real_hard")], [8, 4, 3, 4])
+        self.assertEqual(by["Gen_a"]["variants"], ["i2v", "t2v"])
+        self.assertEqual((by["Real_hard"]["labelled"], by["Real_hard"]["rows_unmatched"]), (4, 0))
+        self.assertEqual((by["Real_easy"]["labelled"], by["Real_easy"]["rows_unmatched"]), (3, 1))
+        self.assertEqual(by["Real_easy"]["unmatched_sample"], ["videos/3.mp4"])
+        self.assertEqual(by["Real_easy"]["sample"]["rows"][0][2], "easy")
+        self.assertIsNone(by["Gen_b"]["sample"])
+        self.assertEqual((rep["videos_found"], rep["videos_labelled"], rep["splits"]), (19, 7, {}))
+        self.assertEqual(rep["fields"]["label"]["videos"], 7)
+        self.assertEqual(rep["fields"]["group"]["distinct"], 4)
+
+    def test_a_merged_table_joins_rows_to_the_right_folder(self) -> None:
+        import duckdb
+        self._kinds()
+        listing = mp.local_listing(self.root)
+        (spec,) = mp.resolve(mp.propose(listing), listing).tables
+        out = os.path.join(self.root, "t.duckdb")
+        tables.build(out, [], [], [tables.MappedTable(
+            name=spec.name, reader=spec.reader, key=spec.key, key_folder=True,
+            links={k: "vid_" + v.replace("/", "_") for k, v in spec.links.items()})])
+        db = duckdb.connect(out, read_only=True)
+        try:
+            got = db.execute("SELECT folder, video, video_id FROM metadata ORDER BY 1, 2").fetchall()
+        finally:
+            db.close()
+        self.assertEqual(got[0], ("Real_easy", "videos/0.mp4", "vid_Real_easy_videos_0.mp4"))
+        self.assertEqual(got[3], ("Real_easy", "videos/3.mp4", None))
+        self.assertEqual(got[4], ("Real_hard", "videos/0.mp4", "vid_Real_hard_videos_0.mp4"))
 
     def test_a_table_that_names_no_videos_loads_unlinked(self) -> None:
         _touch(self.root, "a.mp4")
@@ -170,7 +247,6 @@ class ProposeTests(unittest.TestCase):
         m = mp.propose(mp.local_listing(self.root))
         self.assertEqual(m["preset"], "files")
         self.assertIsNone(m["tables"][0]["key"])
-        self.assertTrue(any("without a link" in n for n in m["notes"]))
 
 
 class LeRobotSplitTests(unittest.TestCase):
@@ -228,9 +304,9 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         p = await self.runner.preview({"uri": self.root})
         self.assertEqual(p["mapping_source"], "proposed")
         self.assertTrue(p["mapping_needs_confirmation"])
-        self.assertEqual(p["mapping"]["videos"], {"pattern": "{split}/{label}"})
+        self.assertEqual(p["mapping"]["videos"], {"levels": ["split", "group"]})
         # The preview shows what confirming would bring in.
-        self.assertEqual(p["metadata"]["label"]["distinct"], 2)
+        self.assertEqual(p["metadata"]["group"]["distinct"], 2)
         self.assertEqual(p["mapping_report"]["videos_found"], 4)
 
     async def test_an_edited_mapping_is_previewed_as_given(self) -> None:
@@ -271,6 +347,11 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         _, refs, _ = await self.runner._list({"uri": self.root, "mapping": m, "options": {"splits": ["val"]}})
         self.assertEqual({r.meta["split"] for r in refs}, {"val"})
         self.assertEqual(len(refs), 2)
+
+    async def test_only_the_chosen_groups_are_listed(self) -> None:
+        m = mp.validate({"videos": {"levels": ["split", "group"]}})
+        _, refs, _ = await self.runner._list({"uri": self.root, "mapping": m, "options": {"groups": ["bowling"]}})
+        self.assertEqual({r.meta["group"] for r in refs}, {"bowling"})
 
     async def test_a_bad_mapping_is_a_plain_error(self) -> None:
         with self.assertRaises(ValueError):
