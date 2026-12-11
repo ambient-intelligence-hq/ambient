@@ -160,9 +160,16 @@ export interface ImportRequest {
   glob?: string;
   index?: IndexRecipe;
   limit?: number;
+  // How the source's files become fields and tables; applied only when sent.
+  mapping?: ImportMapping;
   max_cost_usd?: number;
   metadata?: Record<string, unknown>;
-  options?: { episodes?: number[]; cameras?: string[]; tasks?: string[] };
+  options?: {
+    episodes?: number[];
+    cameras?: string[];
+    tasks?: string[];
+    splits?: string[];
+  };
   uri: string;
 }
 
@@ -173,7 +180,48 @@ export type EstimateRequest = Omit<
   "uri" | "dry_run" | "max_cost_usd"
 > & { uri?: string; durations?: (number | null)[] };
 
+export interface MappingTable {
+  files: string[];
+  format: "csv" | "jsonl" | "parquet";
+  // The column that names each row's video; null loads the table unlinked.
+  key: string | null;
+  name: string;
+  // Column -> field copied onto the video.
+  promote: Record<string, string>;
+  // Rows get a split column from the name of the file they came from.
+  split_from_files?: boolean;
+}
+
+export interface ImportMapping {
+  preset: "lerobot" | "video_folder" | "folders" | "inferred" | "files" | "custom";
+  tables: MappingTable[];
+  version?: number;
+  videos: { pattern?: string };
+}
+
+export interface MappingTableReport {
+  columns: { name: string; type: string }[];
+  name: string;
+  rows: number;
+  rows_matched?: number;
+  rows_unmatched?: number;
+  unmatched_sample?: string[];
+  videos_matched?: number;
+  videos_without_rows?: number;
+}
+
 export interface ImportPreview {
+  // Every split the source has, with its size, whatever is chosen.
+  splits?: Record<string, number>;
+  mapping?: ImportMapping;
+  mapping_needs_confirmation?: boolean;
+  mapping_notes?: string[];
+  mapping_report?: {
+    tables: MappingTableReport[];
+    videos_found: number;
+    videos_outside_pattern?: number;
+  } | null;
+  mapping_source?: "proposed" | "given";
   counts: { listed: number };
   detected: string | null;
   estimate: CostEstimate;

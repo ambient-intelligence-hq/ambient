@@ -11,7 +11,9 @@ from typing import Any, Optional
 
 from ambient.config import settings
 from ambient.index import media
-from ambient.index.connectors import build_connector, materialize, video_id_for
+from ambient.index import mapping as mapping_mod
+from ambient.index.connectors import (MappedConnector, build_connector, materialize, source_listing,
+                                      video_id_for)
 from ambient.index.pipeline import IndexPipeline
 from ambient.index.registry import collection_index, resolve_collection, resolve_index_config
 from ambient.index.store.base import new_id, now
@@ -285,6 +287,15 @@ class ImportRunner:
         local files the listing did not time."""
         uri = body["uri"]
         connector = build_connector(uri)
+        mapping = body.get("mapping")
+        if mapping and mapping.get("preset") not in ("lerobot", "files"):
+            # The caller confirmed a mapping: videos get its fields.
+            listing = await asyncio.to_thread(source_listing, uri)
+            if listing is None:
+                raise ValueError("a mapping needs a folder or a Hub dataset as its source")
+            resolved = await asyncio.to_thread(mapping_mod.resolve, mapping, listing)
+            connector = MappedConnector(listing, resolved)
+            connector.report = resolved.report
         refs = []
         async for ref in connector.list(uri, glob=body.get("glob"), limit=body.get("limit"),
                                         options=body.get("options")):
@@ -316,8 +327,30 @@ class ImportRunner:
             return {"type": "import_preview", "uri": None, "detected": None,
                     "counts": {"listed": len(durations)}, "estimate": estimate(durations, cfg),
                     "index": cfg.to_dict(), "metadata": {}, "sample": []}
-        connector, refs, durations = await self._list(body)
-        return {"type": "import_preview", "uri": body["uri"], "detected": getattr(connector, "detected", None),
+        # The mapping shown is the caller's, or a proposal for them to confirm.
+        # Either way the preview is of what that mapping would bring in; an
+        # import only applies a mapping that is sent with it.
+        given = body.get("mapping")
+        shown, source, notes = None, None, []
+        if given is not None:
+            shown, source = mapping_mod.validate(given), "given"
+        else:
+            listing = await asyncio.to_thread(source_listing, body["uri"])
+            if listing is not None:
+                proposal = await asyncio.to_thread(mapping_mod.propose, listing)
+                notes = proposal.pop("notes", [])
+                shown, source = mapping_mod.validate(proposal), "proposed"
+        connector, refs, durations = await self._list({**body, "mapping": shown})
+        plain = shown is None or shown["preset"] in ("lerobot", "files")
+        extra = {} if shown is None else {
+            "mapping": shown, "mapping_source": source, "mapping_notes": notes,
+            "mapping_report": getattr(connector, "report", None),
+            # A proposal that adds fields or tables is applied only when sent back.
+            "mapping_needs_confirmation": source == "proposed" and not plain}
+        return {**extra,
+                "type": "import_preview", "uri": body["uri"], "detected": getattr(connector, "detected", None),
+                # Every split the source has (not only the chosen ones), with its size.
+                "splits": getattr(connector, "splits", None) or {},
                 "counts": {"listed": len(refs)}, "estimate": estimate(durations, cfg),
                 "index": cfg.to_dict(), "metadata": metadata_summary([r.meta for r in refs]),
                 "sample": [{"uri": r.uri, "filename": r.filename, "duration_s": d, "metadata": r.meta}
@@ -329,11 +362,14 @@ class ImportRunner:
         if collection is None:
             raise LookupError(f"collection {body.get('collection_id')!r} not found")
         cfg = resolve_index_config(collection, body.get("index"))
+        if body.get("mapping") is not None:
+            body = {**body, "mapping": mapping_mod.validate(body["mapping"])}
         connector, refs, durations = await self._list(body)
         est = estimate(durations, cfg)
         rec = {"type": "import", "id": new_id("imp"), "uri": uri, "collection_id": collection["id"],
                "status": "estimated" if body.get("dry_run") else "running",
-               "options": {k: body.get(k) for k in ("glob", "limit", "options", "index", "metadata") if body.get(k)},
+               "options": {k: body.get(k) for k in ("glob", "limit", "options", "index", "metadata", "mapping")
+                           if body.get(k)},
                "counts": {"listed": len(refs), "skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0,
                           "failed_to_queue": 0},
                "estimate": est, "errors": [], "created_at": now(), "updated_at": now()}
@@ -359,13 +395,16 @@ class ImportRunner:
         keeper = asyncio.create_task(self._keep_lock(import_id), name=f"import-lock-{import_id}")
         try:
             await self._queue_refs(import_id, connector, refs, collection, override, extra_meta)
-            await self._refresh_tables(collection["id"], body.get("uri"), refs)
+            await self._refresh_tables(collection["id"], body.get("uri"), refs, body.get("mapping"))
         finally:
             keeper.cancel()
 
-    async def _refresh_tables(self, collection_id: str, uri: Optional[str], refs) -> None:
+    async def _refresh_tables(self, collection_id: str, uri: Optional[str], refs,
+                              mapping: Optional[dict] = None) -> None:
         """Rebuild the collection's tables file after an import (never fails it)."""
         try:
+            if uri and mapping and mapping.get("tables"):
+                await tables.add_mapping(self.index, collection_id, uri, mapping)
             if uri and any((r.meta or {}).get("episode_index") is not None for r in refs):
                 await tables.add_source(self.index, collection_id, uri)
             await tables.rebuild(self.index, self.store, collection_id)
@@ -403,6 +442,12 @@ class ImportRunner:
                     counts["skipped_in_flight"] += 1
                     continue
                 if same and state == "ready" and not override:
+                    # Already indexed: nothing to redo, but a mapping may give it
+                    # new fields, which need no re-indexing.
+                    meta = {**(existing.get("metadata") or {}), **ref.meta, **extra_meta}
+                    if meta != (existing.get("metadata") or {}):
+                        await self.store.update_file(vid, lambda f: {**f, "metadata": meta})
+                        await self.index.set_video_meta(vid, meta)
                     counts["skipped_duplicate"] += 1
                     continue
                 handle = await connector.open(ref)

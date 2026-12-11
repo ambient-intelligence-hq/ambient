@@ -93,6 +93,43 @@ async def add_source(index, collection_id: str, uri: str) -> None:
     await index.put_collection(rec)
 
 
+async def add_mapping(index, collection_id: str, uri: str, mapping: dict) -> None:
+    """Remember a source whose tables load through an import mapping (the
+    newest mapping for a source replaces the earlier one)."""
+    rec = await index.get_collection(collection_id)
+    if rec is None:
+        return
+    kept = [m for m in rec.get("tables_mappings") or [] if m.get("uri") != uri]
+    rec["tables_mappings"] = [*kept, {"uri": uri, "mapping": mapping}]
+    await index.put_collection(rec)
+
+
+def _mapped_tables(uri: str, mapping: dict, collection_id: str, present: set[str], limit: int) -> list:
+    """The tables of one mapped source, with each row's video resolved to an id
+    in this collection. Blocking."""
+    from ambient.index import mapping as mp
+    from ambient.index.connectors import source_listing, video_id_for
+    from ambient.index.types import SourceRef
+    listing = source_listing(uri)
+    if listing is None:
+        return []
+    size = sum(listing.files.get(f) or 0 for t in mapping.get("tables") or [] for f in t.get("files") or [])
+    if size > limit:
+        log.warning("tables: %s has tables larger than this server loads", uri)
+        return []
+    out = []
+    for spec in mp.resolve(mapping, listing).tables:
+        links = {}
+        for value, path in spec.links.items():
+            vid = video_id_for(SourceRef(uri=f"{listing.base_uri}/{path}", source_type=listing.source_type),
+                               collection_id)
+            if vid in present:
+                links[value] = vid
+        out.append(tables.MappedTable(name=spec.name, reader=spec.reader, key=spec.key,
+                                      links=links, source=spec.source))
+    return out
+
+
 async def rebuild(index, store, collection_id: str) -> Optional[dict]:
     """Build the collection's tables file from its videos and datasets, and make
     it the current one. Returns the new ``tables`` entry, or None when the
@@ -113,9 +150,16 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
             continue
         if d is not None:
             datasets.append(d)
+    mapped = []
+    present = {v.get("video_id") for v in videos}
+    for m in rec.get("tables_mappings") or []:
+        try:
+            mapped += await asyncio.to_thread(_mapped_tables, m["uri"], m["mapping"], collection_id, present, limit)
+        except Exception as exc:  # noqa: BLE001 - keep the other tables
+            log.warning("tables: could not read mapped source %s: %s", m.get("uri"), exc)
     build_id = f"{now().replace(':', '').replace('-', '')}_{uuid.uuid4().hex[:6]}"
     path = _local(collection_id, build_id)
-    names = await asyncio.to_thread(tables.build, path, videos, datasets)
+    names = await asyncio.to_thread(tables.build, path, videos, datasets, mapped)
     key = await asyncio.to_thread(_upload, path, f"{KEY_PREFIX}/{collection_id}/{build_id}.duckdb")
     files = await asyncio.to_thread(tables.export_parquet, path, _files_dir(collection_id, build_id))
     for f in files:

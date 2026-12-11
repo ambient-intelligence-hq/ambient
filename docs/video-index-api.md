@@ -174,6 +174,85 @@ queued again. Starting a second import over the same source leaves files that
 are still being indexed alone (`counts.skipped_in_flight`) and skips finished
 ones whose content has not changed (`counts.skipped_duplicate`).
 
+#### Import mappings
+
+A dataset is video files, tables, and links between them. A **mapping** states the
+links, so a dataset's own fields and tables come in with its videos:
+
+```json
+{"preset": "inferred",
+ "videos": {"pattern": "{split}/{label}"},
+ "tables": [{"name": "videomme", "files": ["videomme/test-00000-of-00001.parquet"],
+             "format": "parquet", "key": "videoID",
+             "promote": {"domain": "domain", "duration": "duration"}}]}
+```
+
+| Part | Meaning |
+|---|---|
+| `videos.pattern` | One part per folder level a video sits in: `{name}` makes a field from the folder's name, `*` skips the level. |
+| `tables[].files` | Table files inside the source (`csv`, `jsonl` or `parquet`); several files are one table. |
+| `tables[].key` | The column that names each row's video: a path, a file name, or a file name without its extension. `null` loads the table without a link to videos. |
+| `tables[].promote` | Columns copied onto each video as fields (search filters), as `column: field`. |
+
+`POST /v1/imports/estimate` returns a mapping for folder and Hub sources:
+
+- `mapping`: the one sent, or a proposal. `mapping_source` is `given` or `proposed`.
+- `mapping_notes`: what was and was not understood.
+- `mapping_report`: videos found and, per table, its columns and how many rows
+  point at a video (`rows_matched`, `rows_unmatched`, `unmatched_sample`,
+  `videos_matched`, `videos_without_rows`).
+- `mapping_needs_confirmation`: true when a proposal would add fields or tables.
+- `metadata` and `sample` show what that mapping would put on the videos.
+
+Proposals come from presets and inference:
+
+| `preset` | When | What it proposes |
+|---|---|---|
+| `lerobot` | `meta/info.json` is present | Nothing to confirm: read by the LeRobot reader as before. |
+| `video_folder` | A `metadata.csv` / `metadata.jsonl` with a `file_name` column (the Hub's convention) | That table, linked on `file_name`. |
+| `inferred` | A table has a text column whose values name at least half of the video files | That table, linked on that column. |
+| `folders` | No table links to videos and videos sit in folders at one depth | A pattern (`{split}` for train/val/test folders, `{label}` for the last level). |
+| `files` | Nothing else applies | Plain videos. |
+
+A column is proposed for `promote` when it has one value across all of a video's
+rows and is not different for every video (ids, links and captions stay in the
+table only).
+
+**A proposal is never applied on its own.** `POST /v1/imports` applies a mapping
+only when the request carries `mapping`; without it the videos are imported
+plain, as before. To accept a proposal, send it back (edited or not).
+
+With a mapping:
+
+- Every video file in the source is imported, with the fields the mapping gives
+  it. `limit` takes videos spread evenly over the source, not the first few.
+- Each table is loaded whole into the collection's tables, with `video_id` added
+  for rows whose video is in the collection.
+- Videos already indexed from the same source keep their index; their fields are
+  updated in place (no re-indexing cost).
+
+##### Splits
+
+A dataset's split reaches each video as a `split` field, from wherever the
+dataset states it:
+
+| Where the split is | How it is read |
+|---|---|
+| Folders of videos (`train/…`, `val/…`) | `{split}` in `videos.pattern`. Proposed alongside a linked table too. |
+| A `split` column in a table | Promoted like any other column. |
+| Table files named after splits (`train-00000-of-00002.parquet`, `test.csv`) | `tables[].split_from_files`: rows get a `split` column from their file's name. Proposed when the table has no `split` column of its own. |
+| LeRobot `splits` in `meta/info.json` | Each episode's range gives `split` on its videos and in the `episodes` table. |
+
+A video whose rows sit in more than one split keeps the split in the table only.
+
+The preview's `splits` gives every split in the source with its size (videos, or
+episodes for LeRobot). `options.splits: ["test"]` on `/imports` and
+`/imports/estimate` imports only those. For folder and table splits this needs
+the mapping to be sent, since the split comes from it.
+
+Not read yet: videos stored inside table rows, videos inside archives, sources
+that only link to videos elsewhere, and bucket sources.
+
 ### Search
 
 `POST /v1/search`
