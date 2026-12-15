@@ -135,6 +135,66 @@ test("job tools are listed, described and callable for admins only", async () =>
   );
 });
 
+test("an agent step's rows show the session in short, and the session in full is one call away", async () => {
+  const session = {
+    call_id: "call_0123456789abcdef",
+    checks: [{ check: "json", ok: true }],
+    cost_usd: 0.12,
+    finish_reason: "end_turn",
+    kind: "agent",
+    max_turns: 20,
+    model_requests: 6,
+    session_id: "ses_42",
+    tool_calls: 4,
+  };
+  const eng = fakeJobs({
+    "GET /jobs/calls/call_0123456789abcdef": {
+      request: { kind: "agent", settings: { max_turns: 20, timeout: 300 } },
+      response: {
+        finish_reason: "end_turn",
+        session_id: "ses_42",
+        trace: [{ input: "{}", name: "search_clip", type: "tool_use" }],
+      },
+    },
+    "GET /jobs/runs/run_abc123def456/rows": {
+      data: [
+        {
+          calls: [session],
+          moment_id: "vid_1@0-95",
+          output: { summary: "someone cooks" },
+          row_id: "r1",
+          state: "ok",
+        },
+      ],
+    },
+  });
+  const rows = await named("read_job_rows").run(
+    { run_id: "run_abc123def456", step: "record" },
+    eng.jobs
+  );
+  const shown = JSON.parse(
+    textOf(rows).slice(0, textOf(rows).lastIndexOf("]") + 1)
+  );
+  assert.deepEqual(shown[0].calls, [
+    {
+      call_id: "call_0123456789abcdef",
+      cost_usd: 0.12,
+      finish_reason: "end_turn",
+      kind: "agent",
+      model_requests: 6,
+      session_id: "ses_42",
+      tool_calls: 4,
+    },
+  ]);
+  assert.equal(shown[0].output.summary, "someone cooks");
+  const full = await named("read_job_call").run(
+    { call_id: "call_0123456789abcdef" },
+    eng.jobs
+  );
+  assert.match(textOf(full), /"name": "search_clip"/);
+  assert.match(named("read_job_call").description, /agent session/);
+});
+
 test("read_docs lists the topics, returns one, and refuses an unknown one", async () => {
   const docs = named("read_docs");
   const eng = fakeJobs({

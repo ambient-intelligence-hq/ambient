@@ -13,13 +13,21 @@ A manifest is a set of files (manifest.yaml, prompts/*.md, schemas/*.json,
 steps/*.py) that says how to annotate videos in steps. Its rows come from one
 source: an annotation layer the dataset has, each video as one row, or fixed
 windows of each video. Each step takes rows from the source or an earlier
-step, runs one model call or one Python function per row, and checks every
+step, runs one model call (uses: model), one session of the video agent
+(uses: agent) or one Python function (uses: code) per row, and checks every
 answer against a JSON Schema.
+
+A model step is one call with one set of frames. An agent step is the tool
+loop: the agent searches and looks at the video over several turns, so one
+row costs many model requests and takes a run slot on the server. Its rows
+are read like any others: read_job_rows gives each row's answer, and
+read_job_call gives its session (how it ended, usage, and what the agent did
+in order).
 
 The reference is read_docs. It is the only place the format is written down:
 there is no file to open. Before writing or changing a manifest, call
 read_docs with topic "manifest", then the topic for what you are writing
-("sources", "model_steps", "code_steps"). "examples" has complete manifests
+("sources", "model_steps", "agent_steps", "code_steps"). "examples" has complete manifests
 and "runs" says how a run behaves.
 
 The order of work:
@@ -46,7 +54,9 @@ What the tools do:
 - job_status(run_id): videos by state, spend, and each step's rows by state.
 - read_job_rows(run_id, step): each row's output or error, and the model
   calls behind it in short (finish reason, tokens, frames sent, checks).
-- read_job_call(call_id): one call in full: the system prompt, the prompt as
+- read_job_call(call_id): one call in full (for an agent step, one session:
+  how it ended, its usage, and each thing the agent thought, called and got
+  back). For a model step: the system prompt, the prompt as
   sent, the settings, the frame times, the answer and the thinking as they
   came, the token usage, and the checks the engine ran.
 - preview_step(files or recipe, video_id, step): what a step would send for
@@ -76,8 +86,12 @@ What the engine does by itself, so you know what it did not do:
 
 Settings a model step can set (or defaults: for all steps): model, max_tokens,
 thinking, temperature, params, system, repair, frames (fps, before, after,
-max_side, max), and for group: video steps max_rows. read_docs topic
-"model_steps" gives each one's meaning and default.`;
+max_side, max), and for group: video steps max_rows. An agent step can set:
+model, system, max_turns, timeout, at_once. read_docs topics "model_steps"
+and "agent_steps" give each one's meaning and default.
+
+Prices are set on the server by its operator. A run on a model without a
+price is refused; tell the person which model needs one.`;
 
 // Engine access for job tools: GET or POST on /v1/jobs with the full key.
 export type JobEngine = {
@@ -216,12 +230,23 @@ function runLine(run: any): string {
 }
 
 // A finished row's calls, shorter: the whole short form is kept for failed rows.
-const briefCall = (c: any) => ({
-  call_id: c.call_id,
-  finish_reason: c.finish_reason,
-  frames_sent: c.frames_sent,
-  tokens_out: c.tokens_out,
-});
+const briefCall = (c: any) =>
+  c.kind === "agent"
+    ? {
+        call_id: c.call_id,
+        cost_usd: c.cost_usd,
+        finish_reason: c.finish_reason,
+        kind: "agent",
+        model_requests: c.model_requests,
+        session_id: c.session_id,
+        tool_calls: c.tool_calls,
+      }
+    : {
+        call_id: c.call_id,
+        finish_reason: c.finish_reason,
+        frames_sent: c.frames_sent,
+        tokens_out: c.tokens_out,
+      };
 
 const CALL_ID = /^call_[a-f0-9]{8,32}$/;
 const STEP_ID = /^[a-z][a-z0-9_]{0,40}$/;
@@ -310,6 +335,7 @@ const DOC_TOPICS = [
   "manifest",
   "sources",
   "model_steps",
+  "agent_steps",
   "code_steps",
   "runs",
   "examples",
@@ -318,7 +344,7 @@ const DOC_TOPICS = [
 export const JOB_TOOLS: JobTool[] = [
   {
     description:
-      'The manifest reference, by topic. Read it before writing or changing a manifest: it is the only place the format is written, and its defaults and examples come from the code that checks and runs manifests. Topics: "manifest" (the files, every field of manifest.yaml and of a step, filters, hashes), "sources" (where rows come from: a layer, each video, or fixed windows, and the fields each gives), "model_steps" (what a call is made of, frames, every call setting and its default, the checks on an answer), "code_steps" (the function\'s contract and limits), "runs" (trial and full runs, reuse, what is retried, how a video ends, publishing), "examples" (three complete manifests). Without a topic it lists them.',
+      'The manifest reference, by topic. Read it before writing or changing a manifest: it is the only place the format is written, and its defaults and examples come from the code that checks and runs manifests. Topics: "manifest" (the files, every field of manifest.yaml and of a step, filters, hashes), "sources" (where rows come from: a layer, each video, or fixed windows, and the fields each gives), "model_steps" (what a call is made of, frames, every call setting and its default, the checks on an answer), "agent_steps" (one session of the video agent per row: its settings, cost and limits, the record of what it did, how it fails), "code_steps" (the function\'s contract and limits), "runs" (trial and full runs, reuse, what is retried, how a video ends, publishing), "examples" (four complete manifests). Without a topic it lists them.',
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -354,7 +380,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "Save a manifest as the next version of its recipe (named by manifest.yaml's name). Call read_docs first: the format is written there and nowhere else. Send every file of the manifest. It is checked first: if anything is wrong, nothing is saved and each problem comes back with where it is and the read_docs topic that covers it. Sending the same files again returns the same version. The answer lists the source and, for each model step, the settings its calls will use with defaults filled in.",
+      "Save a manifest as the next version of its recipe (named by manifest.yaml's name). Call read_docs first: the format is written there and nowhere else. Send every file of the manifest. It is checked first: if anything is wrong, nothing is saved and each problem comes back with where it is and the read_docs topic that covers it. Sending the same files again returns the same version. The answer lists the source and, for each model or agent step, the settings it will use with defaults filled in.",
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -398,7 +424,7 @@ export const JOB_TOOLS: JobTool[] = [
           uses: string;
         }[];
         return say(
-          `Saved ${name}@${saved.version}. Source: ${JSON.stringify(saved.spec?.source ?? null)}. Steps, in the order they run, with the settings each model step's calls will use:\n${steps
+          `Saved ${name}@${saved.version}. Source: ${JSON.stringify(saved.spec?.source ?? null)}. Steps, in the order they run, with the settings each model or agent step will use:\n${steps
             .map(
               (s) =>
                 `- ${s.id} (${s.uses}${s.publish ? `, publishes ${s.publish}` : ""})${s.call ? ` ${JSON.stringify(s.call)}` : ""}`
@@ -563,7 +589,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "One step's rows from a manifest run, each with its row_id, moment_id (<video_id>@<start>-<end>), its output or error, and the model calls behind it in short: finish reason, tokens in and out against max_tokens, answer and thinking length, frames taken and sent, seconds, and the checks the engine ran. read_job_call has a call in full. Filter by state (ok, dropped, failed) or video. Use row_id as the item id when you show rows on a results page, so read_feedback tells you which rows people disagree with.",
+      "One step's rows from a manifest run, each with its row_id, moment_id (<video_id>@<start>-<end>), its output or error, and the model calls behind it in short: finish reason, tokens in and out against max_tokens, answer and thinking length, frames taken and sent, seconds, and the checks the engine ran. A row of an agent step has one entry per session, with kind agent, how the session ended, its model requests, tool calls and cost. read_job_call has a call or a session in full. Filter by state (ok, dropped, failed) or video. Use row_id as the item id when you show rows on a results page, so read_feedback tells you which rows people disagree with.",
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -727,7 +753,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "One model call of a manifest run, in full and as it happened. request: the system prompt, the prompt as sent (fields filled in), the settings, the output schema, and the times of the frames taken from the video and of the ones sent. response: the provider's finish reason and token usage, the answer text, the thinking, the seconds it took. checks: what the engine checked on the answer (json, schema, and for a group call each row) and the checker's message. error: set when no answer arrived. Long texts are cut (cut: true, chars: the full length). Records are kept for a limited time.",
+      "One model call of a manifest run, or one agent session, in full and as it happened. For an agent step (request.kind \"agent\"): request has the task's system text, the message sent and the settings (max_turns, timeout); response has session_id, finish_reason (how the session ended: end_turn, max_turns, a cap, error), usage (the session's tokens and cost), model, model_requests, tool_calls, the answer, and trace: what the agent did in order (thinking, tool_use with its input, tool_result, error), long texts shortened and trace_cut true when the list was longer than is kept. For a model step, request: the system prompt, the prompt as sent (fields filled in), the settings, the output schema, and the times of the frames taken from the video and of the ones sent. response: the provider's finish reason and token usage, the answer text, the thinking, the seconds it took. checks: what the engine checked on the answer (json, schema, and for a group call each row) and the checker's message. error: set when no answer arrived. Long texts are cut (cut: true, chars: the full length). Records are kept for a limited time.",
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -787,7 +813,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "Run one step on one row of a video (for a group: video step, the rows of one call), from files that need not be saved, and return what came back: rows (state, output or error) and calls (each call in full, as read_job_call gives it). A model step makes one call (two with repair: true), which costs what a call costs and counts toward the server's daily spend; a code step runs its function. Nothing is recorded: no step rows, no call records, so a later run does not reuse it. The step sees the rows earlier steps have recorded for the video (earlier_steps).",
+      "Run one step on one row of a video (for a group: video step, the rows of one call), from files that need not be saved, and return what came back: rows (state, output or error) and calls (each call in full, as read_job_call gives it). A model step makes one call (two with repair: true), which costs what a call costs and counts toward the server's daily spend; an agent step runs one whole session, which costs every model request it makes and can take minutes; a code step runs its function. Nothing is recorded: no step rows, no call records, so a later run does not reuse it. The step sees the rows earlier steps have recorded for the video (earlier_steps).",
     inputSchema: {
       additionalProperties: false,
       properties: probeProperties,
