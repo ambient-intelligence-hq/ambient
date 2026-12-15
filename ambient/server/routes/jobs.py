@@ -255,11 +255,29 @@ async def _manifest_run(request: Request, run_id: str) -> tuple[dict, dict]:
     return run, spec
 
 
-def _moment(row: dict) -> Optional[str]:
-    if row.get("start_s") is None:
+def _window(spec: dict, step_id: str) -> tuple[float, float]:
+    """Seconds before and after a row's time that a step looked at: its own
+    frames, or for a step without frames the first model step's."""
+    try:
+        manifest = load_manifest(spec["manifest"])
+    except (ManifestError, KeyError):
+        return 8.0, 0.0
+    steps = [manifest.step(step_id)] + [st for st in manifest.steps if st.frames is not None]
+    frames = next((st.frames for st in steps if st.frames is not None), None)
+    return (frames.before, frames.after) if frames else (8.0, 0.0)
+
+
+def _moment(row: dict, window: tuple[float, float]) -> Optional[str]:
+    """A moment id for a row. A row at a point in time gets the window around
+    it that the step looked at, at least a second long."""
+    start, end = row.get("start_s"), row.get("end_s")
+    if start is None:
         return None
-    end = row["end_s"] if row.get("end_s") is not None else row["start_s"]
-    return f"{row['video_id']}@{row['start_s']:g}-{end:g}"
+    end = start if end is None else end
+    if end <= start:
+        start, end = max(0.0, start - window[0]), end + window[1]
+        end = max(end, start + 1.0)
+    return f"{row['video_id']}@{round(start, 2):g}-{round(end, 2):g}"
 
 
 @router.get("/runs/{run_id}/steps")
@@ -288,8 +306,9 @@ async def run_rows(run_id: str, request: Request, step: str = Query(...), state:
         raise bad_request("state must be ok, dropped or failed")
     rows = await _jobs(request).run_step_rows(run_id, hashes[step], state=state, video_id=video_id,
                                               offset=offset, limit=limit)
+    window = _window(spec, step)
     return {"data": [{"type": "job_step_row", "step": step, "row_id": r["row_id"], "video_id": r["video_id"],
-                      "start": r["start_s"], "end": r["end_s"], "moment_id": _moment(r), "state": r["state"],
+                      "start": r["start_s"], "end": r["end_s"], "moment_id": _moment(r, window), "state": r["state"],
                       "output": r["output"], "error_kind": r["error_kind"], "error": r["error"],
                       "attempts": r["attempts"], "cost_usd": r["cost_usd"]} for r in rows],
             "has_more": len(rows) >= limit, "next_offset": offset + len(rows)}

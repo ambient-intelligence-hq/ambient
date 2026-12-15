@@ -302,7 +302,8 @@ class ManifestRoutesTest(ApiCase):
         self.assertEqual((first["id"], first["ok"], first["failed"]), ("see", 1, 1))
         self.assertAlmostEqual(first["cost_usd"], 0.01)
         rows = (await self.http.get(f"/runs/{run_id}/rows", params={"step": "see"})).json()["data"]
-        self.assertEqual([r["moment_id"] for r in rows], ["v1@12-12", "v2@3.5-4"])
+        # A point in time gets the window the step looked at (see: 8 s before); a span stays as it is.
+        self.assertEqual([r["moment_id"] for r in rows], ["v1@4-12", "v2@3.5-4"])
         failed = (await self.http.get(f"/runs/{run_id}/rows", params={"step": "see", "state": "failed"})).json()
         self.assertEqual([r["error"] for r in failed["data"]], ["502"])
         self.assertEqual((await self.http.get(f"/runs/{run_id}/rows", params={"step": "nope"})).status_code, 400)
