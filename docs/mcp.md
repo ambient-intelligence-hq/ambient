@@ -79,12 +79,23 @@ the Studio's full engine key.
 
 | Tool | What it does |
 |---|---|
-| `save_manifest` | Saves a manifest folder's files as the next version of its recipe. Problems come back with where they are, and nothing is saved |
-| `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer |
+| `save_manifest` | Saves a manifest folder's files as the next version of its recipe. Problems come back with where they are, and nothing is saved. The answer lists each model step's call settings with the defaults filled in |
+| `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer. `max_attempts` is how many times it tries a video |
 | `job_status` | A run's progress and spend, and each step's rows by state and cost |
-| `read_job_rows` | One step's rows: `row_id`, moment id, and output or error |
-| `retry_job` | A new run over a run's failed videos; only missing or failed rows run again |
+| `read_job_rows` | One step's rows: `row_id`, moment id, output or error, and the model calls behind each row in short (finish reason, tokens against `max_tokens`, frames taken and sent, the checks run) |
+| `read_job_call` | One model call in full, as it happened: the system prompt, the prompt as sent, the settings, the frame times, the answer and the thinking, the token usage, and the checks the engine ran |
+| `preview_step` | What one step would send for one row of a video, without calling a model. Records nothing |
+| `try_step` | Makes that one call (or runs the code step) from files that need not be saved, and returns the full record. Costs one call; records nothing |
+| `list_models` | Price, per-request limits and measured facts for the models a step can use |
+| `retry_job` | A new run of the same version over a run's failed videos; every failed or missing row runs once more |
 | `control_job` | Pause, resume (optionally with a higher budget) or cancel a run |
+
+The tools report what happened and leave the reading to the agent: a failed
+row comes with the facts of its call, not with a cause. The settings an agent
+can change in response (`max_tokens`, `thinking`, `temperature`, `params`,
+`system`, `repair`, `frames`, `max_rows`, the model) are per step in the
+manifest. `try_step` is a model call outside any run's budget; the engine's
+daily spend cap still counts it.
 
 `MCP_JOB_MAX_BUDGET_USD` (default 5) is the most one run may be given. Each
 run also stops at its own budget, and the engine's daily spend cap applies to
@@ -92,8 +103,9 @@ every model call. Saving a manifest logs the file names, not the files.
 
 To review rows with a person, show them on a results page whose items call
 `ambient.feedback(row_id, ...)`: `read_feedback` then reports the rows by
-`row_id`. The server's instructions for an admin's token describe the whole
-loop: try on a sample, review, change the manifest, then run on every video.
+`row_id`. The server's instructions for an admin's token say what each tool
+returns and what the engine does by itself (reuse of rows, which failures a
+run tries again, frame thinning).
 
 `inspect_moment` and `analyze_video` count against the same question quotas as
 the Studio (`QUOTA_*`), and `search_moments` against the search quota.

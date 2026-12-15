@@ -64,7 +64,7 @@ function listed(admin: boolean) {
     })),
     ...(admin
       ? JOB_TOOLS.map((t) => ({
-          annotations: WRITES,
+          annotations: t.readOnly ? READ_ONLY : WRITES,
           description: t.description,
           inputSchema: t.inputSchema,
           name: t.name,

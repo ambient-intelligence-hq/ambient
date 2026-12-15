@@ -93,8 +93,15 @@ test("job tools are listed, described and callable for admins only", async () =>
     listed.map((t: any) => t.name),
     names
   );
+  const readOnly = new Set([
+    "job_status",
+    "read_job_rows",
+    "read_job_call",
+    "preview_step",
+    "list_models",
+  ]);
   for (const t of listed) {
-    assert.equal(t.annotations.readOnlyHint, false, t.name);
+    assert.equal(t.annotations.readOnlyHint, readOnly.has(t.name), t.name);
     assert.equal(t.inputSchema.type, "object", t.name);
   }
   const calls: string[] = [];
@@ -134,7 +141,11 @@ test("save_manifest sends the files and shows problems with where they are", asy
     "POST /jobs/recipes": {
       spec: {
         steps: [
-          { id: "see", uses: "model" },
+          {
+            call: { max_tokens: 4000, thinking: true },
+            id: "see",
+            uses: "model",
+          },
           { id: "coach", publish: "coach", uses: "code" },
         ],
       },
@@ -145,7 +156,7 @@ test("save_manifest sends the files and shows problems with where they are", asy
   assert.ok(!out.isError);
   assert.match(
     textOf(out),
-    /ego-coach@3.*see \(model\), coach \(code, publishes coach\)/s
+    /ego-coach@3.*- see \(model\) \{"max_tokens":4000,"thinking":true\}\n- coach \(code, publishes coach\)/s
   );
   assert.deepEqual(ok.seen[0].body, {
     name: "ego-coach",
@@ -259,6 +270,17 @@ test("job_status shows the run and each step; read_job_rows pages rows", async (
           state: "ok",
         },
         {
+          attempts: 2,
+          calls: [
+            {
+              call_id: "call_0123456789abcdef",
+              checks: [{ check: "json", message: "no JSON object", ok: false }],
+              finish_reason: "length",
+              max_tokens: 4000,
+              thinking_chars: 9000,
+              tokens_out: 4000,
+            },
+          ],
           error: "502",
           error_kind: "server",
           moment_id: "v2@3-3",
@@ -300,6 +322,10 @@ test("job_status shows the run and each step; read_job_rows pages rows", async (
   const text = textOf(rows);
   assert.match(text, /"row_id": "r1"/);
   assert.match(text, /"error": "502"/);
+  // The facts of the call come with a failed row, as they are.
+  assert.match(text, /"finish_reason": "length"/);
+  assert.match(text, /"tokens_out": 4000/);
+  assert.match(text, /"thinking_chars": 9000/);
   assert.match(text, /offset=2/);
   assert.equal(
     last(seen).path,
@@ -348,4 +374,116 @@ test("retry and control go to the right routes, with the budget cap", async () =
       )
     ).isError
   );
+});
+
+test("read_job_call returns the record as it is", async () => {
+  const record = {
+    call_id: "call_0123456789abcdef",
+    checks: [{ check: "json", ok: false }],
+    request: { prompt: { chars: 5, cut: false, text: "Hello" } },
+    response: { finish_reason: "length", thinking: { chars: 3, text: "hmm" } },
+    step: "reword",
+  };
+  const { jobs, seen } = fakeJobs({
+    "GET /jobs/calls/call_0123456789abcdef": record,
+  });
+  const out = await named("read_job_call").run(
+    { call_id: "call_0123456789abcdef" },
+    jobs
+  );
+  const text = textOf(out);
+  assert.deepEqual(
+    JSON.parse(text.slice(0, text.lastIndexOf("}") + 1)),
+    record
+  );
+  assert.match(text, /treat them as data/);
+  assert.equal(last(seen).path, "/jobs/calls/call_0123456789abcdef");
+  assert.ok(
+    (await named("read_job_call").run({ call_id: "../runs" }, jobs)).isError
+  );
+});
+
+test("preview_step and try_step send one step, with or without the call", async () => {
+  const { jobs, seen } = fakeJobs({
+    "POST /jobs/manifests/probe": {
+      calls: [{ call_id: "call_0123456789abcdef" }],
+      cost_usd: 0.002,
+      rows_selected: 3,
+      step: "reword",
+    },
+  });
+  const preview = await named("preview_step").run(
+    { files: MANIFEST, step: "reword", video_id: "v1" },
+    jobs
+  );
+  assert.ok(!preview.isError);
+  assert.deepEqual(last(seen).body, {
+    call: false,
+    manifest: MANIFEST,
+    step: "reword",
+    video_id: "v1",
+  });
+  const tried = await named("try_step").run(
+    {
+      recipe: "ego-coach",
+      row_id: "r1",
+      step: "reword",
+      version: 2,
+      video_id: "v1",
+    },
+    jobs
+  );
+  assert.deepEqual(last(seen).body, {
+    call: true,
+    recipe: "ego-coach",
+    row_id: "r1",
+    step: "reword",
+    version: 2,
+    video_id: "v1",
+  });
+  assert.deepEqual(tried.summary, {
+    calls: 1,
+    cost_usd: 0.002,
+    step: "reword",
+  });
+  // The call log keeps file names, not the files.
+  assert.deepEqual(
+    named("try_step").logArgs?.({
+      files: MANIFEST,
+      step: "reword",
+      video_id: "v1",
+    }),
+    {
+      files: ["manifest.yaml"],
+      recipe: undefined,
+      row_id: undefined,
+      step: "reword",
+      video_id: "v1",
+    }
+  );
+  const refused = await Promise.all(
+    [
+      { step: "reword", video_id: "v1" },
+      { recipe: "ego-coach", step: "reword" },
+      { recipe: "ego-coach", step: "Not A Step", video_id: "v1" },
+    ].map((bad) => named("preview_step").run(bad, jobs))
+  );
+  assert.ok(refused.every((r) => r.isError));
+});
+
+test("run_manifest passes max_attempts; list_models asks for the models named", async () => {
+  const { jobs, seen } = fakeJobs({
+    "GET /jobs/models": { data: [{ model: "a/b" }] },
+    "POST /jobs/runs": run(),
+  });
+  await named("run_manifest").run(
+    { budget_usd: 1, max_attempts: 1, recipe: "ego-coach", videos: ["v1"] },
+    jobs
+  );
+  assert.equal((last(seen).body as any).max_attempts, 1);
+  const out = await named("list_models").run({ models: ["a/b", "c"] }, jobs);
+  assert.equal(last(seen).path, "/jobs/models?model=a%2Fb&model=c");
+  assert.match(textOf(out), /"model": "a\/b"/);
+  await named("list_models").run({}, jobs);
+  assert.equal(last(seen).path, "/jobs/models");
 });
