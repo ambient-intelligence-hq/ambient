@@ -1,0 +1,80 @@
+format: ambient.manifest/v1
+name: ego-coach
+version: 5
+description: >
+  Reasoning lines and reworded coach lines for proactive egocentric
+  assistance. Timing and speak-or-stay-silent decisions come from the source
+  and are never changed.
+environment: ambient/python@1
+
+source:
+  layer: decisions                    # the dataset's own rows
+
+defaults:
+  frames: { fps: 2, before: 8s }      # stills only, never a clip
+  model: qwen4-35b-a3b
+
+steps:
+  see:
+    uses: model
+    rows: source
+    prompt: prompts/see.md
+    output: schemas/line.json
+
+  check:                              # level 1: every row
+    uses: model
+    rows: source
+    read: [see.line, source.request, source.decision, source.plan]
+    frames: { before: 8s, after: 8s } # the prompt says: do not cite the next 8 s or the plan
+    prompt: prompts/check.md
+    output: schemas/decision.json
+
+  recover:                            # level 2: a second model looks again
+    uses: model
+    model: second-model
+    rows: check where status == not_followed
+    read: [see.line, check.status, check.reason]
+    prompt: prompts/recover.md
+    output: schemas/recover.json
+
+  status:                             # which answer stands
+    uses: code
+    entry: steps/logic.py:status
+    rows: check
+    read: [check.status, check.reason, recover.status, recover.reason,
+           source.origin, source.reference_status]
+    output: schemas/decision.json
+
+  follow:                             # follow pass, no future frames
+    uses: model
+    model: qwen3.8-27b
+    rows: status where status in [not_yet, not_followed]
+    read: [status.status, status.reason]
+    frames: { before: 8s, after: 0s }
+    prompt: prompts/follow.md
+    output: schemas/decision.json
+
+  decision:                           # follow's answer where it ran
+    uses: code
+    entry: steps/logic.py:decision
+    rows: status
+    read: [status.status, status.reason, follow.status, follow.reason]
+    output: schemas/decision.json
+
+  reword:                             # one call per video
+    uses: model
+    model: qwen3.8-27b
+    rows: decision
+    group: video
+    max_rows: 80
+    read: [source.line, decision.status, decision.reason]
+    prompt: prompts/reword.md
+    output: schemas/line.json
+
+  coach:                              # keep the rewrite only if it passes
+    uses: code
+    entry: steps/logic.py:coach
+    rows: decision
+    read: [source.line, source.plan, reword.line, decision.status, decision.reason]
+    output: schemas/coach.json
+    publish: coach

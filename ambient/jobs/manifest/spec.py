@@ -1,0 +1,535 @@
+"""Load and check a manifest: a folder of files that says how to annotate videos.
+
+    ego-coach/
+      manifest.yaml       the steps
+      prompts/*.md        prompts for model steps
+      schemas/*.json      JSON Schemas for step outputs
+      steps/*.py          functions for code steps
+
+A manifest arrives as its files (path -> text), from a folder on disk or from a
+caller that sent them. Everything is checked here, before anything runs: the
+format, every reference between steps, prompts, schemas, code entry points,
+filters, and the order the steps run in. Errors carry the path to what is wrong
+(`steps.recover.read[1]`), so an agent writing a manifest can fix it.
+
+Nothing here touches a database, a video or a model.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import yaml
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
+
+from ambient.jobs.manifest.filters import Expr, FilterError, fields as filter_fields, parse_filter, to_text
+
+FORMAT = "ambient.manifest/v1"
+MANIFEST_FILE = "manifest.yaml"
+DEFAULT_ENVIRONMENT = "ambient/python@1"
+ENVIRONMENTS = {"ambient/python@1"}
+SOURCE = "source"
+
+# Bumped when the engine changes how a kind of step runs, so earlier results
+# are not reused for it.
+STEP_KIND_VERSIONS = {"model": 1, "code": 1}
+
+MAX_FILES = 200
+MAX_FILE_BYTES = 256 * 1024
+MAX_STEPS = 50
+DEFAULT_MAX_ROWS = 80
+DEFAULT_ROWS_PER_CALL = 500
+DEFAULT_CODE_SECONDS = 30
+DEFAULT_CODE_MEMORY_MB = 1024
+
+_NAME = r"^[a-z][a-z0-9-]{0,62}$"
+_STEP_ID = r"^[a-z][a-z0-9_]{0,40}$"
+_LAYER = r"^[a-z][a-z0-9_/-]{0,80}$"
+_DURATION = r"^\d+(\.\d+)?s$"
+# A field a prompt asks to have filled in: {see.line}
+_PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}")
+
+_DURATION_OR_NUMBER = {"oneOf": [{"type": "number", "minimum": 0, "maximum": 600},
+                                  {"type": "string", "pattern": _DURATION}]}
+_FRAMES = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "fps": {"type": "number", "exclusiveMinimum": 0, "maximum": 8},
+        "before": _DURATION_OR_NUMBER,
+        "after": _DURATION_OR_NUMBER,
+        "max_side": {"type": "integer", "minimum": 64, "maximum": 2048},
+    },
+}
+_STEP = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["uses", "rows", "output"],
+    "properties": {
+        "uses": {"enum": ["model", "code"]},
+        "rows": {"type": "string", "minLength": 1},
+        "read": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
+        "frames": _FRAMES,
+        "model": {"type": "string", "minLength": 1},
+        "prompt": {"type": "string"},
+        "entry": {"type": "string", "pattern": r"^[\w./-]+\.py:[A-Za-z_]\w*$"},
+        "output": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+        "group": {"enum": ["video"]},
+        "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
+        "rows_per_call": {"type": "integer", "minimum": 1, "maximum": 5000},
+        "limits": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 600},
+                "memory_mb": {"type": "integer", "minimum": 64, "maximum": 8192},
+            },
+        },
+        "publish": {"type": "string", "pattern": _LAYER},
+    },
+}
+
+# The JSON Schema of manifest.yaml. `python -m ambient.jobs manifest schema`
+# prints it, so an agent can check a manifest before sending it.
+MANIFEST_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Ambient manifest",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["format", "name", "source", "steps"],
+    "properties": {
+        "format": {"const": FORMAT},
+        "name": {"type": "string", "pattern": _NAME},
+        "version": {"type": ["integer", "string"]},
+        "description": {"type": "string", "maxLength": 2000},
+        "environment": {"type": "string"},
+        "source": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["layer"],
+            "properties": {"layer": {"type": "string", "pattern": _LAYER}},
+        },
+        "defaults": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"frames": _FRAMES, "model": {"type": "string", "minLength": 1}},
+        },
+        "steps": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": MAX_STEPS,
+            "propertyNames": {"pattern": _STEP_ID, "not": {"const": SOURCE}},
+            "additionalProperties": _STEP,
+        },
+    },
+}
+
+
+class ManifestError(ValueError):
+    """Everything wrong with a manifest, each as (where, what)."""
+
+    def __init__(self, problems: list[tuple[str, str]]) -> None:
+        self.problems = problems
+        super().__init__("\n".join(f"{where}: {what}" if where else what for where, what in problems))
+
+
+@dataclass(frozen=True)
+class Frames:
+    fps: float
+    before: float
+    after: float
+    max_side: Optional[int] = None
+
+
+@dataclass
+class Step:
+    id: str
+    uses: str
+    rows_from: str                      # "source" or a step id
+    where: Optional[Expr]
+    read: list[tuple[str, str]]         # (layer, field); layer is "source" or a step id
+    output_schema: dict[str, Any]
+    frames: Optional[Frames] = None
+    model: Optional[str] = None
+    prompt_path: Optional[str] = None
+    entry_path: Optional[str] = None
+    entry_function: Optional[str] = None
+    group: Optional[str] = None
+    max_rows: Optional[int] = None
+    rows_per_call: Optional[int] = None
+    code_seconds: Optional[float] = None
+    code_memory_mb: Optional[int] = None
+    publish: Optional[str] = None
+    depends_on: list[str] = field(default_factory=list)
+    hash: str = ""
+
+    def output_fields(self) -> Optional[set[str]]:
+        props = self.output_schema.get("properties")
+        return set(props) if isinstance(props, dict) else None
+
+
+@dataclass
+class Manifest:
+    name: str
+    version: Optional[Any]
+    description: str
+    environment: str
+    source_layer: str
+    steps: list[Step]                   # in the order they run
+    files: dict[str, str]
+    hash: str
+
+    def step(self, step_id: str) -> Step:
+        for s in self.steps:
+            if s.id == step_id:
+                return s
+        raise KeyError(step_id)
+
+    @property
+    def published(self) -> list[Step]:
+        return [s for s in self.steps if s.publish]
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def manifest_hash(files: dict[str, str]) -> str:
+    return _sha(_canonical(sorted(files.items())))
+
+
+def _seconds(value: Any) -> float:
+    if isinstance(value, str):
+        return float(value[:-1])
+    return float(value)
+
+
+def _clean_path(path: str) -> Optional[str]:
+    """A path inside the manifest folder, written the same way every time."""
+    p = Path(path)
+    if p.is_absolute() or ".." in p.parts or not path.strip():
+        return None
+    return p.as_posix()
+
+
+def read_folder(folder: str | Path) -> dict[str, str]:
+    """A manifest folder's files as {relative path: text}. Hidden files and
+    folders (`.git`, `.DS_Store`) and caches are left out."""
+    root = Path(folder)
+    if not (root / MANIFEST_FILE).is_file():
+        raise ManifestError([("", f"no {MANIFEST_FILE} in {root}")])
+    files: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root)
+        if not path.is_file() or any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+            continue
+        if len(files) >= MAX_FILES:
+            raise ManifestError([("", f"a manifest folder holds at most {MAX_FILES} files")])
+        try:
+            files[rel.as_posix()] = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ManifestError([(rel.as_posix(), "not a text file")]) from None
+    return files
+
+
+def _schema_problems(doc: Any) -> list[tuple[str, str]]:
+    problems = []
+    for err in sorted(Draft202012Validator(MANIFEST_SCHEMA).iter_errors(doc), key=lambda e: list(e.path)):
+        where = ".".join(str(p) if not isinstance(p, int) else f"[{p}]" for p in err.absolute_path)
+        where = where.replace(".[", "[")
+        problems.append((where, err.message))
+    return problems
+
+
+def _layer_and_field(ref: str) -> tuple[str, str] | None:
+    if ref.count(".") < 1:
+        return None
+    layer, _, name = ref.partition(".")
+    return (layer, name) if layer and name else None
+
+
+def load_manifest(files: dict[str, str]) -> Manifest:
+    """Check a manifest's files and return it ready to run. Raises ManifestError
+    listing every problem found."""
+    problems: list[tuple[str, str]] = []
+    if len(files) > MAX_FILES:
+        raise ManifestError([("", f"a manifest holds at most {MAX_FILES} files")])
+    clean: dict[str, str] = {}
+    for path, text in files.items():
+        p = _clean_path(path)
+        if p is None:
+            problems.append((path, "file paths must stay inside the manifest folder"))
+            continue
+        if not isinstance(text, str):
+            problems.append((path, "file contents must be text"))
+            continue
+        if len(text.encode()) > MAX_FILE_BYTES:
+            problems.append((path, f"larger than {MAX_FILE_BYTES // 1024} KB"))
+        clean[p] = text
+    if MANIFEST_FILE not in clean:
+        raise ManifestError(problems + [("", f"{MANIFEST_FILE} is missing")])
+    try:
+        doc = yaml.safe_load(clean[MANIFEST_FILE])
+    except yaml.YAMLError as exc:
+        raise ManifestError([(MANIFEST_FILE, f"not valid YAML: {exc}")]) from None
+    problems += _schema_problems(doc)
+    if problems:
+        raise ManifestError(problems)
+
+    defaults = doc.get("defaults") or {}
+    default_frames = defaults.get("frames") or {}
+    step_ids = list(doc["steps"])
+    steps: list[Step] = []
+    published: dict[str, str] = {}
+
+    def frames_of(raw: Optional[dict]) -> Frames:
+        merged = {**default_frames, **(raw or {})}
+        if "fps" not in merged:
+            raise KeyError("fps")
+        return Frames(fps=float(merged["fps"]), before=_seconds(merged.get("before", 0)),
+                      after=_seconds(merged.get("after", 0)), max_side=merged.get("max_side"))
+
+    for sid in step_ids:
+        raw = doc["steps"][sid]
+        at = f"steps.{sid}"
+        before = len(problems)
+
+        # rows: "<layer>" or "<layer> where <filter>"
+        rows_text = raw["rows"].strip()
+        rows_from, _, where_text = rows_text.partition(" where ")
+        rows_from = rows_from.strip()
+        where: Optional[Expr] = None
+        if rows_from != SOURCE and rows_from not in step_ids:
+            problems.append((f"{at}.rows", f"{rows_from!r} is neither `source` nor a step"))
+        if rows_from == sid:
+            problems.append((f"{at}.rows", "a step cannot take rows from itself"))
+        if where_text.strip():
+            try:
+                where = parse_filter(where_text)
+            except FilterError as exc:
+                problems.append((f"{at}.rows", str(exc)))
+
+        read: list[tuple[str, str]] = []
+        for i, ref in enumerate(raw.get("read") or []):
+            parsed = _layer_and_field(ref)
+            if parsed is None:
+                problems.append((f"{at}.read[{i}]", f"{ref!r} should be <layer>.<field>, e.g. see.line"))
+                continue
+            layer, _ = parsed
+            if layer != SOURCE and layer not in step_ids:
+                problems.append((f"{at}.read[{i}]", f"{layer!r} is neither `source` nor a step"))
+            elif layer == sid:
+                problems.append((f"{at}.read[{i}]", "a step cannot read its own output"))
+            read.append(parsed)
+
+        # output: a schema file in the folder, or an inline schema
+        out = raw["output"]
+        schema: dict[str, Any] = {}
+        if isinstance(out, str):
+            path = _clean_path(out)
+            if path is None or path not in clean:
+                problems.append((f"{at}.output", f"no file {out!r} in the manifest"))
+            else:
+                try:
+                    schema = json.loads(clean[path])
+                except json.JSONDecodeError as exc:
+                    problems.append((path, f"not valid JSON: {exc}"))
+        else:
+            schema = out
+        if schema:
+            try:
+                Draft202012Validator.check_schema(schema)
+            except SchemaError as exc:
+                problems.append((f"{at}.output", f"not a valid JSON Schema: {exc.message}"))
+            if schema.get("type") not in ("object", None):
+                problems.append((f"{at}.output", "a step's output is an object: use \"type\": \"object\""))
+
+        step = Step(id=sid, uses=raw["uses"], rows_from=rows_from, where=where, read=read,
+                    output_schema=schema, group=raw.get("group"), publish=raw.get("publish"))
+
+        if raw["uses"] == "model":
+            for key in ("entry", "rows_per_call", "limits"):
+                if key in raw:
+                    problems.append((f"{at}.{key}", "only code steps take this"))
+            step.model = raw.get("model") or defaults.get("model")
+            if not step.model:
+                problems.append((f"{at}.model", "a model step needs a model (here or in defaults)"))
+            prompt = raw.get("prompt")
+            path = _clean_path(prompt) if prompt else None
+            if not prompt:
+                problems.append((f"{at}.prompt", "a model step needs a prompt file"))
+            elif path is None or path not in clean:
+                problems.append((f"{at}.prompt", f"no file {prompt!r} in the manifest"))
+            else:
+                step.prompt_path = path
+                read_refs = {f"{layer}.{name}" for layer, name in read}
+                for ref in sorted(set(_PLACEHOLDER.findall(clean[path]))):
+                    if ref not in read_refs:
+                        problems.append((f"{at}.prompt", f"{path} uses {{{ref}}}, which is not in this step's read"))
+            try:
+                step.frames = frames_of(raw.get("frames"))
+            except KeyError:
+                problems.append((f"{at}.frames", "frames need a frame rate (fps), here or in defaults"))
+        else:
+            for key in ("model", "prompt"):
+                if key in raw:
+                    problems.append((f"{at}.{key}", "only model steps take this"))
+            entry = raw.get("entry")
+            if not entry:
+                problems.append((f"{at}.entry", "a code step needs an entry, e.g. steps/logic.py:status"))
+            else:
+                file, _, func = entry.partition(":")
+                path = _clean_path(file)
+                if path is None or path not in clean:
+                    problems.append((f"{at}.entry", f"no file {file!r} in the manifest"))
+                else:
+                    step.entry_path, step.entry_function = path, func
+                    try:
+                        tree = ast.parse(clean[path], filename=path)
+                    except SyntaxError as exc:
+                        problems.append((path, f"Python syntax error on line {exc.lineno}: {exc.msg}"))
+                    else:
+                        defined = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                        if func not in defined:
+                            problems.append((f"{at}.entry", f"{path} has no top-level function {func!r}"))
+            if "frames" in raw:              # code steps get frames only when they ask
+                try:
+                    step.frames = frames_of(raw["frames"])
+                except KeyError:
+                    problems.append((f"{at}.frames", "frames need a frame rate (fps), here or in defaults"))
+            limits = raw.get("limits") or {}
+            step.rows_per_call = raw.get("rows_per_call", DEFAULT_ROWS_PER_CALL)
+            step.code_seconds = float(limits.get("seconds", DEFAULT_CODE_SECONDS))
+            step.code_memory_mb = int(limits.get("memory_mb", DEFAULT_CODE_MEMORY_MB))
+
+        if step.group:
+            step.max_rows = raw.get("max_rows", DEFAULT_MAX_ROWS)
+        elif "max_rows" in raw:
+            problems.append((f"{at}.max_rows", "max_rows goes with group: video"))
+
+        if step.publish:
+            if step.publish == doc["source"]["layer"]:
+                problems.append((f"{at}.publish", "cannot publish over the source layer"))
+            elif step.publish in published:
+                problems.append((f"{at}.publish", f"{published[step.publish]} already publishes {step.publish!r}"))
+            published[step.publish] = sid
+
+        steps.append(step)          # kept even with problems, so its reads are checked too
+
+    # Fields a step reads from another step must be in that step's output.
+    # Checked for every step, so one pass reports everything it can.
+    by_id = {s.id: s for s in steps}
+    for s in steps:
+        refs = [(f"steps.{s.id}.read[{i}]", layer, name) for i, (layer, name) in enumerate(s.read)]
+        if s.where is not None:
+            for f in filter_fields(s.where):
+                parsed = _layer_and_field(f)
+                layer, name = parsed if parsed and (parsed[0] == SOURCE or parsed[0] in by_id) \
+                    else (s.rows_from, f)
+                refs.append((f"steps.{s.id}.rows", layer, name))
+        for where_, layer, name in refs:
+            if layer == SOURCE or layer not in by_id:
+                continue
+            known = by_id[layer].output_fields()
+            if known is not None and name not in known and name not in ("start", "end"):
+                problems.append((where_, f"{layer} has no output field {name!r} (it has: {', '.join(sorted(known))})"))
+    if problems:
+        raise ManifestError(problems)
+
+    ordered = _order(steps, problems)
+    if problems:
+        raise ManifestError(problems)
+
+    environment = doc.get("environment") or DEFAULT_ENVIRONMENT
+    if environment not in ENVIRONMENTS and any(s.uses == "code" for s in ordered):
+        raise ManifestError([("environment", f"unknown environment {environment!r}; known: {', '.join(sorted(ENVIRONMENTS))}")])
+
+    manifest = Manifest(name=doc["name"], version=doc.get("version"), description=doc.get("description") or "",
+                        environment=environment, source_layer=doc["source"]["layer"], steps=ordered,
+                        files=clean, hash=manifest_hash(clean))
+    _hash_steps(manifest)
+    return manifest
+
+
+def _depends(step: Step) -> list[str]:
+    deps: list[str] = []
+
+    def add(layer: str) -> None:
+        if layer != SOURCE and layer not in deps:
+            deps.append(layer)
+
+    add(step.rows_from)
+    for layer, _ in step.read:
+        add(layer)
+    if step.where is not None:
+        for f in filter_fields(step.where):
+            parsed = _layer_and_field(f)
+            if parsed:
+                add(parsed[0])
+    return [d for d in deps if d != step.id]
+
+
+def _order(steps: list[Step], problems: list[tuple[str, str]]) -> list[Step]:
+    """Steps in the order they can run: each after every step it reads, and
+    otherwise in the order the manifest lists them."""
+    by_id = {s.id: s for s in steps}
+    for s in steps:
+        s.depends_on = [d for d in _depends(s) if d in by_id]
+    done: list[Step] = []
+    placed: set[str] = set()
+    remaining = list(steps)
+    while remaining:
+        ready = next((s for s in remaining if all(d in placed for d in s.depends_on)), None)
+        if ready is None:
+            cycle = ", ".join(s.id for s in remaining)
+            problems.append(("steps", f"these steps read each other in a loop: {cycle}"))
+            return done
+        done.append(ready)
+        placed.add(ready.id)
+        remaining.remove(ready)
+    return done
+
+
+def _code_files(manifest_files: dict[str, str], entry_path: str) -> list[tuple[str, str]]:
+    """The files a code step can import: everything in its entry's top folder."""
+    top = entry_path.split("/")[0] if "/" in entry_path else ""
+    return sorted((p, t) for p, t in manifest_files.items()
+                  if p.endswith(".py") and (p.startswith(top + "/") if top else "/" not in p))
+
+
+def _hash_steps(manifest: Manifest) -> None:
+    """Give every step its hash: what it is, plus the hashes of what it reads.
+    The manifest's name, version, description and file names do not count."""
+    hashes: dict[str, str] = {}
+    for s in manifest.steps:
+        ident: dict[str, Any] = {
+            "kind": s.uses,
+            "kind_version": STEP_KIND_VERSIONS[s.uses],
+            "source": manifest.source_layer,
+            "rows": [s.rows_from if s.rows_from == SOURCE else hashes[s.rows_from],
+                     to_text(s.where) if s.where is not None else None],
+            "read": sorted([layer if layer == SOURCE else hashes[layer], name] for layer, name in s.read),
+            "depends": sorted(hashes[d] for d in s.depends_on),
+            "output": s.output_schema,
+            "frames": None if s.frames is None else [s.frames.fps, s.frames.before, s.frames.after, s.frames.max_side],
+            "group": [s.group, s.max_rows],
+        }
+        if s.uses == "model":
+            ident["model"] = s.model
+            ident["prompt"] = manifest.files[s.prompt_path]
+        else:
+            ident["environment"] = manifest.environment
+            ident["entry"] = [_sha(manifest.files[s.entry_path]), s.entry_function]
+            ident["code"] = [t for _, t in _code_files(manifest.files, s.entry_path)]
+        s.hash = _sha(_canonical(ident))
+        hashes[s.id] = s.hash

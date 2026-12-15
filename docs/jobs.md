@@ -97,3 +97,87 @@ that produced it) and `_tokens`.
 `python -m ambient.jobs` works on the same tables directly: `recipe save`,
 `sample save`, `run start`, `work`, `status`, `pause`, `resume`, `cancel`,
 `compare`. A run started there is picked up by a running engine.
+
+## Manifests
+
+A recipe runs one prompt per video. A **manifest** describes an annotation in
+several steps: each step reads rows (from a source layer of annotations, or
+from an earlier step), runs one model call or one Python function per row, and
+writes its own rows. It is a folder, meant to live in git:
+
+```
+ego-coach/
+  manifest.yaml       the steps
+  prompts/*.md        prompts for model steps
+  schemas/*.json      JSON Schemas for each step's output
+  steps/*.py          functions for code steps
+```
+
+`tests/fixtures/manifests/ego-coach` is a complete example. Running manifests
+is not wired in yet; for now a manifest can be checked:
+
+```bash
+python -m ambient.jobs manifest check path/to/manifest-folder
+python -m ambient.jobs manifest schema      # the JSON Schema of manifest.yaml
+```
+
+`check` lists every problem with where it is (`steps.recover.read[2]: …`), or
+prints the steps in the order they run, with each step's hash.
+
+### `manifest.yaml`
+
+| Field | |
+|---|---|
+| `format` | `ambient.manifest/v1` |
+| `name` | Lower case, digits and `-` |
+| `version`, `description` | For people; they change no results |
+| `source.layer` | The annotation layer whose rows the steps start from |
+| `defaults` | `frames` and `model` used by every step that does not set its own |
+| `environment` | What code steps run in; `ambient/python@1` (the default) |
+| `steps` | Step id → step, below |
+
+A step:
+
+| Field | |
+|---|---|
+| `uses` | `model` or `code` |
+| `rows` | Where its rows come from: `source` or a step id, with an optional filter: `check where status == not_followed` |
+| `read` | Fields it gets from other layers, joined by row id: `see.line`, `source.plan` |
+| `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`. Model steps always get frames; code steps only when they set this |
+| `model`, `prompt` | Model steps: the model, and a prompt file. `{see.line}` in a prompt is filled in from `read` |
+| `entry` | Code steps: `steps/logic.py:status` |
+| `output` | A JSON Schema file (or an inline schema) every answer is checked against |
+| `group`, `max_rows` | `group: video` hands a video's rows to one call, at most `max_rows` (80) at a time |
+| `rows_per_call`, `limits` | Code steps: rows per call (500), `seconds` (30) and `memory_mb` (1024) per call |
+| `publish` | A layer name: this step's rows become annotations people see and search. Other steps' rows stay internal |
+
+Steps run in the order their reads require, otherwise in the order listed.
+
+**Filters** compare a field with a value or a list: `==`, `!=`, `<`, `<=`,
+`>`, `>=`, `in [a, b]`, `not in [a, b]`, joined with `and` / `or` and
+parentheses. A bare field is a field of the rows the step takes; `layer.field`
+reads another layer. A field from a step that did not run on a row is absent:
+`== x` and `in [...]` are then false, `!=` and `not in` true.
+
+### Code steps
+
+```python
+def status(rows: list[dict]) -> list[dict]:
+    # each row: {"row_id": ..., "check.status": ..., ...} (the fields in `read`)
+    # return one dict per row to keep: {"row_id": ..., <output fields>}
+    # a row left out is dropped
+```
+
+The function runs in a separate Python process with no environment from the
+engine (no keys, no database address) and a time limit. That suits the
+operator's own manifests; code from other people will run in the E2B sandbox
+instead, behind the same contract.
+
+### Step hashes
+
+Each step has a hash made of what it is (kind, model, prompt contents, output
+schema, frames, filter, code) and the hashes of the steps it reads. A step's
+results are kept under its hash, so a new version of a manifest reruns only the
+steps whose hash changed and the steps after them. Editing `reword`'s prompt
+reruns `reword` and `coach`; renaming a prompt file, or changing `version` or
+`description`, reruns nothing.

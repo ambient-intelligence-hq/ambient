@@ -67,7 +67,35 @@ def _parser() -> argparse.ArgumentParser:
     c = sub.add_parser("compare")
     c.add_argument("run_a")
     c.add_argument("run_b")
+
+    m = sub.add_parser("manifest", help="check a manifest folder (no database needed)")
+    m = m.add_subparsers(dest="action", required=True)
+    m.add_parser("check").add_argument("folder")
+    m.add_parser("schema", help="print the JSON Schema of manifest.yaml")
     return p
+
+
+def _manifest_command(args: argparse.Namespace) -> int:
+    from ambient.jobs.manifest import MANIFEST_SCHEMA, ManifestError, load_manifest, read_folder
+
+    if args.action == "schema":
+        print(json.dumps(MANIFEST_SCHEMA, indent=2))
+        return 0
+    try:
+        manifest = load_manifest(read_folder(args.folder))
+    except ManifestError as exc:
+        print(f"{len(exc.problems)} problem(s):", file=sys.stderr)
+        for where, what in exc.problems:
+            print(f"  {where or '(manifest)'}: {what}", file=sys.stderr)
+        return 1
+    print(f"{manifest.name}  version {manifest.version}  hash {manifest.hash[:12]}")
+    print(f"  source layer  {manifest.source_layer}")
+    for s in manifest.steps:
+        what = s.model if s.uses == "model" else f"{s.entry_path}:{s.entry_function}"
+        rows = s.rows_from + (" (filtered)" if s.where is not None else "")
+        extra = f"  -> publishes {s.publish}" if s.publish else ""
+        print(f"  {s.id:<12} {s.uses:<5} {what:<28} rows from {rows:<20} {s.hash[:10]}{extra}")
+    return 0
 
 
 def _split_recipe(ref: str) -> tuple[str, int | None]:
@@ -114,6 +142,8 @@ async def _compare(store: JobStore, run_a: str, run_b: str) -> None:
 
 async def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.cmd == "manifest":
+        return _manifest_command(args)
     store = JobStore(schema=os.environ.get("AMBIENT_JOBS_SCHEMA") or None)
     await store.connect()
     try:

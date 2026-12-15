@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "required": ["status", "reason", "recovery_line"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {"enum": ["followed", "underway", "not_yet", "not_followed", "no_action"]},
+    "reason": {"type": "string", "maxLength": 200},
+    "recovery_line": {"type": "string", "maxLength": 160}
+  }
+}
