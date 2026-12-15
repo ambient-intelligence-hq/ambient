@@ -216,12 +216,16 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("see", f.calls)
         self.assertEqual(result.output["failed_rows"], 0)
 
-    async def test_failed_rows_stop_after_three_tries(self):
+    async def test_failed_rows_run_again_on_every_attempt_at_the_video(self):
         f = Fakes()
         f.fail["see"] = "server"
-        for _ in range(4):
+        for _ in range(3):
             await self.summary(f)
-        self.assertEqual(f.calls["see"], 4 * 3)               # three tries per row, then left alone
+        self.assertEqual(f.calls["see"], 3 * 4)               # the job's max_attempts bounds this
+        del f.fail["see"]
+        f.calls.clear()
+        out = await self.summary(f)                           # e.g. a new run after a fix
+        self.assertEqual((f.calls["see"], out["failed_rows"]), (4, 0))
 
     async def test_a_rate_limit_ends_the_item_and_keeps_finished_rows(self):
         f = Fakes()
@@ -364,3 +368,26 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServicesHelpersTest(unittest.TestCase):
+    def test_answers_with_thinking_or_fences_still_parse(self):
+        from ambient.jobs.manifest_services import _parse_json
+        want = {"status": "not_followed", "reason": "no"}
+        for text in ['{"status": "not_followed", "reason": "no"}',
+                     '{\n  "status": "not_followed",\n  "reason": "no"\n}<think>\nThe task: {braces} here',
+                     '<think>first I look {x}</think>\n{"status": "not_followed", "reason": "no"}',
+                     '```json\n{"status": "not_followed", "reason": "no"}\n```',
+                     'Sure: {"status": "not_followed", "reason": "no"} hope that helps']:
+            self.assertEqual(_parse_json(text), want, text[:40])
+        with self.assertRaises(ModelCallError):
+            _parse_json("<think>no answer at all")
+
+    def test_frames_are_thinned_to_the_models_limits(self):
+        from types import SimpleNamespace
+        from ambient.jobs.manifest_services import fit_frames
+        frames = [SimpleNamespace(frame_url="data:" + "x" * 100, timestamp=i) for i in range(16)]
+        self.assertEqual([f.timestamp for f in fit_frames(frames, 3, None)], [0, 8, 15])
+        self.assertEqual(len(fit_frames(frames, 100, None)), 16)
+        self.assertEqual([f.timestamp for f in fit_frames(frames, 1, None)], [8])
+        self.assertLessEqual(sum(len(f.frame_url) for f in fit_frames(frames, 100, 500)), 500)

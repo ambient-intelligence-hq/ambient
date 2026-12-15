@@ -138,7 +138,10 @@ manifest has model steps needs `budget_usd`, and a price for every model.
   steps and later runs find the same row.
 - **Model steps** get the row's frames (from the source video on this host,
   whatever `SANDBOX_BACKEND` says) and the prompt with `{layer.field}` filled
-  in; fields in `read` the prompt does not use are added after it. The answer
+  in; fields in `read` the prompt does not use are added after it. Frames are
+  thinned evenly to what the model takes in one request (its measured image
+  and size limits), and the prompt says so when they are. An answer may wrap
+  its JSON in a code fence or a `<think>` block; the first JSON object counts. The answer
   must match the output schema; a wrong one is asked again once. These are
   direct calls, not sessions: they take no run slot, but every call counts
   toward the daily spend cap and stops when the engine is paused.
@@ -148,8 +151,9 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 - **Failures stay with their rows.** A row whose call or code failed is kept
   out of later steps that take rows from that step (steps that only `read` it
   run without the field). The video is then tried again, running only its
-  failed rows, up to three times per row; a video that still has failed rows
-  ends as failed (`rows_failed`) and is not reused. A rate limit, the spend
+  failed rows, up to the run's `max_attempts`; a video that still has failed
+  rows ends as failed (`rows_failed`) and is not reused. A later run tries its
+  failed rows again. A rate limit, the spend
   cap or a paused engine ends the video early instead, and it carries on later.
 - **Publishing.** When a video is done, the rows of a step with `publish`
   replace that video's rows in the named annotation layer, which search then

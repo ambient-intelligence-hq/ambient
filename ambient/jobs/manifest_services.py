@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from typing import Any, Optional
 
 from ambient.config import settings
@@ -22,21 +23,47 @@ SYSTEM = ("You annotate video. Answer only from what the frames and the given fi
 MAX_ANSWER_TOKENS = 4000
 
 
+_THINK = re.compile(r"<think>.*?(</think>|$)", re.S)
+
+
 def _parse_json(text: str) -> Any:
-    t = (text or "").strip()
+    """The first JSON object in an answer. Some models wrap it in a code fence or
+    put a <think> block before or after it; both are ignored."""
+    t = _THINK.sub("", text or "").strip()
     if t.startswith("```"):
         t = t.strip("`")
         t = t[4:] if t.lower().startswith("json") else t
-    try:
-        return json.loads(t)
-    except ValueError:
-        start, end = t.find("{"), t.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                return json.loads(t[start:end + 1])
-            except ValueError:
-                pass
+    decoder = json.JSONDecoder()
+    start = t.find("{")
+    for _ in range(20):
+        if start < 0:
+            break
+        try:
+            value, _end = decoder.raw_decode(t, start)
+            if isinstance(value, dict):
+                return value
+        except ValueError:
+            pass
+        start = t.find("{", start + 1)
     raise ModelCallError("bad_answer", f"the answer is not JSON: {t[:200]}")
+
+
+def fit_frames(frames: list[Any], max_images: int, max_inline_bytes: Optional[int]) -> list[Any]:
+    """Thin frames evenly (keeping the first and last) to what the model takes in
+    one request: at most `max_images`, and data URLs within `max_inline_bytes`."""
+    keep = list(frames)
+    if max_images and len(keep) > max_images:
+        n = max(1, max_images)
+        if n == 1:
+            keep = [keep[len(keep) // 2]]
+        else:
+            step = (len(keep) - 1) / (n - 1)
+            keep = [keep[round(i * step)] for i in range(n)]
+    if max_inline_bytes:
+        size = lambda fs: sum(len(str(getattr(f, "frame_url", "") or "")) for f in fs)
+        while len(keep) > 1 and size(keep) > max_inline_bytes:
+            keep = keep[::2] if len(keep) > 2 else keep[:1]
+    return keep
 
 
 def _kind(exc: BaseException) -> str:
@@ -100,9 +127,16 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
                 err = (exc.detail or {}).get("error") or {} if isinstance(exc.detail, dict) else {}
                 kind = "spend_cap" if "spend" in (err.get("code") or "") else "engine_paused"
                 raise ModelCallError(kind, err.get("message") or str(exc)) from None
+        # Stay inside what this model takes in one request (measured per provider).
+        from ambient import media_budget as mb
+        budget = mb.budget_for(settings.llm_base_url, model_id)
+        sent = fit_frames(frame_list, budget.images, int(budget.inline_bytes * 0.9) if budget.inline_bytes else None)
+        if len(sent) < len(frame_list):
+            text = (f"{text}\n\n(The frames below are {len(sent)} of the {len(frame_list)} in this window, "
+                    "evenly spaced: the model takes no more in one request.)")
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
-        if frame_list:
-            content += construct_payload(frames=frame_list)
+        if sent:
+            content += construct_payload(frames=sent)
         messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
         extra = {"chat_template_kwargs": {"enable_thinking": False}} if settings.fast_disable_thinking else None
         chunks: list[dict] = []

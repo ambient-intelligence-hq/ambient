@@ -13,8 +13,9 @@ where published rows go (see `ambient/jobs/manifest_services.py` for the real
 ones).
 
 Failures stay with their rows: a row whose model call or code failed is
-recorded as failed, later steps go on without it, and the next attempt at the
-video runs only rows that are missing or failed. Only a rate limit, the
+recorded as failed, later steps go on without it, and every later attempt at
+the video (a retry in the same run, or a new run) runs only rows that are
+missing or failed. Only a rate limit, the
 engine's spend cap, or the engine refusing calls ends the item early, so the
 job can slow down or wait.
 """
@@ -45,7 +46,6 @@ from ambient.jobs.manifest import (
 
 log = logging.getLogger(__name__)
 
-MAX_ROW_ATTEMPTS = 3
 DEFAULT_CALLS_PER_VIDEO = 8
 MAX_FRAMES_PER_CALL = 64
 MAX_SOURCE_ROWS = 20000
@@ -272,9 +272,9 @@ class _VideoRun:
         tally = self.tally.setdefault(step.id, _Tally())
         selected = self._selected(step)
         recorded = await self.s.rows.get_step_rows(step.hash, selected)
-        todo = [rid for rid in selected
-                if rid not in recorded
-                or (recorded[rid]["state"] == "failed" and recorded[rid]["attempts"] < MAX_ROW_ATTEMPTS)]
+        # Missing rows, and rows that failed before: every attempt at the video tries
+        # those again. The job's max_attempts bounds the tries within a run.
+        todo = [rid for rid in selected if rid not in recorded or recorded[rid]["state"] == "failed"]
         tally.reused = sum(1 for rid in selected if rid in recorded and rid not in todo
                            and recorded[rid]["state"] == "ok")
         if todo:
