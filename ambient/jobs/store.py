@@ -1,0 +1,373 @@
+"""Tables and queue operations for jobs.
+
+  job_recipes   one row per (name, version); a version is never changed.
+  job_samples   a named, fixed list of item ids, with optional expected answers.
+  job_runs      one recipe version over one list of items, with its limits.
+  job_items     one row per item of a run: the queue and the record of results.
+
+All timing uses the database clock, and every claim for a run takes that run's
+row lock first, so the concurrency limit and the budget hold across any number
+of worker processes.
+"""
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from typing import Any, Optional
+
+import asyncpg
+
+from ambient.config import settings
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS job_recipes (
+    name TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    spec JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (name, version)
+);
+CREATE TABLE IF NOT EXISTS job_samples (
+    name TEXT PRIMARY KEY,
+    items JSONB NOT NULL,
+    expected JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS job_runs (
+    id TEXT PRIMARY KEY,
+    recipe_name TEXT NOT NULL,
+    recipe_version INTEGER NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'trial',
+    source TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    pause_reason TEXT,
+    concurrency INTEGER NOT NULL,
+    current_limit DOUBLE PRECISION NOT NULL,
+    budget_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    lease_seconds DOUBLE PRECISION NOT NULL DEFAULT 120,
+    retry_seconds DOUBLE PRECISION NOT NULL DEFAULT 2,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS job_items (
+    run_id TEXT NOT NULL REFERENCES job_runs(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    not_before TIMESTAMPTZ NOT NULL DEFAULT now(),
+    lease_until TIMESTAMPTZ,
+    worker TEXT,
+    output JSONB,
+    error_kind TEXT,
+    error TEXT,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    seconds DOUBLE PRECISION,
+    reused_from TEXT,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    PRIMARY KEY (run_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS job_items_claim_idx ON job_items(run_id, state, position);
+"""
+
+_LOCK_ID = 7426002
+MAX_BACKOFF_SECONDS = 60.0
+
+
+def _run_id() -> str:
+    return f"run_{uuid.uuid4().hex[:12]}"
+
+
+async def _init_conn(conn: asyncpg.Connection) -> None:
+    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+class JobStore:
+    """`schema` puts the tables in their own Postgres schema (used by the tests)."""
+
+    def __init__(self, dsn: Optional[str] = None, schema: Optional[str] = None) -> None:
+        self.dsn = dsn or settings.database_url
+        self.schema = schema
+        self._pool: Optional[asyncpg.Pool] = None
+
+    async def connect(self) -> None:
+        opts: dict[str, Any] = {}
+        if self.schema:
+            conn = await asyncpg.connect(self.dsn)
+            try:
+                await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+            finally:
+                await conn.close()
+            opts["server_settings"] = {"search_path": self.schema}
+        self._pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=10, command_timeout=60,
+                                               init=_init_conn, **opts)
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", _LOCK_ID)
+            await conn.execute(SCHEMA)
+
+    async def close(self) -> None:
+        if self._pool is not None:
+            await self._pool.close()
+            self._pool = None
+
+    # --- recipes and samples ---------------------------------------------
+
+    async def save_recipe(self, name: str, spec: dict[str, Any]) -> int:
+        """Store `spec` as the next version of `name`. Saving the latest spec again returns its version."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"job_recipe:{name}")
+            last = await conn.fetchrow(
+                "SELECT version, spec FROM job_recipes WHERE name=$1 ORDER BY version DESC LIMIT 1", name)
+            if last and last["spec"] == spec:
+                return last["version"]
+            version = (last["version"] if last else 0) + 1
+            await conn.execute("INSERT INTO job_recipes(name, version, spec) VALUES ($1, $2, $3)",
+                               name, version, spec)
+            return version
+
+    async def get_recipe(self, name: str, version: Optional[int] = None) -> Optional[dict[str, Any]]:
+        if version is None:
+            row = await self._pool.fetchrow(
+                "SELECT * FROM job_recipes WHERE name=$1 ORDER BY version DESC LIMIT 1", name)
+        else:
+            row = await self._pool.fetchrow(
+                "SELECT * FROM job_recipes WHERE name=$1 AND version=$2", name, version)
+        return dict(row) if row else None
+
+    async def save_sample(self, name: str, items: list[str], expected: Optional[dict[str, Any]] = None) -> None:
+        """A sample's items are fixed once saved: versions are only comparable on the same items."""
+        items = list(dict.fromkeys(items))
+        if not items:
+            raise ValueError("a sample needs at least one item")
+        old = await self.get_sample(name)
+        if old and old["items"] != items:
+            raise ValueError(f"sample {name!r} already exists with different items; use a new name")
+        await self._pool.execute(
+            "INSERT INTO job_samples(name, items, expected) VALUES ($1, $2, $3) "
+            "ON CONFLICT (name) DO UPDATE SET expected = EXCLUDED.expected",
+            name, items, expected if expected is not None else (old or {}).get("expected") or {})
+
+    async def get_sample(self, name: str) -> Optional[dict[str, Any]]:
+        row = await self._pool.fetchrow("SELECT * FROM job_samples WHERE name=$1", name)
+        return dict(row) if row else None
+
+    # --- runs -------------------------------------------------------------
+
+    async def create_run(self, recipe_name: str, recipe_version: int, items: list[str], *,
+                         concurrency: int = 4, budget_usd: float = 0.0, kind: str = "trial",
+                         source: Optional[str] = None, max_attempts: int = 3,
+                         lease_seconds: float = 120, retry_seconds: float = 2,
+                         reuse: bool = True) -> str:
+        """Start a run over `items`. The list is frozen here.
+
+        With `reuse`, an item this recipe version already finished in an earlier
+        run is copied over at no cost, so repeating a trial only pays for the rest.
+        """
+        items = list(dict.fromkeys(items))
+        if not items:
+            raise ValueError("a run needs at least one item")
+        if concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        run_id = _run_id()
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO job_runs(id, recipe_name, recipe_version, kind, source, concurrency, current_limit,"
+                " budget_usd, max_attempts, lease_seconds, retry_seconds)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$6::int,$7,$8,$9,$10)",
+                run_id, recipe_name, recipe_version, kind, source, concurrency, float(budget_usd),
+                max_attempts, float(lease_seconds), float(retry_seconds))
+            await conn.executemany(
+                "INSERT INTO job_items(run_id, item_id, position) VALUES ($1, $2, $3)",
+                [(run_id, item, i) for i, item in enumerate(items)])
+            if reuse:
+                await conn.execute(
+                    """
+                    UPDATE job_items i SET state='done', output=p.output, seconds=p.seconds,
+                           reused_from=p.run_id, finished_at=now()
+                    FROM (
+                        SELECT DISTINCT ON (pi.item_id) pi.item_id, pi.output, pi.seconds, pi.run_id
+                        FROM job_items pi JOIN job_runs pr ON pr.id = pi.run_id
+                        WHERE pr.recipe_name=$2 AND pr.recipe_version=$3 AND pi.state='done' AND pi.run_id <> $1
+                        ORDER BY pi.item_id, pi.finished_at DESC
+                    ) p
+                    WHERE i.run_id=$1 AND i.item_id = p.item_id
+                    """, run_id, recipe_name, recipe_version)
+        return run_id
+
+    async def get_run(self, run_id: str) -> Optional[dict[str, Any]]:
+        row = await self._pool.fetchrow("SELECT * FROM job_runs WHERE id=$1", run_id)
+        return dict(row) if row else None
+
+    async def set_status(self, run_id: str, status: str, reason: Optional[str] = None) -> bool:
+        """pause / resume / cancel. A finished or cancelled run stays as it is."""
+        if status not in ("running", "paused", "cancelled"):
+            raise ValueError(f"unknown status {status!r}")
+        done = await self._pool.execute(
+            "UPDATE job_runs SET status=$2, pause_reason=$3, updated_at=now()"
+            " WHERE id=$1 AND status IN ('running','paused')",
+            run_id, status, reason if status == "paused" else None)
+        return done.endswith("1")
+
+    async def set_budget(self, run_id: str, budget_usd: float) -> None:
+        await self._pool.execute("UPDATE job_runs SET budget_usd=$2, updated_at=now() WHERE id=$1",
+                                 run_id, float(budget_usd))
+
+    # --- the queue --------------------------------------------------------
+
+    async def claim(self, run_id: str, worker: str) -> tuple[str, Optional[dict[str, Any]]]:
+        """Take the next item of a run for `worker`.
+
+        Returns ("item", row), or one of:
+          "wait"    nothing to take right now (at the limit, or items backing off)
+          "paused"  the run is paused (by hand, or because it reached its budget)
+          "done"    every item is finished, or the run was cancelled or doesn't exist
+        """
+        async with self._pool.acquire() as conn, conn.transaction():
+            run = await conn.fetchrow("SELECT * FROM job_runs WHERE id=$1 FOR UPDATE", run_id)
+            if run is None or run["status"] in ("done", "cancelled"):
+                return "done", None
+            # Items whose worker stopped renewing the lease go back in the queue.
+            await conn.execute(
+                """
+                UPDATE job_items SET
+                    state = CASE WHEN attempts >= $2 THEN 'failed' ELSE 'pending' END,
+                    finished_at = CASE WHEN attempts >= $2 THEN now() ELSE NULL END,
+                    error_kind='worker_lost', error='the worker stopped before finishing this item',
+                    lease_until=NULL, worker=NULL
+                WHERE run_id=$1 AND state='running' AND lease_until < now()
+                """, run_id, run["max_attempts"])
+            if run["status"] == "paused":
+                return "paused", None
+            tot = await conn.fetchrow(
+                "SELECT count(*) FILTER (WHERE state='running') AS running,"
+                " count(*) FILTER (WHERE state='pending') AS pending,"
+                " coalesce(sum(cost_usd), 0) AS spent FROM job_items WHERE run_id=$1", run_id)
+            if tot["pending"] == 0 and tot["running"] == 0:
+                await conn.execute("UPDATE job_runs SET status='done', updated_at=now() WHERE id=$1", run_id)
+                return "done", None
+            if tot["pending"] == 0:
+                return "wait", None
+            if run["budget_usd"] > 0 and tot["spent"] >= run["budget_usd"]:
+                await conn.execute(
+                    "UPDATE job_runs SET status='paused', pause_reason='budget', updated_at=now() WHERE id=$1",
+                    run_id)
+                return "paused", None
+            if tot["running"] >= max(1, math.floor(run["current_limit"])):
+                return "wait", None
+            row = await conn.fetchrow(
+                """
+                UPDATE job_items SET state='running', attempts=attempts+1, worker=$2, started_at=now(),
+                       lease_until = now() + make_interval(secs => $3)
+                WHERE run_id=$1 AND item_id = (
+                    SELECT item_id FROM job_items WHERE run_id=$1 AND state='pending' AND not_before <= now()
+                    ORDER BY position LIMIT 1)
+                RETURNING *
+                """, run_id, worker, run["lease_seconds"])
+            return ("item", dict(row)) if row else ("wait", None)
+
+    async def heartbeat(self, run_id: str, item_id: str, worker: str) -> bool:
+        """Extend the lease. False means the item is no longer this worker's."""
+        done = await self._pool.execute(
+            """
+            UPDATE job_items i SET lease_until = now() + make_interval(secs => r.lease_seconds)
+            FROM job_runs r WHERE r.id = i.run_id AND i.run_id=$1 AND i.item_id=$2
+              AND i.state='running' AND i.worker=$3
+            """, run_id, item_id, worker)
+        return done.endswith("1")
+
+    async def complete(self, run_id: str, item_id: str, worker: str, output: Any, cost_usd: float) -> bool:
+        """Record a result. Ignored (False) if the item was handed to another worker meanwhile."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            done = await conn.execute(
+                """
+                UPDATE job_items SET state='done', output=$4, cost_usd=cost_usd+$5, error_kind=NULL, error=NULL,
+                       lease_until=NULL, finished_at=now(),
+                       seconds=extract(epoch FROM now() - started_at)
+                WHERE run_id=$1 AND item_id=$2 AND state='running' AND worker=$3
+                """, run_id, item_id, worker, output, float(cost_usd))
+            if not done.endswith("1"):
+                return False
+            # Climb back slowly after a rate-limit cut.
+            await conn.execute(
+                "UPDATE job_runs SET current_limit = LEAST(concurrency, current_limit + 0.25), updated_at=now()"
+                " WHERE id=$1 AND current_limit < concurrency", run_id)
+            return True
+
+    async def fail(self, run_id: str, item_id: str, worker: str, kind: str, message: str, *,
+                   retryable: bool, cost_usd: float = 0.0) -> Optional[str]:
+        """Record a failed attempt. Returns the item's new state, or None if it wasn't this worker's."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            state = await conn.fetchval(
+                """
+                UPDATE job_items i SET
+                    state = CASE WHEN $6 AND i.attempts < r.max_attempts THEN 'pending' ELSE 'failed' END,
+                    finished_at = CASE WHEN $6 AND i.attempts < r.max_attempts THEN NULL ELSE now() END,
+                    not_before = now() + make_interval(
+                        secs => LEAST($7::float8, r.retry_seconds * power(2, i.attempts - 1))),
+                    error_kind=$4, error=$5, cost_usd=i.cost_usd+$8, lease_until=NULL, worker=NULL
+                FROM job_runs r
+                WHERE r.id = i.run_id AND i.run_id=$1 AND i.item_id=$2 AND i.state='running' AND i.worker=$3
+                RETURNING i.state
+                """, run_id, item_id, worker, kind, message[:2000], retryable, MAX_BACKOFF_SECONDS,
+                float(cost_usd))
+            if state and kind == "rate_limit":
+                await conn.execute(
+                    "UPDATE job_runs SET current_limit = GREATEST(1, current_limit / 2), updated_at=now()"
+                    " WHERE id=$1", run_id)
+            return state
+
+    async def release(self, run_id: str, item_id: str, worker: str) -> None:
+        """Put an item back untouched: the attempt never really started, so it is not counted."""
+        await self._pool.execute(
+            "UPDATE job_items SET state='pending', attempts=GREATEST(0, attempts-1), lease_until=NULL,"
+            " worker=NULL, not_before=now() WHERE run_id=$1 AND item_id=$2 AND state='running' AND worker=$3",
+            run_id, item_id, worker)
+
+    # --- reading ----------------------------------------------------------
+
+    async def list_runs(self, status: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
+        if status:
+            rows = await self._pool.fetch(
+                "SELECT * FROM job_runs WHERE status=$1 ORDER BY created_at DESC LIMIT $2", status, limit)
+        else:
+            rows = await self._pool.fetch("SELECT * FROM job_runs ORDER BY created_at DESC LIMIT $1", limit)
+        return [dict(r) for r in rows]
+
+    async def page_items(self, run_id: str, state: Optional[str] = None, after: int = -1,
+                         limit: int = 100) -> list[dict[str, Any]]:
+        rows = await self._pool.fetch(
+            "SELECT * FROM job_items WHERE run_id=$1 AND position > $2 AND ($3::text IS NULL OR state=$3)"
+            " ORDER BY position LIMIT $4", run_id, after, state, limit)
+        return [dict(r) for r in rows]
+
+    async def list_items(self, run_id: str) -> list[dict[str, Any]]:
+        rows = await self._pool.fetch("SELECT * FROM job_items WHERE run_id=$1 ORDER BY position", run_id)
+        return [dict(r) for r in rows]
+
+    async def progress(self, run_id: str) -> Optional[dict[str, Any]]:
+        run = await self.get_run(run_id)
+        if run is None:
+            return None
+        row = await self._pool.fetchrow(
+            """
+            SELECT count(*) AS total,
+                   count(*) FILTER (WHERE state='pending') AS pending,
+                   count(*) FILTER (WHERE state='running') AS running,
+                   count(*) FILTER (WHERE state='done') AS done,
+                   count(*) FILTER (WHERE state='failed') AS failed,
+                   count(*) FILTER (WHERE reused_from IS NOT NULL) AS reused,
+                   coalesce(sum(cost_usd), 0) AS spent,
+                   avg(cost_usd) FILTER (WHERE state='done' AND reused_from IS NULL) AS cost_per_item,
+                   avg(seconds) FILTER (WHERE state='done' AND reused_from IS NULL) AS seconds_per_item
+            FROM job_items WHERE run_id=$1
+            """, run_id)
+        kinds = await self._pool.fetch(
+            "SELECT error_kind, count(*) AS n FROM job_items WHERE run_id=$1 AND state='failed'"
+            " GROUP BY error_kind ORDER BY n DESC", run_id)
+        out = {**run, **dict(row), "failed_by_kind": {k["error_kind"]: k["n"] for k in kinds}}
+        left = out["pending"] + out["running"]
+        out["projected_remaining_usd"] = (out["cost_per_item"] or 0.0) * left
+        return out

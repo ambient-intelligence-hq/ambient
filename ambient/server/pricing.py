@@ -40,7 +40,41 @@ def _catalog() -> dict[str, dict]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _overrides() -> dict[str, dict]:
+    """MODEL_PRICES, as per-token prices in the catalogue's shape."""
+    raw = (settings.model_prices or "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return {str(mid): {"prompt": float(p.get("input_per_mtok") or 0) / 1e6,
+                           "completion": float(p.get("output_per_mtok") or 0) / 1e6}
+                for mid, p in data.items()}
+    except (ValueError, TypeError, AttributeError) as exc:
+        log.warning("MODEL_PRICES is not usable, ignoring it: %s", exc)
+        return {}
+
+
+_warned_unpriced: set[str] = set()
+
+
+def is_priced(model: str) -> bool:
+    return _find_pricing(model) is not None
+
+
 def _find_pricing(model: str) -> Optional[dict]:
+    if model in _overrides():
+        return _overrides()[model]
+    pricing = _find_in_catalog(model)
+    if pricing is None and model and model not in _warned_unpriced:
+        _warned_unpriced.add(model)
+        log.warning("no price for model %r: its calls are costed at $0, so spend caps and job budgets "
+                    "do not count them. Set MODEL_PRICES to give it one.", model)
+    return pricing
+
+
+def _find_in_catalog(model: str) -> Optional[dict]:
     catalog = _catalog()
     if not model or not catalog:
         return None

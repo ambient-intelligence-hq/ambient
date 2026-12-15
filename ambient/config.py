@@ -305,6 +305,19 @@ class Settings(BaseSettings):
     # (0 = no cap). At the cap, new agent runs are refused until the next UTC day;
     # search keeps working without the paid rerank step. See ambient/server/spend.py.
     daily_spend_cap_usd: float = 0.0
+    # Prices for models the catalogue (artifacts/models.json) does not list, as
+    # JSON: {"<model id>": {"input_per_mtok": 0.2, "output_per_mtok": 0.8}} in USD
+    # per million tokens. A model with no price anywhere is costed at 0, so
+    # neither the daily cap nor a job's budget counts it. See ambient/server/pricing.py.
+    model_prices: str | None = None
+    # Jobs (ambient/jobs, routes under /v1/jobs): one recipe run over many videos.
+    # JOBS_WORKER=false keeps the routes but runs nothing in this process.
+    jobs_worker: bool = True
+    jobs_poll_seconds: float = 2.0
+    # Most items one run may work on at once, whatever the request asks for.
+    jobs_max_concurrency: int = 16
+    # With MAX_CONCURRENT_RUNS set, jobs leave this many run slots free for people.
+    jobs_reserved_run_slots: int = 1
     # Keep one row per search and per question in the usage_events table.
     # USAGE_LOG_QUERIES=false keeps the row but leaves the query text out.
     usage_log: bool = True
