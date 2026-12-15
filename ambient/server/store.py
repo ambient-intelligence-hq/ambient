@@ -408,6 +408,12 @@ class Store:
         `put_file` overwrites the whole payload, so concurrent status updates
         (upload handler, ingest consumer, sweeper) must serialize through here.
         Mirrors `update_session`. Raises KeyError if the file is gone.
+
+        A mutator that returns None changes nothing: the row is left as it is,
+        `updated_at` included, and the record as read is returned. Callers that
+        only sometimes change a row (a claim that finds someone else working)
+        must do this, or the row looks freshly touched and stale-row recovery
+        waits longer for it.
         """
         async with self._pool.acquire() as conn:
             async with conn.transaction():
@@ -417,7 +423,10 @@ class Store:
                 if row is None:
                     raise KeyError(file_id)
                 record = json.loads(row["payload_json"])
-                record = mutator(record)
+                changed = mutator(record)
+                if changed is None:
+                    return record
+                record = changed
                 record["updated_at"] = _now()
                 await conn.execute(
                     "UPDATE files SET payload_json = $1, updated_at = $2 WHERE id = $3",
