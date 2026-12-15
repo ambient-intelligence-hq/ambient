@@ -9,13 +9,34 @@ import type { Content } from "./protocol";
 
 export const JOB_MANUAL = `# Annotating a dataset with a manifest (admins only)
 
-A manifest is a folder (manifest.yaml, prompts/*.md, schemas/*.json,
-steps/*.py) that says how to annotate videos in steps. Each step takes rows
-from the dataset's own annotation layer (source) or an earlier step, runs one
-model call or one Python function per row, and checks every answer against a
-JSON Schema. The format, every setting and its default are in docs/jobs.md.
+A manifest is a set of files (manifest.yaml, prompts/*.md, schemas/*.json,
+steps/*.py) that says how to annotate videos in steps. Its rows come from one
+source: an annotation layer the dataset has, each video as one row, or fixed
+windows of each video. Each step takes rows from the source or an earlier
+step, runs one model call or one Python function per row, and checks every
+answer against a JSON Schema.
+
+The reference is read_docs. It is the only place the format is written down:
+there is no file to open. Before writing or changing a manifest, call
+read_docs with topic "manifest", then the topic for what you are writing
+("sources", "model_steps", "code_steps"). "examples" has complete manifests
+and "runs" says how a run behaves.
+
+The order of work:
+1. describe_dataset(collection): what the dataset has, including its
+   annotation layers with their fields. This decides the source.
+2. read_docs: the format.
+3. list_models: which models there are, their prices and request limits.
+4. save_manifest(files): check and save.
+5. preview_step, then try_step, on one video: what a step sends, and what
+   comes back, before a run is paid for.
+6. run_manifest with kind "trial" on a few videos, then job_status and
+   read_job_rows.
+7. run_manifest with kind "full" only when a person has agreed to the trial's
+   rows: it writes the published layer.
 
 What the tools do:
+- read_docs(topic): the manifest reference, by topic.
 - save_manifest(files): checks the folder's files and saves them as the next
   version. Problems come back with where they are. The answer lists each model
   step's call settings with the defaults filled in.
@@ -55,7 +76,8 @@ What the engine does by itself, so you know what it did not do:
 
 Settings a model step can set (or defaults: for all steps): model, max_tokens,
 thinking, temperature, params, system, repair, frames (fps, before, after,
-max_side, max), and for group: video steps max_rows.`;
+max_side, max), and for group: video steps max_rows. read_docs topic
+"model_steps" gives each one's meaning and default.`;
 
 // Engine access for job tools: GET or POST on /v1/jobs with the full key.
 export type JobEngine = {
@@ -108,7 +130,9 @@ const NAME = /^[a-z][a-z0-9-]{0,62}$/;
 
 function engineProblem(error: unknown) {
   const e = error as {
-    details?: { problems?: { problem: string; where: string }[] };
+    details?: {
+      problems?: { docs?: string; problem: string; where: string }[];
+    };
     engineMessage?: string;
     status?: number;
   };
@@ -117,7 +141,10 @@ function engineProblem(error: unknown) {
     return fail(
       `The manifest has ${problems.length} problem(s), so nothing was done:\n${problems
         .slice(0, 50)
-        .map((p) => `- ${p.where || "(manifest)"}: ${p.problem}`)
+        .map(
+          (p) =>
+            `- ${p.where || "(manifest)"}: ${p.problem}${p.docs ? ` (read_docs topic "${p.docs}")` : ""}`
+        )
         .join("\n")}`,
       "invalid_manifest"
     );
@@ -279,10 +306,55 @@ const runIdArg = {
   type: "string",
 };
 
+const DOC_TOPICS = [
+  "manifest",
+  "sources",
+  "model_steps",
+  "code_steps",
+  "runs",
+  "examples",
+];
+
 export const JOB_TOOLS: JobTool[] = [
   {
     description:
-      "Save a manifest as the next version of its recipe (named by manifest.yaml's name). Send every file of the manifest folder. It is checked first: if anything is wrong, nothing is saved and each problem comes back with where it is. Sending the same files again returns the same version.",
+      'The manifest reference, by topic. Read it before writing or changing a manifest: it is the only place the format is written, and its defaults and examples come from the code that checks and runs manifests. Topics: "manifest" (the files, every field of manifest.yaml and of a step, filters, hashes), "sources" (where rows come from: a layer, each video, or fixed windows, and the fields each gives), "model_steps" (what a call is made of, frames, every call setting and its default, the checks on an answer), "code_steps" (the function\'s contract and limits), "runs" (trial and full runs, reuse, what is retried, how a video ends, publishing), "examples" (three complete manifests). Without a topic it lists them.',
+    inputSchema: {
+      additionalProperties: false,
+      properties: {
+        topic: { enum: DOC_TOPICS, type: "string" },
+      },
+      type: "object",
+    },
+    name: "read_docs",
+    readOnly: true,
+    run: async (args, jobs) => {
+      const topic = str(args.topic);
+      try {
+        if (!topic) {
+          const out = await jobs.get("/jobs/docs");
+          const topics = (out.data ?? []) as {
+            about: string;
+            topic: string;
+          }[];
+          return say(
+            `Topics (call read_docs with one):\n${topics.map((t) => `- ${t.topic}: ${t.about}`).join("\n")}`,
+            { topics: topics.length }
+          );
+        }
+        if (!DOC_TOPICS.includes(topic)) {
+          return fail(`No topic "${topic}". Topics: ${DOC_TOPICS.join(", ")}.`);
+        }
+        const out = await jobs.get(`/jobs/docs/${seg(topic)}`);
+        return say(String(out.text ?? ""), { topic });
+      } catch (error) {
+        return engineProblem(error);
+      }
+    },
+  },
+  {
+    description:
+      "Save a manifest as the next version of its recipe (named by manifest.yaml's name). Call read_docs first: the format is written there and nowhere else. Send every file of the manifest. It is checked first: if anything is wrong, nothing is saved and each problem comes back with where it is and the read_docs topic that covers it. Sending the same files again returns the same version. The answer lists the source and, for each model step, the settings its calls will use with defaults filled in.",
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -326,7 +398,7 @@ export const JOB_TOOLS: JobTool[] = [
           uses: string;
         }[];
         return say(
-          `Saved ${name}@${saved.version}. Steps, in the order they run, with the settings each model step's calls will use:\n${steps
+          `Saved ${name}@${saved.version}. Source: ${JSON.stringify(saved.spec?.source ?? null)}. Steps, in the order they run, with the settings each model step's calls will use:\n${steps
             .map(
               (s) =>
                 `- ${s.id} (${s.uses}${s.publish ? `, publishes ${s.publish}` : ""})${s.call ? ` ${JSON.stringify(s.call)}` : ""}`

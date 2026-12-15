@@ -94,6 +94,7 @@ test("job tools are listed, described and callable for admins only", async () =>
     names
   );
   const readOnly = new Set([
+    "read_docs",
     "job_status",
     "read_job_rows",
     "read_job_call",
@@ -121,6 +122,43 @@ test("job tools are listed, described and callable for admins only", async () =>
   const i2: any = await handleMessage(rpc("initialize", {}), handlers(true));
   assert.ok(!i1.result.instructions.includes("save_manifest"));
   assert.ok(i2.result.instructions.includes("save_manifest"));
+  // The guide sends the agent to tools, never to a file in the repository.
+  assert.ok(i2.result.instructions.includes("read_docs"));
+  assert.ok(!/docs\/\w+\.md/.test(i2.result.instructions));
+  assert.ok(i1.result.instructions.includes("describe_dataset"));
+  for (const t of listed) {
+    assert.ok(!/docs\/\w+\.md/.test(t.description), t.name);
+  }
+  assert.match(
+    listed.find((t: any) => t.name === "save_manifest").description,
+    /Call read_docs first/
+  );
+});
+
+test("read_docs lists the topics, returns one, and refuses an unknown one", async () => {
+  const docs = named("read_docs");
+  const eng = fakeJobs({
+    "GET /jobs/docs": {
+      data: [
+        { about: "The files and fields.", topic: "manifest" },
+        { about: "Where rows come from.", topic: "sources" },
+      ],
+    },
+    "GET /jobs/docs/sources": { text: "# Sources\nsource: {video: true}" },
+  });
+  const all = await docs.run({}, eng.jobs);
+  assert.match(textOf(all), /- manifest: The files and fields\.\n- sources:/);
+  const one = await docs.run({ topic: "sources" }, eng.jobs);
+  assert.equal(textOf(one), "# Sources\nsource: {video: true}");
+  assert.deepEqual(one.summary, { topic: "sources" });
+  assert.deepEqual(
+    eng.seen.map((c) => c.path),
+    ["/jobs/docs", "/jobs/docs/sources"]
+  );
+  const bad = await docs.run({ topic: "../recipes" }, eng.jobs);
+  assert.ok(bad.isError);
+  assert.match(textOf(bad), /Topics: manifest, sources, model_steps/);
+  assert.equal(eng.seen.length, 2);
 });
 
 test("a manifest's name and files are checked before sending", () => {
@@ -140,6 +178,7 @@ test("save_manifest sends the files and shows problems with where they are", asy
   const ok = fakeJobs({
     "POST /jobs/recipes": {
       spec: {
+        source: { windows: 30 },
         steps: [
           {
             call: { max_tokens: 4000, thinking: true },
@@ -156,7 +195,7 @@ test("save_manifest sends the files and shows problems with where they are", asy
   assert.ok(!out.isError);
   assert.match(
     textOf(out),
-    /ego-coach@3.*- see \(model\) \{"max_tokens":4000,"thinking":true\}\n- coach \(code, publishes coach\)/s
+    /ego-coach@3\. Source: \{"windows":30\}.*- see \(model\) \{"max_tokens":4000,"thinking":true\}\n- coach \(code, publishes coach\)/s
   );
   assert.deepEqual(ok.seen[0].body, {
     name: "ego-coach",
@@ -171,6 +210,7 @@ test("save_manifest sends the files and shows problems with where they are", asy
     details: {
       problems: [
         {
+          docs: "manifest",
           problem: "'chek' is neither source nor a step",
           where: "steps.status.rows",
         },
@@ -184,7 +224,10 @@ test("save_manifest sends the files and shows problems with where they are", asy
     fakeJobs({ "POST /jobs/recipes": err }).jobs
   );
   assert.ok(bad.isError);
-  assert.match(textOf(bad), /steps\.status\.rows: 'chek' is neither/);
+  assert.match(
+    textOf(bad),
+    /steps\.status\.rows: 'chek' is neither source nor a step \(read_docs topic "manifest"\)/
+  );
 });
 
 test("run_manifest needs a budget under the cap and one kind of target", async () => {

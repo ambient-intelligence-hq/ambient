@@ -54,6 +54,7 @@ curl -s https://<your-studio>/api/mcp \
 | Tool | What it does |
 |---|---|
 | `list_collections` | The collections you can search: id, name, size, licence |
+| `describe_dataset` | Everything known about a collection or one video: size, how it was indexed, video lengths, metadata keys with their common values, and each annotation layer with its row count, fields, who wrote it and a sample row |
 | `list_videos` | A collection's videos, a page at a time (`limit`, `offset`, `q`) |
 | `search_moments` | Moments matching a description; returns moment ids `<video_id>@<start>-<end>` with captions. Optional `purpose`: the question behind the search, logged to help improve it |
 | `get_transcript` | Speech for a moment, or a video and a time range |
@@ -71,14 +72,15 @@ list of moments.
 ### Annotation jobs (admins only)
 
 An admin's token also gets tools to annotate a dataset with a manifest (a
-folder that describes the annotation step by step; the format is in
-`docs/jobs.md`). Jobs call models on the server's account, so these tools are
+folder that describes the annotation step by step). An agent reads the format
+with `read_docs`; people can read the same in `docs/jobs.md`. Jobs call models on the server's account, so these tools are
 listed and callable only when the token belongs to an admin
 (`STUDIO_ADMIN_GITHUB_LOGINS`). They reach the engine's `/v1/jobs` routes with
 the Studio's full engine key.
 
 | Tool | What it does |
 |---|---|
+| `read_docs` | The manifest reference by topic: `manifest`, `sources`, `model_steps`, `code_steps`, `runs`, `examples`. Served by the engine, with defaults taken from the code that checks manifests |
 | `save_manifest` | Saves a manifest folder's files as the next version of its recipe. Problems come back with where they are, and nothing is saved. The answer lists each model step's call settings with the defaults filled in |
 | `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer. `max_attempts` is how many times it tries a video |
 | `job_status` | A run's progress and spend, and each step's rows by state and cost |
@@ -89,6 +91,11 @@ the Studio's full engine key.
 | `list_models` | Price, per-request limits and measured facts for the models a step can use |
 | `retry_job` | A new run of the same version over a run's failed videos; every failed or missing row runs once more |
 | `control_job` | Pause, resume (optionally with a higher budget) or cancel a run |
+
+Where an agent needs something to do its work, the instructions and the tool
+descriptions name the tool that has it, never a file: the server's
+instructions give the order of work, `save_manifest` says to call `read_docs`
+first, and each manifest problem names the `read_docs` topic that covers it.
 
 The tools report what happened and leave the reading to the agent: a failed
 row comes with the facts of its call, not with a cause. The settings an agent
