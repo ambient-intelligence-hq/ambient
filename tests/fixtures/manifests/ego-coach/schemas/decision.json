@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "required": ["status", "reason"],
+  "additionalProperties": false,
+  "properties": {
+    "status": {"enum": ["followed", "underway", "not_yet", "not_followed", "no_action", "moved_on"]},
+    "reason": {"type": "string", "maxLength": 200}
+  }
+}
