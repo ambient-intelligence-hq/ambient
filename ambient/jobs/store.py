@@ -95,6 +95,24 @@ CREATE TABLE IF NOT EXISTS job_step_rows (
 CREATE INDEX IF NOT EXISTS job_step_rows_video_idx ON job_step_rows(step_hash, video_id);
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS start_s DOUBLE PRECISION;
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS end_s DOUBLE PRECISION;
+ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS call_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+CREATE TABLE IF NOT EXISTS job_calls (
+    call_id TEXT PRIMARY KEY,
+    step_hash TEXT NOT NULL,
+    step TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    row_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    model TEXT,
+    request JSONB,
+    response JSONB,
+    error JSONB,
+    checks JSONB NOT NULL DEFAULT '[]'::jsonb,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS job_calls_step_idx ON job_calls(step_hash, video_id);
+CREATE INDEX IF NOT EXISTS job_calls_created_idx ON job_calls(created_at);
 """
 
 _LOCK_ID = 7426002
@@ -175,25 +193,61 @@ class JobStore:
     async def put_step_rows(self, rows: list[dict[str, Any]]) -> None:
         """Record what a step gave for some rows. Each dict: step_hash, row_id,
         video_id, step, manifest, state ("ok", "dropped" or "failed"), output,
-        error_kind, error, cost_usd. A row already recorded as ok or dropped is
-        never changed; a failed one is replaced and its attempts counted."""
+        error_kind, error, cost_usd, call_ids. A row already recorded as ok or
+        dropped is never changed; a failed one is replaced, its attempts counted
+        and its calls added to the ones before."""
         if not rows:
             return
         await self._pool.executemany(
             """
             INSERT INTO job_step_rows(step_hash, row_id, video_id, step, manifest, state, output,
-                                      error_kind, error, cost_usd, start_s, end_s)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                      error_kind, error, cost_usd, start_s, end_s, call_ids)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             ON CONFLICT (step_hash, row_id) DO UPDATE
                SET state=EXCLUDED.state, output=EXCLUDED.output, error_kind=EXCLUDED.error_kind,
                    error=EXCLUDED.error, cost_usd=job_step_rows.cost_usd + EXCLUDED.cost_usd,
-                   attempts=job_step_rows.attempts + 1, updated_at=now()
+                   attempts=job_step_rows.attempts + 1, updated_at=now(),
+                   call_ids=job_step_rows.call_ids || EXCLUDED.call_ids
              WHERE job_step_rows.state = 'failed'
             """,
             [(r["step_hash"], r["row_id"], r["video_id"], r["step"], r["manifest"], r["state"],
               r.get("output"), r.get("error_kind"), r.get("error"), float(r.get("cost_usd") or 0.0),
-              r.get("start"), r.get("end"))
+              r.get("start"), r.get("end"), list(r.get("call_ids") or []))
              for r in rows])
+
+    async def put_calls(self, calls: list[dict[str, Any]]) -> None:
+        """Keep what was sent to a model and what came back, one record a call."""
+        if not calls:
+            return
+        await self._pool.executemany(
+            """
+            INSERT INTO job_calls(call_id, step_hash, step, manifest, video_id, row_ids, model, request,
+                                  response, error, checks, cost_usd)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (call_id) DO NOTHING
+            """,
+            [(c["call_id"], c["step_hash"], c["step"], c["manifest"], c["video_id"], list(c.get("row_ids") or []),
+              c.get("model"), c.get("request"), c.get("response"), c.get("error"), list(c.get("checks") or []),
+              float(c.get("cost_usd") or 0.0)) for c in calls])
+
+    async def get_call(self, call_id: str) -> Optional[dict[str, Any]]:
+        row = await self._pool.fetchrow("SELECT * FROM job_calls WHERE call_id=$1", call_id)
+        return dict(row) if row else None
+
+    async def get_calls(self, call_ids: list[str]) -> dict[str, dict[str, Any]]:
+        if not call_ids:
+            return {}
+        rows = await self._pool.fetch("SELECT * FROM job_calls WHERE call_id = ANY($1::text[])", list(call_ids))
+        return {r["call_id"]: dict(r) for r in rows}
+
+    async def prune_calls(self, days: float) -> int:
+        """Delete call records older than `days`. Rows keep their answers; only
+        the record of the request and the raw reply goes."""
+        if days <= 0:
+            return 0
+        done = await self._pool.execute(
+            "DELETE FROM job_calls WHERE created_at < now() - make_interval(secs => $1)", float(days) * 86400.0)
+        return int(done.split()[-1])
 
     # Step rows of one run: rows of the run's videos under the given step hashes.
     # The same rows may have been made by an earlier run (and reused here).

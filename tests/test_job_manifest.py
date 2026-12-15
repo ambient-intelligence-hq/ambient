@@ -151,6 +151,38 @@ class ProblemsTest(unittest.TestCase):
         self.assertIn("already publishes 'coach'", msgs)
 
 
+class CallSettingsTest(unittest.TestCase):
+    def test_defaults_are_filled_in_and_a_step_overrides_them(self):
+        def change(doc):
+            doc["defaults"].update({"max_tokens": 6000, "thinking": False})
+            doc["steps"]["reword"].update({"max_tokens": 12000, "temperature": 0.2, "repair": True})
+            doc["steps"]["see"]["frames"] = {"max": 6}
+        m = load_manifest(edit(ego_files(), change))
+        see, reword = m.step("see"), m.step("reword")
+        self.assertEqual((see.max_tokens, see.thinking, see.repair, see.frames.max), (6000, False, False, 6))
+        self.assertEqual((reword.max_tokens, reword.thinking, reword.temperature, reword.repair),
+                         (12000, False, 0.2, True))
+        self.assertEqual(reword.call_settings()["max_tokens"], 12000)
+        plain = load_manifest(ego_files()).step("see")
+        self.assertEqual((plain.max_tokens, plain.thinking, plain.frames.max), (4000, True, 64))
+        self.assertTrue(plain.system.startswith("You annotate video"))
+
+    def test_problems_with_settings_say_where(self):
+        def change(doc):
+            doc["steps"]["see"].update({"system": "prompts/nope.md", "params": {"max_tokens": 5, "top_p": 0.9}})
+            doc["steps"]["status"]["max_tokens"] = 100
+        found = dict(problems(edit(ego_files(), change)))
+        self.assertIn("no file", found["steps.see.system"])
+        self.assertIn("'max_tokens'", found["steps.see.params"])
+        self.assertIn("only model steps", found["steps.status.max_tokens"])
+
+    def test_a_setting_changes_the_hash_of_its_step_and_what_reads_it(self):
+        before = {s.id: s.hash for s in load_manifest(ego_files()).steps}
+        after = {s.id: s.hash for s in load_manifest(edit(
+            ego_files(), lambda d: d["steps"]["follow"].update({"max_tokens": 9000}))).steps}
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"follow", "decision", "reword", "coach"})
+
+
 class StepHashTest(unittest.TestCase):
     def hashes(self, files):
         return {s.id: s.hash for s in load_manifest(files).steps}

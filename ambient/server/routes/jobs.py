@@ -211,6 +211,11 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     # whole video from an earlier run adds nothing, and would stop a full run
     # from publishing a video that a trial run already did.
     reuse = body.get("reuse", True) is not False and spec.get("executor") != "manifest"
+    if spec.get("executor") == "manifest":
+        try:    # call records past their keep time go when a new run starts
+            await store.prune_calls(settings.job_call_retention_days)
+        except Exception:  # noqa: BLE001 - housekeeping must not stop a run
+            pass
     run_id = await store.create_run(
         rec["name"], rec["version"], items, concurrency=concurrency, budget_usd=budget, kind=kind,
         source=source, max_attempts=max_attempts, reuse=reuse)
@@ -307,11 +312,134 @@ async def run_rows(run_id: str, request: Request, step: str = Query(...), state:
     rows = await _jobs(request).run_step_rows(run_id, hashes[step], state=state, video_id=video_id,
                                               offset=offset, limit=limit)
     window = _window(spec, step)
+    calls = await _jobs(request).get_calls(sorted({c for r in rows for c in r.get("call_ids") or []}))
     return {"data": [{"type": "job_step_row", "step": step, "row_id": r["row_id"], "video_id": r["video_id"],
                       "start": r["start_s"], "end": r["end_s"], "moment_id": _moment(r, window), "state": r["state"],
                       "output": r["output"], "error_kind": r["error_kind"], "error": r["error"],
-                      "attempts": r["attempts"], "cost_usd": r["cost_usd"]} for r in rows],
+                      "attempts": r["attempts"], "cost_usd": r["cost_usd"],
+                      # The model calls behind this row, oldest first: the facts in short.
+                      # GET /v1/jobs/calls/{call_id} has the whole record. A record past
+                      # its keep time is listed by id only.
+                      "calls": [_call_brief(c, calls.get(c)) for c in r.get("call_ids") or []]} for r in rows],
             "has_more": len(rows) >= limit, "next_offset": offset + len(rows)}
+
+
+def _call_brief(call_id: str, call: Optional[dict]) -> dict:
+    if call is None:
+        return {"call_id": call_id, "kept": False}
+    req, resp = call.get("request") or {}, call.get("response") or {}
+    usage = resp.get("usage") or {}
+    return {"call_id": call_id, "kept": True, "model": call.get("model"), "rows_in_call": len(call.get("row_ids") or []),
+            "finish_reason": resp.get("finish_reason"),
+            "tokens_in": usage.get("prompt_tokens", usage.get("input_tokens")),
+            "tokens_out": usage.get("completion_tokens", usage.get("output_tokens")),
+            "max_tokens": (req.get("settings") or {}).get("max_tokens"),
+            "answer_chars": (resp.get("answer") or {}).get("chars"),
+            "thinking_chars": (resp.get("thinking") or {}).get("chars"),
+            "frames_taken": (req.get("frames") or {}).get("taken"), "frames_sent": (req.get("frames") or {}).get("sent"),
+            "seconds": resp.get("seconds", (call.get("error") or {}).get("seconds")),
+            "error": call.get("error"), "checks": call.get("checks") or [], "cost_usd": call.get("cost_usd")}
+
+
+@router.get("/calls/{call_id}")
+async def get_call(call_id: str, request: Request) -> dict:
+    """One model call of a manifest run, as it happened: the system prompt, the
+    prompt with its fields filled in, the settings, the frames taken and sent
+    (their times), then the provider's finish reason, token usage, the answer
+    and the thinking as they came, and the checks the engine ran on the answer.
+    Long texts are cut (`cut: true`, with the full length in `chars`)."""
+    call = await _jobs(request).get_call(call_id)
+    if call is None:
+        raise not_found("call", call_id)
+    return {"type": "job_call", **_plain(call)}
+
+
+@router.post("/manifests/probe")
+async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> dict:
+    """One step of a manifest on one video, without a run.
+
+    Body: `manifest` (the files, saved or not) or `recipe` (+ `version`);
+    `video_id`; `step`; `row_id` (default: the step's first row on the video;
+    for a `group: video` step, the rows of the call that row is in); `call`.
+
+    With `call` false (the default) nothing is sent to a model: the answer is
+    what the step would send (`request`: prompt, system, settings, frames), or
+    for a code step the rows it would be given (`input`). With `call` true the
+    call is made (it costs what a call costs) or the code is run, and `rows`
+    and `calls` say what came back. Either way nothing is recorded: no step
+    rows, no call records.
+
+    A step sees the rows that earlier steps have already recorded for the
+    video (`earlier_steps` counts them), so run a trial on the video first.
+    """
+    svc = getattr(request.app.state, "jobs", None)
+    if svc is None:
+        raise APIError(503, "unavailable", "jobs are not running on this server")
+    if body.get("manifest") is not None:
+        spec = _check_spec({"executor": "manifest", "manifest": body["manifest"]})
+    elif body.get("recipe"):
+        rec = await svc.store.get_recipe(str(body["recipe"]), body.get("version"))
+        if rec is None:
+            raise not_found("recipe", str(body["recipe"]))
+        spec = rec["spec"]
+        if spec.get("executor") != "manifest":
+            raise bad_request("this recipe is not a manifest")
+    else:
+        raise bad_request("pass manifest (its files) or recipe")
+    video_id, step = body.get("video_id"), body.get("step")
+    if not isinstance(video_id, str) or not video_id or not isinstance(step, str) or not step:
+        raise bad_request("video_id and step are required")
+    row_id = body.get("row_id")
+    if row_id is not None and not isinstance(row_id, str):
+        raise bad_request("row_id must be a string")
+    from ambient.jobs.executors import ItemError
+    try:
+        out = await svc._manifest_executor().probe(spec, video_id, step, row_id=row_id, call=bool(body.get("call")))
+    except ItemError as exc:
+        if exc.kind == "missing":
+            raise not_found("video", video_id)
+        raise APIError(400 if exc.kind == "rejected" else 409, exc.kind, str(exc))
+    return {"type": "job_probe", "called": bool(body.get("call")), **out}
+
+
+@router.get("/models")
+async def job_models(request: Request, model: list[str] = Query(default=[])) -> dict:
+    """What this engine knows about models for manifest steps: the price it
+    counts calls at (none means calls are costed at $0), how many images and
+    inline bytes one request is planned to carry (measured, or a default), and
+    what was measured about the deployment. Without `model`, the models the
+    LLM endpoint itself lists."""
+    import dataclasses
+
+    import httpx
+
+    from ambient import media_budget as mb
+    from ambient.capabilities import resolve
+
+    listed: Optional[str] = None
+    ids = [m for m in model if m]
+    if not ids:
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(f"{(settings.llm_base_url or '').rstrip('/')}/models",
+                                        headers={"Authorization": f"Bearer {settings.llm_api_key}"})
+                resp.raise_for_status()
+                ids = sorted({m["id"] for m in resp.json().get("data") or [] if isinstance(m, dict) and m.get("id")})
+        except Exception as exc:  # noqa: BLE001 - reported as it is
+            listed = f"the endpoint did not list its models: {type(exc).__name__}: {str(exc)[:200]}"
+    data = []
+    for mid in ids[:500]:
+        budget = mb.budget_for(settings.llm_base_url, mid)
+        caps = resolve(settings.llm_base_url, mid)
+        measured = None
+        if caps is not None:
+            measured = {k: (sorted(v) if isinstance(v, (set, frozenset)) else list(v) if isinstance(v, tuple) else v)
+                        for k, v in dataclasses.asdict(caps).items()}
+        data.append({"type": "job_model", "model": mid, "price": pricing._find_pricing(mid),
+                     "request": {"images": budget.images, "inline_bytes": budget.inline_bytes,
+                                 "source": budget.source},
+                     "measured": measured})
+    return {"data": data, **({"note": listed} if listed else {})}
 
 
 @router.post("/runs/{run_id}/retry", status_code=201)

@@ -317,3 +317,74 @@ class ManifestRoutesTest(ApiCase):
         new = r.json()
         self.assertEqual((new["total"], new["kind"], new["budget_usd"]), (1, "trial", 0.5))
         self.assertEqual([i["item_id"] for i in await store.list_items(new["id"])], ["v2"])
+
+    async def test_calls_preview_try_and_models(self):
+        from ambient.jobs.manifest_run import ManifestExecutor
+        from tests.test_manifest_runs import Fakes
+
+        fakes = Fakes()
+        fakes.rows = self.svc.store                 # the real tables, fake model and video
+        fakes.bad.add("follow")
+        self.svc._manifests = ManifestExecutor(fakes.services())
+        self.svc._loop_task.cancel()
+        files = self.files()
+        saved = (await self.http.post("/recipes", json={"name": "ego-coach", "spec": {
+            "executor": "manifest", "manifest": files}})).json()
+        # Saving says what each model step's call will use, defaults filled in.
+        see = next(st for st in saved["spec"]["steps"] if st["id"] == "see")
+        self.assertEqual((see["call"]["max_tokens"], see["call"]["thinking"], see["call"]["repair"]), (4000, True, False))
+        run_id = await self.svc.store.create_run("ego-coach", 1, ["v1"], concurrency=1, kind="trial")
+        with self.assertRaises(Exception):
+            await self.svc._manifests.run({**saved["spec"], "_run_kind": "trial"}, "v1", 1)
+
+        # A row lists the calls behind it, in short; the whole record is one call away.
+        rows = (await self.http.get(f"/runs/{run_id}/rows", params={"step": "follow"})).json()["data"]
+        self.assertEqual((rows[0]["state"], rows[0]["error_kind"]), ("failed", "bad_answer"))
+        brief = rows[0]["calls"][0]
+        self.assertEqual((brief["finish_reason"], brief["tokens_out"], brief["max_tokens"], brief["answer_chars"]),
+                         ("stop", 7, 4000, 18))
+        self.assertEqual([c["ok"] for c in brief["checks"]], [True, False])
+        call = (await self.http.get(f"/calls/{brief['call_id']}")).json()
+        self.assertEqual(call["response"]["answer"]["text"], '{"nonsense": true}')
+        self.assertTrue(call["request"]["prompt"]["text"].startswith("Without looking ahead"))
+        self.assertEqual((await self.http.get("/calls/call_nope")).status_code, 404)
+
+        # Preview: what a step would send, with no call.
+        fakes.calls.clear()
+        r = await self.http.post("/manifests/probe", json={"recipe": "ego-coach", "video_id": "v1", "step": "check"})
+        self.assertEqual(r.status_code, 200, r.text)
+        out = r.json()
+        self.assertEqual((out["called"], out["rows_selected"], fakes.calls), (False, 4, {}))
+        self.assertIn("prompt", out["request"])
+        # Try: unsaved files, one call, nothing kept.
+        fakes.bad.clear()
+        before = await self.svc.store.step_row_counts([st["hash"] for st in saved["spec"]["steps"]])
+        edited = {**files, "prompts/follow.md": files["prompts/follow.md"] + "\nBe brief."}
+        r = await self.http.post("/manifests/probe", json={"manifest": edited, "video_id": "v1", "step": "follow",
+                                                           "call": True})
+        self.assertEqual(r.status_code, 200, r.text)
+        out = r.json()
+        self.assertEqual((out["called"], out["rows"][0]["state"], len(out["calls"]), fakes.calls), (True, "ok", 1, {"follow": 1}))
+        self.assertIn("Be brief.", out["calls"][0]["request"]["prompt"]["text"])
+        self.assertEqual(await self.svc.store.step_row_counts([st["hash"] for st in saved["spec"]["steps"]]), before)
+        # Problems are said the same way as when saving.
+        r = await self.http.post("/manifests/probe", json={"manifest": edited, "video_id": "v1", "step": "nope"})
+        self.assertEqual(r.status_code, 400)
+        r = await self.http.post("/manifests/probe", json={"recipe": "ego-coach", "video_id": "nope", "step": "see"})
+        self.assertEqual(r.status_code, 404)
+
+        models = (await self.http.get("/models", params={"model": "some/model"})).json()["data"]
+        self.assertEqual(models[0]["model"], "some/model")
+        self.assertGreaterEqual(models[0]["request"]["images"], 1)
+
+    async def test_call_records_are_pruned_after_their_keep_time(self):
+        store = self.svc.store
+        await store.put_calls([{"call_id": "call_old", "step_hash": "h", "step": "see", "manifest": "m",
+                                "video_id": "v1", "row_ids": ["r1"], "request": {}, "response": {}},
+                               {"call_id": "call_new", "step_hash": "h", "step": "see", "manifest": "m",
+                                "video_id": "v1", "row_ids": ["r1"], "request": {}, "response": {}}])
+        async with store._pool.acquire() as conn:
+            await conn.execute("UPDATE job_calls SET created_at = now() - interval '40 days' WHERE call_id='call_old'")
+        self.assertEqual(await store.prune_calls(0), 0)          # 0 keeps them for good
+        self.assertEqual(await store.prune_calls(30), 1)
+        self.assertEqual(set(await store.get_calls(["call_old", "call_new"])), {"call_new"})

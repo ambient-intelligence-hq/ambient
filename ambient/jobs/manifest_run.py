@@ -13,9 +13,12 @@ where published rows go (see `ambient/jobs/manifest_services.py` for the real
 ones).
 
 Failures stay with their rows: a row whose model call or code failed is
-recorded as failed, later steps go on without it, and every later attempt at
-the video (a retry in the same run, or a new run) runs only rows that are
-missing or failed. Only a rate limit, the
+recorded as failed, and later steps that take, read or depend on that row wait
+for it (they record nothing for it, so they never keep an answer made without
+it). Within a run, a video is tried again only for rows that got no answer; a
+row whose answer failed a check is left for a later run. Every model call is
+kept as a record (what was sent, what came back, which checks it passed), and
+`probe` runs one step for one row without recording anything. Only a rate limit, the
 engine's spend cap, or the engine refusing calls ends the item early, so the
 job can slow down or wait.
 """
@@ -27,6 +30,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
@@ -47,7 +51,9 @@ from ambient.jobs.manifest import (
 log = logging.getLogger(__name__)
 
 DEFAULT_CALLS_PER_VIDEO = 8
-MAX_FRAMES_PER_CALL = 64
+# How much of a prompt, an answer or the thinking a call record keeps.
+MAX_KEPT_PROMPT_CHARS = 60000
+MAX_KEPT_CHARS = 20000
 # Set by the jobs worker from the run: only a "full" run publishes; a "trial"
 # run (a sample) keeps its rows in the job tables, out of search.
 RUN_KIND_KEY = "_run_kind"
@@ -55,14 +61,19 @@ MAX_SOURCE_ROWS = 20000
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}")
 # Errors that end the item so the whole job can react (slow down or wait).
 _STOP_KINDS = {"rate_limit", "spend_cap", "engine_paused"}
+# No answer arrived (or the code ran out of time): the run tries these again by
+# itself. Every other failure is an answer, or code, that did not pass a check;
+# the run records it and leaves it. A later run tries all failed rows once more.
+_UNANSWERED_KINDS = {"rate_limit", "timeout", "server", "error", "code_timeout"}
 
 
 class RowsFailed(ItemError):
     """Some rows failed: the video is tried again later. `summary` has the
     counts per step, as a finished video's output does."""
 
-    def __init__(self, message: str, summary: dict[str, Any], cost_usd: float) -> None:
-        super().__init__("rows_failed", message, cost_usd=cost_usd)
+    def __init__(self, message: str, summary: dict[str, Any], cost_usd: float,
+                 kind: str = "rows_failed") -> None:
+        super().__init__(kind, message, cost_usd=cost_usd)
         self.summary = summary
 
 
@@ -71,21 +82,27 @@ class RowsFailed(ItemError):
 class RowStore(Protocol):
     async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]: ...
     async def put_step_rows(self, rows: list[dict[str, Any]]) -> None: ...
+    async def put_calls(self, calls: list[dict[str, Any]]) -> None: ...
 
 
 @dataclass
 class ModelAnswer:
     output: Any               # parsed JSON
     cost_usd: float = 0.0
+    # What came back, as it came: finish_reason, usage, answer, thinking, seconds.
+    call: Optional[dict[str, Any]] = None
 
 
 class ModelCallError(Exception):
     """`kind`: rate_limit, timeout, server, spend_cap, engine_paused, bad_answer."""
 
-    def __init__(self, kind: str, message: str, cost_usd: float = 0.0) -> None:
+    def __init__(self, kind: str, message: str, cost_usd: float = 0.0,
+                 call: Optional[dict[str, Any]] = None) -> None:
         super().__init__(message)
         self.kind = kind
         self.cost_usd = cost_usd
+        self.call = call                    # what came back, if anything did
+        self.call_ids: list[str] = []       # the records of the calls made
 
 
 @dataclass
@@ -95,10 +112,13 @@ class Services:
     source: Callable[[str, str], Awaitable[list[dict[str, Any]]]]
     # (video_id, start, end, fps, max_side, max_frames) -> frames; start/end None = the whole video
     frames: Callable[..., Awaitable[list[Any]]]
-    # (model, text, frames, schema) -> ModelAnswer, raising ModelCallError
-    model: Callable[[str, str, list[Any], dict[str, Any]], Awaitable[ModelAnswer]]
+    # (model, text, frames, schema, options) -> ModelAnswer, raising ModelCallError.
+    # options: system, max_tokens, thinking, temperature, params
+    model: Callable[[str, str, list[Any], dict[str, Any], dict[str, Any]], Awaitable[ModelAnswer]]
     # (video_id, layer, rows, source) -> None; rows are {start, end, text, data}
     publish: Callable[[str, str, list[dict[str, Any]], dict[str, Any]], Awaitable[None]]
+    # (model, frames) -> the frames that model takes in one request (thinned if it takes fewer)
+    fit: Optional[Callable[[str, list[Any]], list[Any]]] = None
 
 
 # --- rows --------------------------------------------------------------------
@@ -158,6 +178,11 @@ def _fill(template: str, row: Row) -> tuple[str, set[str]]:
     return _PLACEHOLDER.sub(sub, template), used
 
 
+def _clip(text: Optional[str], limit: int) -> dict[str, Any]:
+    text = text or ""
+    return {"text": text[:limit], "chars": len(text), "cut": len(text) > limit}
+
+
 def _fmt_time(t: Optional[float]) -> str:
     return "the whole video" if t is None else f"{t:.1f}s"
 
@@ -170,6 +195,7 @@ class _Tally:
     reused: int = 0
     dropped: int = 0
     failed: int = 0
+    waiting: int = 0          # not run: an earlier step it needs has not settled the row
 
 
 class ManifestExecutor:
@@ -194,19 +220,33 @@ class ManifestExecutor:
         manifest = self.manifest(spec)
         timeout = float(spec.get("timeout_seconds") or 1800)
         run = _VideoRun(self.s, manifest, item_id, int(spec.get("calls_per_video") or DEFAULT_CALLS_PER_VIDEO),
-                        publish=spec.get(RUN_KIND_KEY, "full") == "full")
+                        publish=spec.get(RUN_KIND_KEY, "full") == "full", attempt=attempt)
         try:
             return await asyncio.wait_for(run.go(), timeout)
         except asyncio.TimeoutError:
             raise ItemError("timeout", f"the video took longer than {timeout:g} s; finished rows are kept",
                             cost_usd=run.cost) from None
 
+    async def probe(self, spec: dict[str, Any], video_id: str, step_id: str, *, row_id: Optional[str] = None,
+                    call: bool = False) -> dict[str, Any]:
+        """What one step would send for one row of a video (or, for a group step,
+        for the rows of one call), from the rows earlier steps already recorded.
+        With `call`, also make the call (or run the code) and return what came
+        back. Nothing is recorded either way."""
+        manifest = self.manifest(spec)
+        run = _VideoRun(self.s, manifest, video_id, 1, publish=False)
+        return await asyncio.wait_for(run.probe(step_id, row_id, call), float(spec.get("timeout_seconds") or 600))
+
 
 class _VideoRun:
     def __init__(self, services: Services, manifest: Manifest, video_id: str, calls: int,
-                 publish: bool = True) -> None:
+                 publish: bool = True, attempt: int = 0) -> None:
         self.s = services
         self.publish = publish
+        self.first = attempt <= 1                         # the run's first try at this video
+        self.frozen = False                               # probe: read recorded rows, run nothing
+        self.call_log: dict[str, dict[str, Any]] = {}     # call id -> its record, until kept
+        self.failed_kinds: set[str] = set()
         self.m = manifest
         self.video_id = video_id
         self.calls = asyncio.Semaphore(max(1, calls))
@@ -214,6 +254,7 @@ class _VideoRun:
         self.rows: dict[str, Row] = {}
         self.order: list[str] = []
         self.present: dict[str, set[str]] = {}            # step id -> row ids it answered (ok)
+        self.unsettled: dict[str, set[str]] = {}          # step id -> row ids failed or waiting
         self.tally: dict[str, _Tally] = {}
         self.stop: Optional[ModelCallError] = None
         self.layers = {SOURCE, *(st.id for st in manifest.steps)}
@@ -222,14 +263,7 @@ class _VideoRun:
 
     async def go(self) -> ItemResult:
         started = time.monotonic()
-        try:
-            annotations = await self.s.source(self.video_id, self.m.source_layer)
-        except FileNotFoundError as exc:
-            raise ItemError("missing", f"no such video: {exc}") from None
-        for row in source_rows(self.video_id, self.m.source_layer, annotations[:MAX_SOURCE_ROWS]):
-            self.rows[row.id] = row
-            self.order.append(row.id)
-        self.present[SOURCE] = set(self.order)
+        await self._load_source()
 
         for step in self.m.steps:
             await self._step(step)
@@ -248,12 +282,89 @@ class _VideoRun:
                    "failed_rows": failed, "published": published,
                    "seconds": round(time.monotonic() - started, 1)}
         if failed:
-            # Not finished: the job tries the video again (only its failed rows run),
-            # and a video that still has failed rows is never reused as done.
+            # Not finished, and a video with failed rows is never reused as done. The
+            # run tries it again only if some row got no answer; rows whose answer
+            # failed a check stay as they are until a later run.
             worst = max(self.tally.items(), key=lambda kv: kv[1].failed)
-            raise RowsFailed(f"{failed} row(s) failed, most at step {worst[0]}: "
-                             + json.dumps(summary["steps"]), summary, self.cost)
+            again = bool(self.failed_kinds & _UNANSWERED_KINDS)
+            raise RowsFailed(f"{failed} row(s) failed, most at step {worst[0]}"
+                             f" (kinds: {', '.join(sorted(k or 'unknown' for k in self.failed_kinds))}): "
+                             + json.dumps(summary["steps"]), summary, self.cost,
+                             kind="rows_failed" if again else "rows_rejected")
         return ItemResult(cost_usd=self.cost, output=summary)
+
+    async def _load_source(self) -> None:
+        try:
+            annotations = await self.s.source(self.video_id, self.m.source_layer)
+        except FileNotFoundError as exc:
+            raise ItemError("missing", f"no such video: {exc}") from None
+        for row in source_rows(self.video_id, self.m.source_layer, annotations[:MAX_SOURCE_ROWS]):
+            self.rows[row.id] = row
+            self.order.append(row.id)
+        self.present[SOURCE] = set(self.order)
+
+    # -- one step on its own ----------------------------------------------------
+
+    async def probe(self, step_id: str, row_id: Optional[str], call: bool) -> dict[str, Any]:
+        try:
+            target = self.m.step(step_id)
+        except KeyError:
+            raise ItemError("rejected", f"the manifest has no step {step_id!r}; it has: "
+                            + ", ".join(s.id for s in self.m.steps)) from None
+        await self._load_source()
+        self.frozen = True
+        for step in self.m.steps:
+            if step.id == step_id:
+                break
+            await self._step(step)
+        selected = self._selected(target)
+        out: dict[str, Any] = {
+            "step": target.id, "uses": target.uses, "step_hash": target.hash, "video_id": self.video_id,
+            "source_rows": len(self.order), "rows_selected": len(selected),
+            # What the earlier steps have recorded for this video, which is all this step can see.
+            "earlier_steps": {sid: t.__dict__ for sid, t in self.tally.items()},
+        }
+        if target.uses == "model":
+            out["settings"] = target.call_settings()
+        if row_id is not None and row_id not in selected:
+            out["row"] = {"row_id": row_id, "known": row_id in self.rows, "selected": False}
+            return out
+        if not selected:
+            return out
+        if target.group:
+            size = target.max_rows or len(selected)
+            at = selected.index(row_id) // size * size if row_id else 0
+            rids = selected[at:at + size]
+        elif target.uses == "code":
+            rids = [row_id] if row_id else selected[:target.rows_per_call or len(selected)]
+        else:
+            rids = [row_id or selected[0]]
+        out["row_ids"] = rids
+        self.frozen = False
+        if target.uses == "code":
+            out["input"] = [{"row_id": rid, **self._inputs(target, rid)} for rid in rids]
+            if call:
+                out["rows"] = [self._row_view(r) for r in await self._run_code(target, rids)]
+            return out
+        if not call:
+            req = await self._request(target, rids)
+            out["request"] = self._new_call(target, req, req["text"])["request"]
+            return out
+        if target.group:
+            rows = await self._run_group(target, rids)
+        else:
+            rows = [r for r in [await self._run_model_row(target, rids[0])] if r is not None]
+        if self.stop is not None:
+            raise ItemError(self.stop.kind, f"{target.id}: {self.stop}", cost_usd=self.cost)
+        out["rows"] = [self._row_view(r) for r in rows]
+        out["calls"] = list(self.call_log.values())
+        out["cost_usd"] = round(self.cost, 6)
+        return out
+
+    @staticmethod
+    def _row_view(rec: dict[str, Any]) -> dict[str, Any]:
+        return {k: rec.get(k) for k in ("row_id", "start", "end", "state", "output", "error_kind", "error",
+                                         "cost_usd", "call_ids")}
 
     # -- selecting rows --------------------------------------------------------
 
@@ -282,11 +393,24 @@ class _VideoRun:
         tally = self.tally.setdefault(step.id, _Tally())
         selected = self._selected(step)
         recorded = await self.s.rows.get_step_rows(step.hash, selected)
-        # Missing rows, and rows that failed before: every attempt at the video tries
-        # those again. The job's max_attempts bounds the tries within a run.
-        todo = [rid for rid in selected if rid not in recorded or recorded[rid]["state"] == "failed"]
+        # Missing rows, and rows that failed before, are run. The job's max_attempts
+        # bounds the tries within a run.
+        # After the run's first try at the video, only rows that got no answer.
+        todo = [rid for rid in selected if rid not in recorded or recorded[rid]["state"] == "failed"
+                and (self.first or recorded[rid].get("error_kind") in _UNANSWERED_KINDS)]
+        if self.frozen:
+            todo = []
         tally.reused = sum(1 for rid in selected if rid in recorded and rid not in todo
                            and recorded[rid]["state"] == "ok")
+        # A row waits while a step it takes rows from, reads or depends on has not
+        # settled it (failed, or itself waiting). Running it without that answer
+        # would record an ok row that is then reused after the answer comes in.
+        upstream = ({layer for layer, _ in step.read} | set(step.depends_on) | {step.rows_from}) - {SOURCE}
+        waiting = {rid for rid in self.order if any(rid in self.unsettled.get(u, ()) for u in upstream)}
+        if waiting and step.group:
+            # A group call sees the video's rows together: hold all of it, not part.
+            waiting |= set(todo)
+        todo = [rid for rid in todo if rid not in waiting]
         if todo:
             if step.uses == "code":
                 results = await self._run_code(step, todo)
@@ -295,12 +419,19 @@ class _VideoRun:
             else:
                 results = await asyncio.gather(*(self._run_model_row(step, rid) for rid in todo))
             await self.s.rows.put_step_rows([r for r in results if r is not None])
+            if self.call_log:
+                calls, self.call_log = list(self.call_log.values()), {}
+                try:
+                    await self.s.rows.put_calls(calls)
+                except Exception:  # noqa: BLE001 - the rows are kept; the record of the calls is extra
+                    log.exception("could not keep %d call record(s) for %s", len(calls), step.id)
             recorded = await self.s.rows.get_step_rows(step.hash, selected)
 
         ok = set()
+        failed = set()
         for rid in selected:
             rec = recorded.get(rid)
-            if rec is None:
+            if rec is None or rid in waiting and rec["state"] != "ok":
                 continue
             if rec["state"] == "ok":
                 ok.add(rid)
@@ -310,15 +441,21 @@ class _VideoRun:
                 tally.dropped += 1
             else:
                 tally.failed += 1
+                failed.add(rid)
+                self.failed_kinds.add(rec.get("error_kind") or "")
         tally.ok = len(ok)
+        tally.waiting = len(waiting - ok)
         self.present[step.id] = ok
+        self.unsettled[step.id] = (waiting - ok) | failed
 
     def _record(self, step: Step, rid: str, state: str, output: Any = None, kind: Optional[str] = None,
-                error: Optional[str] = None, cost: float = 0.0) -> dict[str, Any]:
+                error: Optional[str] = None, cost: float = 0.0,
+                calls: Optional[list[str]] = None) -> dict[str, Any]:
         row = self.rows[rid]
         return {"step_hash": step.hash, "row_id": rid, "video_id": self.video_id, "step": step.id,
                 "manifest": self.m.name, "state": state, "output": output, "error_kind": kind,
-                "error": (error or "")[:2000] or None, "cost_usd": cost, "start": row.start, "end": row.end}
+                "error": (error or "")[:2000] or None, "cost_usd": cost, "start": row.start, "end": row.end,
+                "call_ids": list(calls or [])}
 
     # -- model steps ---------------------------------------------------------
 
@@ -337,7 +474,7 @@ class _VideoRun:
         async with lock:
             if key not in self._frames:
                 span = None if lo is None else hi - lo
-                n = MAX_FRAMES_PER_CALL if span is None else max(1, min(MAX_FRAMES_PER_CALL, round(span * f.fps)))
+                n = f.max if span is None else max(1, min(f.max, round(span * f.fps)))
                 self._frames[key] = await self.s.frames(self.video_id, lo, hi, f.fps, f.max_side, n)
         return self._frames[key]
 
@@ -353,53 +490,13 @@ class _VideoRun:
         parts.append("Answer with one JSON object that matches the required schema.")
         return "\n\n".join(parts)
 
-    async def _call(self, step: Step, text: str, frames: list[Any], schema: dict[str, Any]) -> tuple[Any, float]:
-        """One model call, plus one more try if the answer does not match the schema."""
-        cost = 0.0
-        prompt = text
-        for tries in range(2):
-            if self.stop is not None:
-                raise self.stop
-            async with self.calls:
-                try:
-                    answer = await self.s.model(step.model, prompt, frames, schema)
-                except ModelCallError as exc:
-                    self.cost += exc.cost_usd
-                    if exc.kind in _STOP_KINDS:
-                        self.stop = self.stop or exc
-                    exc.cost_usd += cost
-                    raise
-            cost += answer.cost_usd
-            self.cost += answer.cost_usd
-            try:
-                return check_row_output(answer.output, schema), cost
-            except OutputError as exc:
-                if tries == 1:
-                    raise ModelCallError("bad_answer", f"the answer does not match the schema: {exc}", cost)
-                prompt = (f"{text}\n\nYour previous answer did not match the schema ({exc}). "
-                          "Answer again with one JSON object that matches it.")
-        raise AssertionError("unreachable")
-
-    async def _run_model_row(self, step: Step, rid: str) -> Optional[dict[str, Any]]:
-        row = self.rows[rid]
-        try:
-            frames = await self._frames_for(step, row.start, row.end)
-            output, cost = await self._call(step, self._prompt(step, rid), frames, step.output_schema)
-        except ModelCallError as exc:
-            if exc.kind in _STOP_KINDS:
-                return None             # not recorded: the row runs again on the next attempt
-            return self._record(step, rid, "failed", kind=exc.kind, error=str(exc), cost=exc.cost_usd)
-        except Exception as exc:        # frames could not be read, and the like
-            return self._record(step, rid, "failed", kind="error", error=f"{type(exc).__name__}: {exc}")
-        return self._record(step, rid, "ok", output=output, cost=cost)
-
-    async def _run_groups(self, step: Step, todo: list[str]) -> list[dict[str, Any]]:
-        size = step.max_rows or len(todo)
-        chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
-        done = await asyncio.gather(*(self._run_group(step, chunk) for chunk in chunks))
-        return [r for chunk in done for r in chunk]
-
-    async def _run_group(self, step: Step, rids: list[str]) -> list[dict[str, Any]]:
+    async def _request(self, step: Step, rids: list[str]) -> dict[str, Any]:
+        """What a call for these rows is made of: the text, the frames, the schema
+        the answer must match. One row, or the rows of one group call."""
+        if not step.group:
+            row = self.rows[rids[0]]
+            return {"row_ids": rids, "text": self._prompt(step, rids[0]), "schema": step.output_schema,
+                    "frames": await self._frames_for(step, row.start, row.end)}
         row_schema = dict(step.output_schema)
         props = {"row_id": {"type": "string"}, **(row_schema.get("properties") or {})}
         item = {**row_schema, "properties": props,
@@ -414,19 +511,133 @@ class _VideoRun:
                             'Answer with {"rows": [...]}: one entry per row, each with its row_id.'])
         starts = [self.rows[r].start for r in rids if self.rows[r].start is not None]
         ends = [self.rows[r].end or self.rows[r].start for r in rids if self.rows[r].start is not None]
+        frames = await self._frames_for(step, min(starts), max(ends)) if starts else \
+            await self._frames_for(step, None, None)
+        return {"row_ids": rids, "text": text, "schema": schema, "frames": frames}
+
+    def _new_call(self, step: Step, req: dict[str, Any], prompt: str) -> dict[str, Any]:
+        """The record of one call, before it is made. Fills in `sent` and the
+        final prompt on the request (a model that takes fewer frames gets them
+        thinned, and is told so)."""
+        frames = req["frames"]
+        sent = self.s.fit(step.model, frames) if self.s.fit is not None else frames
+        if len(sent) < len(frames):
+            prompt = (f"{prompt}\n\n(The frames below are {len(sent)} of the {len(frames)} in this window, "
+                      "evenly spaced: the model takes no more in one request.)")
+        req["sent"], req["prompt"] = sent, prompt
+        stamps = lambda fs: [getattr(f, "timestamp", None) for f in fs]
+        return {
+            "call_id": f"call_{uuid.uuid4().hex[:16]}", "step_hash": step.hash, "step": step.id,
+            "manifest": self.m.name, "video_id": self.video_id, "row_ids": list(req["row_ids"]),
+            "model": step.model,
+            "request": {
+                "system": step.system, "prompt": _clip(prompt, MAX_KEPT_PROMPT_CHARS),
+                "settings": {"max_tokens": step.max_tokens, "thinking": step.thinking,
+                             "temperature": step.temperature, "params": step.params, "repair": step.repair},
+                "schema": req["schema"],
+                "frames": {"taken": len(frames), "sent": len(sent), "taken_at": stamps(frames),
+                           "sent_at": stamps(sent), "max_side": step.frames.max_side if step.frames else None},
+            },
+            "response": None, "error": None, "checks": [], "cost_usd": 0.0,
+        }
+
+    @staticmethod
+    def _response(call: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if not call:
+            return None
+        out = {k: v for k, v in call.items() if k not in ("answer", "thinking", "checks")}
+        out["answer"] = _clip(call.get("answer"), MAX_KEPT_CHARS)
+        out["thinking"] = _clip(call.get("thinking"), MAX_KEPT_CHARS)
+        return out
+
+    async def _call(self, step: Step, req: dict[str, Any]) -> tuple[Any, float, list[str]]:
+        """The call for a request, recorded. With `repair` on the step, one more
+        call if the answer does not match the schema. Returns the output, the
+        cost and the ids of the call records."""
+        cost = 0.0
+        ids: list[str] = []
+        prompt = req["text"]
+        schema = req["schema"]
+        options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
+                   "temperature": step.temperature, "params": step.params}
+        tries = 2 if step.repair else 1
+        for n in range(tries):
+            if self.stop is not None:
+                self.stop.call_ids = ids
+                raise self.stop
+            async with self.calls:
+                rec = self._new_call(step, req, prompt)
+                began = time.monotonic()
+                try:
+                    answer = await self.s.model(step.model, req["prompt"], req["sent"], schema, options)
+                except ModelCallError as exc:
+                    self.cost += exc.cost_usd
+                    if exc.kind in _STOP_KINDS:
+                        self.stop = self.stop or exc
+                    else:
+                        rec.update(response=self._response(exc.call), cost_usd=exc.cost_usd,
+                                   error={"kind": exc.kind, "message": str(exc)[:2000],
+                                          "seconds": round(time.monotonic() - began, 2)},
+                                   checks=list((exc.call or {}).get("checks") or []))
+                        self.call_log[rec["call_id"]] = rec
+                        ids.append(rec["call_id"])
+                    exc.cost_usd += cost
+                    exc.call_ids = ids
+                    raise
+            cost += answer.cost_usd
+            self.cost += answer.cost_usd
+            rec.update(response=self._response(answer.call), cost_usd=answer.cost_usd,
+                       checks=list((answer.call or {}).get("checks") or []))
+            self.call_log[rec["call_id"]] = rec
+            ids.append(rec["call_id"])
+            try:
+                output = check_row_output(answer.output, schema)
+                rec["checks"].append({"check": "schema", "ok": True})
+                return output, cost, ids
+            except OutputError as exc:
+                rec["checks"].append({"check": "schema", "ok": False, "message": str(exc)})
+                if n == tries - 1:
+                    err = ModelCallError("bad_answer", f"the answer does not match the schema: {exc}", cost)
+                    err.call_ids = ids
+                    raise err from None
+                prompt = (f"{req['text']}\n\nYour previous answer did not match the schema ({exc}). "
+                          "Answer again with one JSON object that matches it.")
+        raise AssertionError("unreachable")
+
+    async def _run_model_row(self, step: Step, rid: str) -> Optional[dict[str, Any]]:
         try:
-            frames = await self._frames_for(step, min(starts), max(ends)) if starts else \
-                await self._frames_for(step, None, None)
-            answer, cost = await self._call(step, text, frames, schema)
+            req = await self._request(step, [rid])
+            output, cost, ids = await self._call(step, req)
+        except ModelCallError as exc:
+            if exc.kind in _STOP_KINDS:
+                return None             # not recorded: the row runs again on the next attempt
+            return self._record(step, rid, "failed", kind=exc.kind, error=str(exc), cost=exc.cost_usd,
+                                calls=exc.call_ids)
+        except Exception as exc:        # frames could not be read, and the like
+            return self._record(step, rid, "failed", kind="error", error=f"{type(exc).__name__}: {exc}")
+        return self._record(step, rid, "ok", output=output, cost=cost, calls=ids)
+
+    async def _run_groups(self, step: Step, todo: list[str]) -> list[dict[str, Any]]:
+        size = step.max_rows or len(todo)
+        chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
+        done = await asyncio.gather(*(self._run_group(step, chunk) for chunk in chunks))
+        return [r for chunk in done for r in chunk]
+
+    async def _run_group(self, step: Step, rids: list[str]) -> list[dict[str, Any]]:
+        try:
+            req = await self._request(step, rids)
+            answer, cost, ids = await self._call(step, req)
         except ModelCallError as exc:
             if exc.kind in _STOP_KINDS:
                 return []
             share = exc.cost_usd / len(rids)
-            return [self._record(step, rid, "failed", kind=exc.kind, error=str(exc), cost=share) for rid in rids]
+            return [self._record(step, rid, "failed", kind=exc.kind, error=str(exc), cost=share,
+                                 calls=exc.call_ids) for rid in rids]
         except Exception as exc:
             return [self._record(step, rid, "failed", kind="error", error=f"{type(exc).__name__}: {exc}")
                     for rid in rids]
         share = cost / len(rids)
+        checks = self.call_log[ids[-1]]["checks"] if ids and ids[-1] in self.call_log else []
         by_id = {}
         for entry in answer.get("rows") or []:
             if isinstance(entry, dict) and entry.get("row_id") in rids:
@@ -435,14 +646,18 @@ class _VideoRun:
         for rid in rids:
             entry = by_id.get(rid)
             if entry is None:
+                checks.append({"check": "row_present", "row_id": rid, "ok": False,
+                               "message": "the answer had no entry for this row"})
                 out.append(self._record(step, rid, "failed", kind="bad_answer",
-                                        error="the answer had no entry for this row", cost=share))
+                                        error="the answer had no entry for this row", cost=share, calls=ids))
                 continue
             try:
                 out.append(self._record(step, rid, "ok", output=check_row_output(entry, step.output_schema),
-                                        cost=share))
+                                        cost=share, calls=ids))
             except OutputError as exc:
-                out.append(self._record(step, rid, "failed", kind="bad_answer", error=str(exc), cost=share))
+                checks.append({"check": "row_schema", "row_id": rid, "ok": False, "message": str(exc)})
+                out.append(self._record(step, rid, "failed", kind="bad_answer", error=str(exc), cost=share,
+                                        calls=ids))
         return out
 
     # -- code steps --------------------------------------------------------------
@@ -480,8 +695,8 @@ class _VideoRun:
     # -- publishing ---------------------------------------------------------------
 
     async def _publish(self, step: Step) -> None:
-        if not self.present.get(step.id) and any(t.failed for t in self.tally.values()):
-            return              # nothing came through, because rows failed: leave what is published alone
+        if self.unsettled.get(step.id):
+            return              # some rows wait on failed ones: leave what is published alone until they settle
         rows = []
         for rid in self.order:
             if rid not in self.present.get(step.id, set()):
