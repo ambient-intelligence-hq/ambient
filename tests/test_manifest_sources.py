@@ -193,7 +193,7 @@ class DocsTest(unittest.TestCase):
 
     def test_every_topic_reads_and_examples_show_every_file(self):
         topics = [t["topic"] for t in list_topics()]
-        self.assertEqual(topics, ["manifest", "sources", "model_steps", "code_steps", "runs", "examples"])
+        self.assertEqual(topics, ["manifest", "sources", "model_steps", "agent_steps", "code_steps", "runs", "examples"])
         for t in topics:
             self.assertTrue(read_topic(t)["text"].startswith("# "), t)
         text = read_topic("examples")["text"]

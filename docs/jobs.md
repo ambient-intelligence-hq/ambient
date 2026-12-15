@@ -35,7 +35,7 @@ All routes need the full API key and are closed to the public scope.
 | `GET` | `/v1/jobs/runs/{id}/rows?step=&state=&video_id=&offset=&limit=` | Manifest runs: one step's rows, each with its output or error, its moment id and the model calls behind it in short. |
 | `GET` | `/v1/jobs/calls/{call_id}` | One model call as it happened: what was sent, what came back, which checks it passed. |
 | `POST` | `/v1/jobs/manifests/probe` | One step of a manifest on one video, without a run: what it would send, or with `call` what comes back. Records nothing. |
-| `GET` | `/v1/jobs/docs`, `/v1/jobs/docs/{topic}` | The manifest reference as text, by topic (`manifest`, `sources`, `model_steps`, `code_steps`, `runs`, `examples`). |
+| `GET` | `/v1/jobs/docs`, `/v1/jobs/docs/{topic}` | The manifest reference as text, by topic (`manifest`, `sources`, `model_steps`, `agent_steps`, `code_steps`, `runs`, `examples`). |
 | `GET` | `/v1/jobs/models?model=` | Price, request limits and measured facts for models (default: the ones the LLM endpoint lists). |
 
 ### Recipe spec
@@ -219,7 +219,7 @@ A step:
 
 | Field | |
 |---|---|
-| `uses` | `model` or `code` |
+| `uses` | `model` (one model call per row), `agent` (one session of the video agent per row) or `code` |
 | `rows` | Where its rows come from: `source` or a step id, with an optional filter: `check where status == not_followed` |
 | `read` | Fields it gets from other layers, joined by row id: `see.line`, `source.plan` |
 | `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`, and `max`: the most frames taken from the window (64). Model steps only; code steps cannot take frames yet |
@@ -229,6 +229,7 @@ A step:
 | `temperature`, `params` | Model steps: the sampling temperature, and any other request parameters, passed to the provider as they are (the provider's defaults) |
 | `system` | Model steps: a file with the system prompt (the engine's default is in `ambient/jobs/manifest/spec.py`, `DEFAULT_SYSTEM`, and in every call record) |
 | `repair` | Model steps: ask once more when an answer breaks the schema (`false`) |
+| `max_turns`, `timeout`, `at_once` | Agent steps: the most turns of the tool loop for a row (40), the seconds a row's session may take (600), and how many rows of the step run at once per video (2) |
 | `entry` | Code steps: `steps/logic.py:status` |
 | `output` | A JSON Schema file (or an inline schema) every answer is checked against |
 | `group`, `max_rows` | `group: video` hands a video's rows to one call, at most `max_rows` (80) at a time |
@@ -277,6 +278,33 @@ so run a trial on the video first) and answers:
 
 Nothing is recorded either way, so a prompt or a setting can be tried on one
 row before a run is spent on it.
+
+### Agent steps
+
+A step with `uses: agent` runs one session of the engine's video agent per
+row: the tool loop, on the row's video, with the prompt (fields filled in as
+for a model step) and the output schema. It takes `prompt`, optional `model`
+(the engine's agent model otherwise; `defaults.model` is not used), optional
+`system` (a file, added to the agent's own instructions), `max_turns`,
+`timeout` and `at_once`. It takes no `frames`, `group` or model call
+settings.
+
+- A row costs every model request of its session, so a run needs a budget and
+  a price for the agent's model. Prices are the operator's to set
+  (`MODEL_PRICES`).
+- Sessions go through the engine's own session routes: each takes a run slot,
+  and the per-run caps, the daily spend cap and the pause switch apply. With
+  no slot free the video stops with `rate_limit` and is taken again later.
+- The row's call record has `request.kind: "agent"` and in `response` the
+  `session_id`, how the session ended (`finish_reason`), its `usage`, the
+  `model`, `model_requests`, `tool_calls`, the `answer`, and `trace`: what the
+  agent did in order (thinking, each tool call with its input, each tool
+  result), texts kept to 600 characters and the list to 300 entries.
+- A row fails as `bad_answer` (the answer is not JSON or breaks the schema),
+  `no_answer` (the session ended without one), or `server` / `timeout`, which
+  are tried again within the run.
+- The hash covers the prompt, `model`, `system` and `max_turns`; `timeout`
+  and `at_once` change how rows are run, not what is asked.
 
 ### Code steps
 

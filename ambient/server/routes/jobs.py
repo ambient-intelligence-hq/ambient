@@ -199,14 +199,17 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
                 "({'input_per_mtok': ..., 'output_per_mtok': ...}) to the recipe.")
     elif spec.get("executor") == "manifest":
         manifest = load_manifest(spec["manifest"])
-        models = sorted({st.model for st in manifest.steps if st.uses == "model"})
+        # An agent step without a model runs on the engine's agent model.
+        models = sorted({st.model or settings.agent_model for st in manifest.steps if st.uses != "code"})
         if models and budget <= 0:
-            raise bad_request("budget_usd is required for a manifest with model steps; the run pauses when it is reached")
+            raise bad_request("budget_usd is required for a manifest with model or agent steps; "
+                              "the run pauses when it is reached")
         unpriced = [m for m in models if not pricing.is_priced(m)]
         if unpriced:
             raise bad_request(
                 f"no price for {', '.join(unpriced)}, so this run's budget could not count their calls. "
-                "Set MODEL_PRICES on the server.")
+                "Prices are the operator's to set: MODEL_PRICES on the server, as JSON "
+                '({"<model>": {"input_per_mtok": usd, "output_per_mtok": usd}}).')
     elif budget <= 0:
         warnings.append("no budget_usd: this run has no spend limit")
     # A manifest reuses its finished work row by row (step rows), so reusing a
@@ -336,6 +339,10 @@ def _call_brief(call_id: str, call: Optional[dict]) -> dict:
             "tokens_in": usage.get("prompt_tokens", usage.get("input_tokens")),
             "tokens_out": usage.get("completion_tokens", usage.get("output_tokens")),
             "max_tokens": (req.get("settings") or {}).get("max_tokens"),
+            # Agent steps: one session, many model requests.
+            **({"kind": "agent", "session_id": resp.get("session_id"), "max_turns": (req.get("settings") or {}).get("max_turns"),
+                "model_requests": resp.get("model_requests"), "tool_calls": resp.get("tool_calls")}
+               if req.get("kind") == "agent" else {}),
             "answer_chars": (resp.get("answer") or {}).get("chars"),
             "thinking_chars": (resp.get("thinking") or {}).get("chars"),
             "frames_taken": (req.get("frames") or {}).get("taken"), "frames_sent": (req.get("frames") or {}).get("sent"),

@@ -336,6 +336,21 @@ class ManifestRoutesTest(ApiCase):
         self.assertEqual(bad.json()["detail"]["error"]["details"]["problems"], [
             {"where": "source", "problem": "give exactly one of: layer, video, windows", "docs": "sources"}])
 
+        # An agent step's model needs a price too, and the refusal says who sets it.
+        from ambient.jobs.manifest.docs import EXAMPLES as EX
+        agent_files = dict(EX["agent-record"]["files"])
+        agent_files["manifest.yaml"] = agent_files["manifest.yaml"].replace(
+            "    uses: agent\n", "    uses: agent\n    model: nobody/unpriced-model\n")
+        ok = await self.http.post("/recipes", json={"name": "agent-record", "spec": {
+            "executor": "manifest", "manifest": agent_files}})
+        self.assertEqual(ok.json()["spec"]["steps"][0]["call"]["max_turns"], 20)
+        body = {"recipe": "agent-record", "items": ["v1"]}
+        self.assertIn("budget_usd is required", (await self.http.post("/runs", json=body)).text)
+        refused = await self.http.post("/runs", json={**body, "budget_usd": 1})
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("no price for nobody/unpriced-model", refused.text)
+        self.assertIn("the operator's to set: MODEL_PRICES", refused.text)
+
         # A manifest that starts from the video saves, and says what its source is.
         from ambient.jobs.manifest.docs import EXAMPLES
         saved = await self.http.post("/recipes", json={"name": "window-records", "spec": {

@@ -60,15 +60,16 @@ class JobService:
         return self._client
 
     def _manifest_executor(self) -> Any:
-        """Manifest runs call models directly (not through sessions), so they
+        """Model steps call models directly (not through sessions), so they
         take no run slot; the daily spend cap and the pause switch still apply
-        to every call."""
+        to every call. Agent steps open sessions on this engine, like any caller."""
         if self._manifests is None:
             from ambient.jobs.manifest_run import ManifestExecutor
             from ambient.jobs.manifest_services import build_services
             state = self.app.state
             self._manifests = ManifestExecutor(build_services(
-                getattr(state, "store", None), getattr(state, "index", None), self.broker, self.store))
+                getattr(state, "store", None), getattr(state, "index", None), self.broker, self.store,
+                engine=self._engine))
         return self._manifests
 
     async def may_claim(self) -> bool:
@@ -108,6 +109,8 @@ class JobService:
             spec = (recipe or {}).get("spec") or {}
             on_engine = spec.get("executor") == "engine"
             if spec.get("executor") == "manifest":
+                # Agent steps take run slots: leave room for people, as engine recipes do.
+                on_engine = any(st.get("uses") == "agent" for st in spec.get("steps") or [])
                 executor = self._manifest_executor()
             else:
                 executor = EngineExecutor(self._engine()) if on_engine else build_executor(spec)

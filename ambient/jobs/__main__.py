@@ -96,7 +96,8 @@ def _manifest_command(args: argparse.Namespace) -> int:
     print("  source        " + (f"layer {src['layer']}" if "layer" in src else
                                 "each video" if "video" in src else f"windows of {src['windows']:g}s"))
     for s in manifest.steps:
-        what = s.model if s.uses == "model" else f"{s.entry_path}:{s.entry_function}"
+        what = (s.model if s.uses == "model" else s.model or "the engine's agent" if s.uses == "agent"
+                else f"{s.entry_path}:{s.entry_function}")
         rows = s.rows_from + (" (filtered)" if s.where is not None else "")
         extra = f"  -> publishes {s.publish}" if s.publish else ""
         print(f"  {s.id:<12} {s.uses:<5} {what:<28} rows from {rows:<20} {s.hash[:10]}{extra}")

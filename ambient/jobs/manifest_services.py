@@ -11,7 +11,7 @@ import logging
 import math
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from ambient.config import settings
 from ambient.jobs.manifest_run import ModelAnswer, ModelCallError, Services
@@ -70,9 +70,20 @@ def _kind(exc: BaseException) -> str:
     return "server"
 
 
-def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
+from ambient.jobs.manifest.docs import MAX_TRACE_LEN as MAX_TRACE_ENTRIES   # what an agent session did, kept in its record
+from ambient.jobs.manifest.docs import MAX_TRACE_TEXT as MAX_TRACE_CHARS    # of one entry's text
+
+
+def _cut(text: str, limit: int = MAX_TRACE_CHARS) -> str:
+    return text if len(text) <= limit else text[:limit] + f"… ({len(text)} chars)"
+
+
+def build_services(store: Any, index: Any, broker: Any, rows: Any,
+                   engine: Optional[Callable[[], Any]] = None) -> Services:
     """`store` is the engine's Store (file records), `index` the video index
-    (annotations), `broker` the Redis broker (spend cap), `rows` the JobStore."""
+    (annotations), `broker` the Redis broker (spend cap), `rows` the JobStore,
+    `engine` returns an HTTP client on this engine's own /v1 routes (agent
+    steps open sessions through it, like any caller)."""
     from ambient.index.store.base import clean_annotations, clean_source
     from ambient.server import spend
 
@@ -203,6 +214,118 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
         call["checks"].append({"check": "json", "ok": True})
         return ModelAnswer(output=output, cost_usd=cost, call=call)
 
+    agent_ids: dict[tuple, str] = {}
+    agent_lock = asyncio.Lock()
+
+    async def agent(video_id: str, text: str, schema: dict[str, Any], options: dict[str, Any]) -> ModelAnswer:
+        """One session of the engine's agent (the tool loop) on a video. It goes
+        through the session routes, so run slots, the per-run caps, the daily
+        spend cap and the pause switch apply as for any caller."""
+        import httpx
+
+        from ambient.jobs.engine import _cost, _raise_for
+        from ambient.jobs.executors import ItemError
+
+        if engine is None:
+            raise ModelCallError("unavailable", "this engine cannot run agent steps")
+        client = engine()
+        began = time.monotonic()
+        limit = float(options.get("timeout") or 600)
+        call: dict[str, Any] = {"session_id": None, "finish_reason": None, "usage": {}, "answer": "",
+                                "thinking": None, "model": None, "model_requests": 0, "tool_calls": 0,
+                                "trace": [], "trace_cut": False, "checks": []}
+
+        def note(entry: dict[str, Any]) -> None:
+            if len(call["trace"]) < MAX_TRACE_ENTRIES:
+                call["trace"].append(entry)
+            else:
+                call["trace_cut"] = True
+
+        async def go() -> ModelAnswer:
+            key = (options.get("system"), options.get("model"))
+            async with agent_lock:
+                if key not in agent_ids:
+                    body: dict[str, Any] = {"name": "job:agent-step", "system": options.get("system"),
+                                            "tools": [{"type": "video_agent_20260825"}]}
+                    if options.get("model"):
+                        body["model"] = options["model"]
+                    resp = await client.post("/agents", json=body)
+                    _raise_for(resp, "creating the agent")
+                    agent_ids[key] = resp.json()["id"]
+            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": {
+                "video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
+                "max_seconds_per_run": int(limit)}})
+            _raise_for(resp, "opening the session")
+            session_id = call["session_id"] = resp.json()["id"]
+            send = {"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}],
+                    "output_structure": schema}
+            for _ in range(120):
+                resp = await client.post(f"/sessions/{session_id}/events", json=send)
+                if resp.status_code != 409:     # 409: the session is still starting
+                    break
+                await asyncio.sleep(0.5)
+            _raise_for(resp, "sending the prompt")
+            after = 0
+            while True:
+                resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after})
+                _raise_for(resp, "reading the session")
+                page = resp.json()
+                after = page.get("last_seq", after)
+                for ev in page.get("data") or []:
+                    kind = ev.get("type") or ""
+                    words = "".join(b.get("text", "") for b in ev.get("content") or [] if isinstance(b, dict))
+                    if kind == "agent.thinking":
+                        note({"type": "thinking", "text": _cut(words)})
+                    elif kind == "agent.tool_use":
+                        call["tool_calls"] += 1
+                        note({"type": "tool_use", "name": ev.get("name"),
+                              "input": _cut(json.dumps(ev.get("input") or {}, ensure_ascii=False))})
+                    elif kind == "agent.tool_result":
+                        note({"type": "tool_result", "is_error": bool(ev.get("is_error")), "text": _cut(words)})
+                    elif kind == "session.error":
+                        note({"type": "error", "text": _cut(str((ev.get("error") or {}).get("message") or ""))})
+                    elif kind == "span.model_request_end":
+                        call["model_requests"] += 1
+                        call["model"] = ev.get("model") or call["model"]
+                    elif kind == "agent.message":
+                        call["answer"] = words
+                    elif kind == "session.status_idle":
+                        call["usage"] = ev.get("usage") or {}
+                        call["finish_reason"] = ev.get("stop_reason")
+                        return ModelAnswer(output=None, cost_usd=_cost(call["usage"], None), call=call)
+                await asyncio.sleep(0.5)
+
+        def fail(kind: str, message: str, cost: float = 0.0) -> ModelCallError:
+            call["seconds"] = round(time.monotonic() - began, 2)
+            return ModelCallError(kind, message, cost_usd=cost, call=call if call["session_id"] else None)
+
+        try:
+            # The session stops itself at `limit`; the extra time is for it to say so.
+            done = await asyncio.wait_for(go(), limit + 60)
+        except asyncio.TimeoutError:
+            raise fail("timeout", f"the session did not end within {limit:g} s") from None
+        except ItemError as exc:
+            raise fail(exc.kind, str(exc)) from None
+        except httpx.TimeoutException as exc:
+            raise fail("timeout", f"the engine did not answer: {exc}") from None
+        except httpx.HTTPError as exc:
+            raise fail("server", f"could not reach the engine: {exc}") from None
+        cost = done.cost_usd
+        call["seconds"] = round(time.monotonic() - began, 2)
+        errors = "; ".join(e["text"] for e in call["trace"] if e["type"] == "error")
+        if call["finish_reason"] == "error":
+            raise fail("server", f"the session ended with an error: {errors or 'no message'}", cost)
+        if not call["answer"]:
+            raise fail("no_answer", f"the session ended ({call['finish_reason']}) without an answer", cost)
+        try:
+            output = _parse_json(call["answer"])
+        except ModelCallError as exc:
+            call["checks"].append({"check": "json", "ok": False, "message": str(exc)})
+            exc.cost_usd, exc.call = cost, call
+            raise
+        call["checks"].append({"check": "json", "ok": True})
+        return ModelAnswer(output=output, cost_usd=cost, call=call)
+
     async def publish(video_id: str, layer: str, rows_: list[dict[str, Any]], src: dict[str, Any]) -> None:
         if index is None:
             raise RuntimeError("the video index is not available in this engine")
@@ -210,4 +333,4 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
 
-    return Services(fit=fit, video=video, rows=rows, source=source, frames=frames, model=model, publish=publish)
+    return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model, publish=publish)

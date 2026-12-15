@@ -38,7 +38,7 @@ SOURCE = "source"
 
 # Bumped when the engine changes how a kind of step runs, so earlier results
 # are not reused for it.
-STEP_KIND_VERSIONS = {"model": 1, "code": 1}
+STEP_KIND_VERSIONS = {"model": 1, "code": 1, "agent": 1}
 
 MAX_FILES = 200
 MAX_FILE_BYTES = 256 * 1024
@@ -53,6 +53,10 @@ DEFAULT_MAX_TOKENS = 4000           # room for the answer, thinking included
 DEFAULT_THINKING = True
 DEFAULT_REPAIR = False              # ask again when an answer breaks the schema
 DEFAULT_MAX_FRAMES = 64             # most frames taken from a row's window
+# What an agent step's session gets when the manifest does not say.
+DEFAULT_AGENT_TURNS = 40            # most turns of the tool loop for one row
+DEFAULT_AGENT_SECONDS = 600         # how long one row's session may take
+DEFAULT_AGENT_AT_ONCE = 2           # rows of the step running at the same time, per video
 # What a row carries from the source when the rows are not a layer's annotations.
 VIDEO_SOURCE_FIELDS = ("start", "end", "duration", "filename")
 WINDOW_SOURCE_FIELDS = (*VIDEO_SOURCE_FIELDS, "index")
@@ -96,12 +100,22 @@ _CALL = {
     "repair": {"type": "boolean",
                "description": f"Ask once more when an answer breaks the schema (default {str(DEFAULT_REPAIR).lower()})."},
 }
+# Settings of an agent step's session.
+_AGENT = {
+    "max_turns": {"type": "integer", "minimum": 1, "maximum": 200,
+                  "description": f"Most turns of the tool loop for one row (default {DEFAULT_AGENT_TURNS})."},
+    "timeout": {"oneOf": [{"type": "number", "minimum": 10, "maximum": 3600},
+                          {"type": "string", "pattern": _DURATION}],
+                "description": f"Seconds one row's session may take (default {DEFAULT_AGENT_SECONDS})."},
+    "at_once": {"type": "integer", "minimum": 1, "maximum": 16,
+                "description": f"Rows of this step running at the same time, per video (default {DEFAULT_AGENT_AT_ONCE})."},
+}
 _STEP = {
     "type": "object",
     "additionalProperties": False,
     "required": ["uses", "rows", "output"],
     "properties": {
-        "uses": {"enum": ["model", "code"]},
+        "uses": {"enum": ["model", "code", "agent"]},
         "rows": {"type": "string", "minLength": 1},
         "read": {"type": "array", "items": {"type": "string"}, "maxItems": 50},
         "frames": _FRAMES,
@@ -112,6 +126,7 @@ _STEP = {
         "group": {"enum": ["video"]},
         "max_rows": {"type": "integer", "minimum": 1, "maximum": 1000},
         **_CALL,
+        **_AGENT,
         "rows_per_call": {"type": "integer", "minimum": 1, "maximum": 5000},
         "limits": {
             "type": "object",
@@ -214,11 +229,19 @@ class Step:
     system_path: Optional[str] = None
     system: str = DEFAULT_SYSTEM
     repair: bool = DEFAULT_REPAIR
+    # An agent step's session settings.
+    max_turns: int = DEFAULT_AGENT_TURNS
+    timeout_seconds: float = DEFAULT_AGENT_SECONDS
+    at_once: int = DEFAULT_AGENT_AT_ONCE
     depends_on: list[str] = field(default_factory=list)
     hash: str = ""
 
     def call_settings(self) -> dict[str, Any]:
-        """What this step's model call uses, defaults filled in."""
+        """What this step's model call (or agent session) uses, defaults filled in."""
+        if self.uses == "agent":
+            return {"model": self.model or "(the engine's agent model)", "max_turns": self.max_turns,
+                    "timeout": self.timeout_seconds, "at_once": self.at_once,
+                    "system": self.system_path or "(the engine's agent prompt)"}
         return {"model": self.model, "max_tokens": self.max_tokens, "thinking": self.thinking,
                 "temperature": self.temperature, "params": self.params, "repair": self.repair,
                 "system": self.system_path or "(the engine's default)",
@@ -433,7 +456,45 @@ def load_manifest(files: dict[str, str]) -> Manifest:
         step = Step(id=sid, uses=raw["uses"], rows_from=rows_from, where=where, read=read,
                     output_schema=schema, group=raw.get("group"), publish=raw.get("publish"))
 
-        if raw["uses"] == "model":
+        if raw["uses"] != "agent":
+            for key in _AGENT:
+                if key in raw:
+                    problems.append((f"{at}.{key}", "only agent steps take this"))
+        if raw["uses"] == "agent":
+            for key in ("entry", "rows_per_call", "limits"):
+                if key in raw:
+                    problems.append((f"{at}.{key}", "only code steps take this"))
+            for key in ("frames", "group", *(k for k in _CALL if k != "system")):
+                if key in raw:
+                    problems.append((f"{at}.{key}", "agent steps do not take this: the agent looks at the "
+                                                    "video with its own tools"))
+            step.group = None
+            step.model = raw.get("model")           # not from defaults: unset means the engine's agent model
+            step.max_turns = int(raw.get("max_turns", DEFAULT_AGENT_TURNS))
+            step.timeout_seconds = _seconds(raw.get("timeout", DEFAULT_AGENT_SECONDS))
+            if not 10 <= step.timeout_seconds <= 3600:
+                problems.append((f"{at}.timeout", "between 10 and 3600 seconds"))
+            step.at_once = int(raw.get("at_once", DEFAULT_AGENT_AT_ONCE))
+            step.system = ""
+            if raw.get("system"):
+                sys_path = _clean_path(raw["system"])
+                if sys_path is None or sys_path not in clean:
+                    problems.append((f"{at}.system", f"no file {raw['system']!r} in the manifest"))
+                else:
+                    step.system_path, step.system = sys_path, clean[sys_path]
+            prompt = raw.get("prompt")
+            path = _clean_path(prompt) if prompt else None
+            if not prompt:
+                problems.append((f"{at}.prompt", "an agent step needs a prompt file"))
+            elif path is None or path not in clean:
+                problems.append((f"{at}.prompt", f"no file {prompt!r} in the manifest"))
+            else:
+                step.prompt_path = path
+                read_refs = {f"{layer}.{name}" for layer, name in read}
+                for ref in sorted(set(_PLACEHOLDER.findall(clean[path]))):
+                    if ref not in read_refs:
+                        problems.append((f"{at}.prompt", f"{path} uses {{{ref}}}, which is not in this step's read"))
+        elif raw["uses"] == "model":
             for key in ("entry", "rows_per_call", "limits"):
                 if key in raw:
                     problems.append((f"{at}.{key}", "only code steps take this"))
@@ -635,6 +696,11 @@ def _hash_steps(manifest: Manifest) -> None:
             ident["model"] = s.model
             ident["prompt"] = manifest.files[s.prompt_path]
             ident["call"] = [s.max_tokens, s.thinking, s.temperature, s.params, s.system, s.repair]
+        elif s.uses == "agent":
+            # `timeout` and `at_once` say how the rows are run, not what is asked: they are not in the hash.
+            ident["model"] = s.model
+            ident["prompt"] = manifest.files[s.prompt_path]
+            ident["agent"] = [s.system, s.max_turns]
         else:
             ident["environment"] = manifest.environment
             ident["entry"] = [_sha(manifest.files[s.entry_path]), s.entry_function]
@@ -650,5 +716,5 @@ def recipe_spec(files: dict[str, str]) -> dict[str, Any]:
     return {"executor": "manifest", "manifest": manifest.files, "manifest_hash": manifest.hash,
             "source": manifest.source,
             "steps": [{"id": st.id, "uses": st.uses, "hash": st.hash, "publish": st.publish,
-                       **({"call": st.call_settings()} if st.uses == "model" else {})}
+                       **({"call": st.call_settings()} if st.uses != "code" else {})}
                       for st in manifest.steps]}

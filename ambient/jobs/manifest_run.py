@@ -120,6 +120,9 @@ class Services:
     publish: Callable[[str, str, list[dict[str, Any]], dict[str, Any]], Awaitable[None]]
     # (model, frames) -> the frames that model takes in one request (thinned if it takes fewer)
     fit: Optional[Callable[[str, list[Any]], list[Any]]] = None
+    # (video_id, text, schema, options) -> ModelAnswer, raising ModelCallError: one session of
+    # the engine's agent on that video. options: system, model, max_turns, timeout
+    agent: Optional[Callable[[str, str, dict[str, Any], dict[str, Any]], Awaitable[ModelAnswer]]] = None
     # (video_id) -> {"duration": seconds or None, "filename": str}; for rows made from the video itself
     video: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
 
@@ -281,6 +284,7 @@ class _VideoRun:
         self.m = manifest
         self.video_id = video_id
         self.calls = asyncio.Semaphore(max(1, calls))
+        self._agent_slots: dict[str, asyncio.Semaphore] = {}   # agent step id -> its rows at once
         self.cost = 0.0
         self.rows: dict[str, Row] = {}
         self.order: list[str] = []
@@ -361,7 +365,7 @@ class _VideoRun:
             # What the earlier steps have recorded for this video, which is all this step can see.
             "earlier_steps": {sid: t.__dict__ for sid, t in self.tally.items()},
         }
-        if target.uses == "model":
+        if target.uses != "code":
             out["settings"] = target.call_settings()
         if row_id is not None and row_id not in selected:
             out["row"] = {"row_id": row_id, "known": row_id in self.rows, "selected": False}
@@ -556,6 +560,20 @@ class _VideoRun:
         """The record of one call, before it is made. Fills in `sent` and the
         final prompt on the request (a model that takes fewer frames gets them
         thinned, and is told so)."""
+        if step.uses == "agent":
+            req["sent"], req["prompt"] = [], prompt
+            return {
+                "call_id": f"call_{uuid.uuid4().hex[:16]}", "step_hash": step.hash, "step": step.id,
+                "manifest": self.m.name, "video_id": self.video_id, "row_ids": list(req["row_ids"]),
+                "model": step.model,
+                "request": {
+                    "kind": "agent", "system": step.system or None,
+                    "prompt": _clip(prompt, MAX_KEPT_PROMPT_CHARS),
+                    "settings": {"max_turns": step.max_turns, "timeout": step.timeout_seconds},
+                    "schema": req["schema"],
+                },
+                "response": None, "error": None, "checks": [], "cost_usd": 0.0,
+            }
         frames = req["frames"]
         sent = self.s.fit(step.model, frames) if self.s.fit is not None else frames
         if len(sent) < len(frames):
@@ -595,18 +613,30 @@ class _VideoRun:
         ids: list[str] = []
         prompt = req["text"]
         schema = req["schema"]
-        options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
-                   "temperature": step.temperature, "params": step.params}
-        tries = 2 if step.repair else 1
+        agent = step.uses == "agent"
+        if agent:
+            if self.s.agent is None:
+                raise ModelCallError("unavailable", "this engine cannot run agent steps")
+            options = {"system": step.system or None, "model": step.model, "max_turns": step.max_turns,
+                       "timeout": step.timeout_seconds}
+            slots = self._agent_slots.setdefault(step.id, asyncio.Semaphore(step.at_once))
+        else:
+            options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
+                       "temperature": step.temperature, "params": step.params}
+            slots = self.calls
+        tries = 2 if step.repair and not agent else 1
         for n in range(tries):
             if self.stop is not None:
                 self.stop.call_ids = ids
                 raise self.stop
-            async with self.calls:
+            async with slots:
                 rec = self._new_call(step, req, prompt)
                 began = time.monotonic()
                 try:
-                    answer = await self.s.model(step.model, req["prompt"], req["sent"], schema, options)
+                    if agent:
+                        answer = await self.s.agent(self.video_id, req["prompt"], schema, options)
+                    else:
+                        answer = await self.s.model(step.model, req["prompt"], req["sent"], schema, options)
                 except ModelCallError as exc:
                     self.cost += exc.cost_usd
                     if exc.kind in _STOP_KINDS:
