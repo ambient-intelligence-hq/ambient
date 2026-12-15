@@ -92,7 +92,9 @@ def _manifest_command(args: argparse.Namespace) -> int:
             print(f"  {where or '(manifest)'}: {what}", file=sys.stderr)
         return 1
     print(f"{manifest.name}  version {manifest.version}  hash {manifest.hash[:12]}")
-    print(f"  source layer  {manifest.source_layer}")
+    src = manifest.source
+    print("  source        " + (f"layer {src['layer']}" if "layer" in src else
+                                "each video" if "video" in src else f"windows of {src['windows']:g}s"))
     for s in manifest.steps:
         what = s.model if s.uses == "model" else f"{s.entry_path}:{s.entry_function}"
         rows = s.rows_from + (" (filtered)" if s.where is not None else "")

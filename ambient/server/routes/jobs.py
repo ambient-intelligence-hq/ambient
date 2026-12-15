@@ -19,6 +19,7 @@ from ambient.config import settings
 from ambient.server import pricing
 from ambient.server.auth import require_api_key
 from ambient.jobs.manifest import ManifestError, load_manifest, recipe_spec
+from ambient.jobs.manifest.docs import list_topics, read_topic, topic_for
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.scope import require_scope_allows
 
@@ -67,7 +68,8 @@ def _check_spec(spec: Any) -> dict:
             return {**spec, **recipe_spec(files)}
         except ManifestError as exc:
             raise APIError(400, "invalid_manifest", f"the manifest has {len(exc.problems)} problem(s)",
-                           {"problems": [{"where": w, "problem": p} for w, p in exc.problems]})
+                           {"problems": [{"where": w, "problem": p, "docs": topic_for(w)}
+                                         for w, p in exc.problems]})
     return {**spec, "executor": executor}
 
 
@@ -400,6 +402,22 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
             raise not_found("video", video_id)
         raise APIError(400 if exc.kind == "rejected" else 409, exc.kind, str(exc))
     return {"type": "job_probe", "called": bool(body.get("call")), **out}
+
+
+@router.get("/docs")
+async def job_docs() -> dict:
+    """The topics of the manifest reference."""
+    return {"data": list_topics(), "has_more": False}
+
+
+@router.get("/docs/{topic}")
+async def job_doc(topic: str) -> dict:
+    """One topic of the manifest reference, as text. Defaults and examples
+    come from the code that checks and runs manifests."""
+    try:
+        return {"type": "job_doc", **read_topic(topic)}
+    except KeyError:
+        raise APIError(404, "not_found", f"no topic {topic!r}; topics: {', '.join(t['topic'] for t in list_topics())}")
 
 
 @router.get("/models")

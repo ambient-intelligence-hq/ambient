@@ -28,6 +28,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -119,6 +120,8 @@ class Services:
     publish: Callable[[str, str, list[dict[str, Any]], dict[str, Any]], Awaitable[None]]
     # (model, frames) -> the frames that model takes in one request (thinned if it takes fewer)
     fit: Optional[Callable[[str, list[Any]], list[Any]]] = None
+    # (video_id) -> {"duration": seconds or None, "filename": str}; for rows made from the video itself
+    video: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
 
 
 # --- rows --------------------------------------------------------------------
@@ -149,6 +152,34 @@ def source_rows(video_id: str, layer: str, annotations: list[dict[str, Any]]) ->
         values[f"{SOURCE}.start"] = a.get("start")
         values[f"{SOURCE}.end"] = a.get("end")
         rows.append(Row(id=rid, start=a.get("start"), end=a.get("end"), values=values))
+    return rows
+
+
+def video_rows(video_id: str, source: dict[str, Any], info: dict[str, Any]) -> list[Row]:
+    """Rows made from the video itself: one for all of it, or one per window of
+    a fixed length (the last one ends where the video does). Ids come from the
+    video and the row's times, so they stay the same from run to run."""
+    duration = float(info.get("duration") or 0)
+    if duration <= 0:
+        raise ItemError("no_duration", "the video's length is not known, so rows cannot be made from it")
+    if "video" in source:
+        spans, tag = [(0.0, duration)], "@video"
+    else:
+        size = float(source["windows"])
+        count = math.ceil(duration / size - 1e-9)
+        if count > MAX_SOURCE_ROWS:
+            raise ItemError("too_many_rows", f"{count} windows of {size:g}s is more than {MAX_SOURCE_ROWS} rows")
+        spans = [(round(i * size, 3), round(min((i + 1) * size, duration), 3)) for i in range(count)]
+        tag = f"@windows:{size:g}"
+    rows: list[Row] = []
+    for i, (start, end) in enumerate(spans):
+        rid = hashlib.sha256(f"{video_id}|{tag}|{start}|{end}|0".encode()).hexdigest()[:24]
+        values: dict[str, Any] = {f"{SOURCE}.start": start, f"{SOURCE}.end": end,
+                                  f"{SOURCE}.duration": round(duration, 3),
+                                  f"{SOURCE}.filename": info.get("filename") or ""}
+        if "windows" in source:
+            values[f"{SOURCE}.index"] = i
+        rows.append(Row(id=rid, start=start, end=end, values=values))
     return rows
 
 
@@ -295,10 +326,16 @@ class _VideoRun:
 
     async def _load_source(self) -> None:
         try:
-            annotations = await self.s.source(self.video_id, self.m.source_layer)
+            if self.m.source_layer:
+                annotations = await self.s.source(self.video_id, self.m.source_layer)
+                rows = source_rows(self.video_id, self.m.source_layer, annotations[:MAX_SOURCE_ROWS])
+            else:
+                if self.s.video is None:
+                    raise ItemError("unavailable", "this engine cannot make rows from a video")
+                rows = video_rows(self.video_id, self.m.source, await self.s.video(self.video_id))
         except FileNotFoundError as exc:
             raise ItemError("missing", f"no such video: {exc}") from None
-        for row in source_rows(self.video_id, self.m.source_layer, annotations[:MAX_SOURCE_ROWS]):
+        for row in rows:
             self.rows[row.id] = row
             self.order.append(row.id)
         self.present[SOURCE] = set(self.order)

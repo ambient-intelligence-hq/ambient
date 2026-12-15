@@ -35,6 +35,7 @@ All routes need the full API key and are closed to the public scope.
 | `GET` | `/v1/jobs/runs/{id}/rows?step=&state=&video_id=&offset=&limit=` | Manifest runs: one step's rows, each with its output or error, its moment id and the model calls behind it in short. |
 | `GET` | `/v1/jobs/calls/{call_id}` | One model call as it happened: what was sent, what came back, which checks it passed. |
 | `POST` | `/v1/jobs/manifests/probe` | One step of a manifest on one video, without a run: what it would send, or with `call` what comes back. Records nothing. |
+| `GET` | `/v1/jobs/docs`, `/v1/jobs/docs/{topic}` | The manifest reference as text, by topic (`manifest`, `sources`, `model_steps`, `code_steps`, `runs`, `examples`). |
 | `GET` | `/v1/jobs/models?model=` | Price, request limits and measured facts for models (default: the ones the LLM endpoint lists). |
 
 ### Recipe spec
@@ -107,7 +108,7 @@ that produced it) and `_tokens`.
 ## Manifests
 
 A recipe runs one prompt per video. A **manifest** describes an annotation in
-several steps: each step reads rows (from a source layer of annotations, or
+several steps: each step reads rows (from the source, or
 from an earlier step), runs one model call or one Python function per row, and
 writes its own rows. It is a folder, meant to live in git:
 
@@ -119,7 +120,12 @@ ego-coach/
   steps/*.py          functions for code steps
 ```
 
-`tests/fixtures/manifests/ego-coach` is a complete example.
+`tests/fixtures/manifests/ego-coach` is a complete example. Three smaller ones
+(a record per video, records per window, a check over an existing layer) are
+in `ambient/jobs/manifest/docs.py`, which also holds this reference by topic
+for agents: `GET /v1/jobs/docs/{topic}`. Its defaults come from the loader's
+own constants, and the tests load and run its examples. A manifest problem
+names the topic that covers it (`details.problems[].docs`).
 
 ```bash
 python -m ambient.jobs manifest check path/to/manifest-folder   # no database needed
@@ -139,9 +145,11 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 - **A video at a time.** Each item of the run is a video. The engine takes it
   through every step in order, running up to `calls_per_video` rows of a step
   at once (8; set it in the recipe spec).
-- **Rows.** The source rows are the video's annotations in `source.layer`.
-  Each row keeps an id made from the video, the layer and its times, so later
-  steps and later runs find the same row.
+- **Rows.** The source rows are the video's annotations in `source.layer`, or
+  with `source.video` one row for the whole video, or with `source.windows`
+  one row per span of that many seconds. Each row keeps an id made from the
+  video, the source and its times, so later steps and later runs find the
+  same row.
 - **Model steps** get the row's frames (from the source video on this host,
   whatever `SANDBOX_BACKEND` says) and the prompt with `{layer.field}` filled
   in; fields in `read` the prompt does not use are added after it. Frames are
@@ -202,7 +210,7 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 | `format` | `ambient.manifest/v1` |
 | `name` | Lower case, digits and `-` |
 | `version`, `description` | For people; they change no results |
-| `source.layer` | The annotation layer whose rows the steps start from |
+| `source` | Where the rows come from, exactly one of: `layer: <name>` (one row per annotation of that layer), `video: true` (one row per video), `windows: <seconds>` (one row per span of that length, 1 to 3600) |
 | `defaults` | `frames`, `model` and the call settings below, used by every step that does not set its own |
 | `environment` | What code steps run in; `ambient/python@1` (the default) |
 | `steps` | Step id → step, below |
@@ -228,6 +236,20 @@ A step:
 | `publish` | A layer name: this step's rows become annotations people see and search. Other steps' rows stay internal |
 
 Steps run in the order their reads require, otherwise in the order listed.
+
+A layer row has `source.text`, `source.start`, `source.end` and every key of
+the annotation's data. A `video` row has `source.start`, `source.end`,
+`source.duration` and `source.filename`; a `windows` row also has
+`source.index`. Reading a field these two do not have is a problem at save
+time. A video whose length is not known fails with `no_duration`. A manifest
+has one source and a step answers once per row, so per-window records and one
+record per video are two manifests.
+
+To see which layers a dataset has before choosing a source, `GET
+/v1/collections/{id}/details` (and `/v1/files/{id}/details` for one video)
+lists each layer with its row count, how its rows are placed in time, the
+fields of their data and a sample row, next to the collection's description,
+index settings, video lengths and metadata values.
 
 **Filters** compare a field with a value or a list: `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `in [a, b]`, `not in [a, b]`, joined with `and` / `or` and

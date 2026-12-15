@@ -336,6 +336,16 @@ class SqliteSegmentIndex:
             f"SELECT * FROM annotations WHERE {' AND '.join(where)}"
             f" ORDER BY start_s IS NOT NULL, start_s, layer, id LIMIT ?", [*args, int(limit)])])
 
+    async def sample_annotations(self, layer: str, *, collection_id: Optional[str] = None,
+                                 video_id: Optional[str] = None, limit: int = 25) -> list[dict]:
+        where, args = ["layer = ?"], [layer]
+        if collection_id:
+            where.append("collection_id = ?"); args.append(collection_id)
+        if video_id:
+            where.append("video_id = ?"); args.append(video_id)
+        return await self._run(lambda db: [self._annotation(r) for r in db.execute(
+            f"SELECT * FROM annotations WHERE {' AND '.join(where)} ORDER BY id LIMIT ?", [*args, int(limit)])])
+
     async def annotation_layers(self, collection_id: Optional[str] = None,
                                 video_id: Optional[str] = None) -> list[dict]:
         where, args = ["1=1"], []

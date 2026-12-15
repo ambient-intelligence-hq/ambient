@@ -83,6 +83,26 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
             raise FileNotFoundError(video_id)
         return await index.list_annotations(video_id, layer=layer, limit=100000)
 
+    async def video(video_id: str) -> dict[str, Any]:
+        rec = await store.get_file(video_id) if store is not None else None
+        if rec is None:
+            raise FileNotFoundError(video_id)
+        duration = float(rec.get("duration") or (rec.get("youtube") or {}).get("duration") or 0) or None
+        if duration is None:
+            from ambient.tools.rangeproxy_video_tools import RangeProxyVideoFrameTools
+
+            def probe() -> Optional[float]:
+                tools = RangeProxyVideoFrameTools(video_id, None)
+                found = getattr(tools, "_duration_sec", None)
+                if not found and hasattr(tools, "probe_duration"):
+                    found = tools.probe_duration()
+                return float(found) if found else None
+            try:
+                duration = await asyncio.to_thread(probe)
+            except Exception:               # the length stays unknown; the run reports that
+                duration = None
+        return {"duration": duration, "filename": rec.get("filename") or ""}
+
     async def frames(video_id: str, start: Optional[float], end: Optional[float], fps: float,
                      max_side: Optional[int], max_frames: int) -> list[Any]:
         # Always the range proxy on this host, whatever SANDBOX_BACKEND says: a job
@@ -190,4 +210,4 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any) -> Services:
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
 
-    return Services(fit=fit, rows=rows, source=source, frames=frames, model=model, publish=publish)
+    return Services(fit=fit, video=video, rows=rows, source=source, frames=frames, model=model, publish=publish)

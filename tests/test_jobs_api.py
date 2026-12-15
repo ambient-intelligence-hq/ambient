@@ -318,6 +318,31 @@ class ManifestRoutesTest(ApiCase):
         self.assertEqual((new["total"], new["kind"], new["budget_usd"]), (1, "trial", 0.5))
         self.assertEqual([i["item_id"] for i in await store.list_items(new["id"])], ["v2"])
 
+    async def test_the_reference_is_served_and_problems_point_into_it(self):
+        topics = (await self.http.get("/docs")).json()["data"]
+        self.assertIn("sources", [t["topic"] for t in topics])
+        doc = (await self.http.get("/docs/sources")).json()
+        self.assertEqual((doc["type"], doc["topic"]), ("job_doc", "sources"))
+        self.assertIn("windows: <seconds>", doc["text"])
+        missing = await self.http.get("/docs/nope")
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("model_steps", missing.json()["detail"]["error"]["message"])
+
+        files = self.files()
+        files["manifest.yaml"] = files["manifest.yaml"].replace("layer: decisions", "layer: decisions\n  video: true")
+        bad = await self.http.post("/recipes", json={"name": "ego-coach", "spec": {
+            "executor": "manifest", "manifest": files}})
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.json()["detail"]["error"]["details"]["problems"], [
+            {"where": "source", "problem": "give exactly one of: layer, video, windows", "docs": "sources"}])
+
+        # A manifest that starts from the video saves, and says what its source is.
+        from ambient.jobs.manifest.docs import EXAMPLES
+        saved = await self.http.post("/recipes", json={"name": "window-records", "spec": {
+            "executor": "manifest", "manifest": EXAMPLES["window-records"]["files"]}})
+        self.assertEqual(saved.status_code, 201)
+        self.assertEqual(saved.json()["spec"]["source"], {"windows": 30.0})
+
     async def test_calls_preview_try_and_models(self):
         from ambient.jobs.manifest_run import ManifestExecutor
         from tests.test_manifest_runs import Fakes

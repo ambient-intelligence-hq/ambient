@@ -313,6 +313,18 @@ class PostgresSegmentIndex:
             f" ORDER BY start_s NULLS FIRST, layer, id LIMIT ${len(args)}", *args)
         return [self._annotation(r) for r in rows]
 
+    async def sample_annotations(self, layer: str, *, collection_id: Optional[str] = None,
+                                 video_id: Optional[str] = None, limit: int = 25) -> list[dict]:
+        where, args = ["layer = $1"], [layer]
+        if collection_id:
+            args.append(collection_id); where.append(f"collection_id = ${len(args)}")
+        if video_id:
+            args.append(video_id); where.append(f"video_id = ${len(args)}")
+        args.append(int(limit))
+        rows = await self.pool.fetch(
+            f"SELECT * FROM annotations WHERE {' AND '.join(where)} ORDER BY id LIMIT ${len(args)}", *args)
+        return [self._annotation(r) for r in rows]
+
     async def annotation_layers(self, collection_id: Optional[str] = None,
                                 video_id: Optional[str] = None) -> list[dict]:
         where, args = ["TRUE"], []
