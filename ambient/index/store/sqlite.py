@@ -260,6 +260,12 @@ class SqliteSegmentIndex:
             db.commit()
         await self._run(fn)
 
+    async def set_video_meta(self, video_id: str, meta: dict) -> None:
+        def fn(db):
+            db.execute("UPDATE segments SET meta = ? WHERE video_id = ?", [json.dumps(meta or {}), video_id])
+            db.commit()
+        await self._run(fn)
+
     async def embedding_models(self, collection_id: Optional[str] = None,
                                video_ids: Optional[Sequence[str]] = None) -> list[str]:
         where, args = ["1=1"], []
