@@ -280,3 +280,39 @@ class ManifestRoutesTest(ApiCase):
             r = await self.http.post("/runs", json={"recipe": "ego-coach", "items": ["v1"], "budget_usd": 1,
                                                     "concurrency": 1})
         self.assertEqual(r.status_code, 201, r.text)
+
+    async def test_steps_rows_and_retry_of_a_manifest_run(self):
+        files = self.files()
+        spec = (await self.http.post("/recipes", json={"name": "ego-coach", "spec": {
+            "executor": "manifest", "manifest": files}})).json()["spec"]
+        store = self.svc.store
+        self.svc._loop_task.cancel()              # nothing runs it: its rows are written by hand below
+        run_id = await store.create_run("ego-coach", 1, ["v1", "v2"], concurrency=1, kind="trial")
+        see = next(st for st in spec["steps"] if st["id"] == "see")
+        await store.put_step_rows([
+            {"step_hash": see["hash"], "row_id": "r1", "video_id": "v1", "step": "see", "manifest": "ego-coach",
+             "state": "ok", "output": {"line": "hands"}, "cost_usd": 0.01, "start": 12.0, "end": 12.0},
+            {"step_hash": see["hash"], "row_id": "r2", "video_id": "v2", "step": "see", "manifest": "ego-coach",
+             "state": "failed", "error_kind": "server", "error": "502", "start": 3.5, "end": 4.0},
+            {"step_hash": see["hash"], "row_id": "r3", "video_id": "v9", "step": "see", "manifest": "ego-coach",
+             "state": "ok", "output": {"line": "elsewhere"}},     # not one of this run's videos
+        ])
+        steps = (await self.http.get(f"/runs/{run_id}/steps")).json()
+        first = steps["data"][0]
+        self.assertEqual((first["id"], first["ok"], first["failed"]), ("see", 1, 1))
+        self.assertAlmostEqual(first["cost_usd"], 0.01)
+        rows = (await self.http.get(f"/runs/{run_id}/rows", params={"step": "see"})).json()["data"]
+        self.assertEqual([r["moment_id"] for r in rows], ["v1@12-12", "v2@3.5-4"])
+        failed = (await self.http.get(f"/runs/{run_id}/rows", params={"step": "see", "state": "failed"})).json()
+        self.assertEqual([r["error"] for r in failed["data"]], ["502"])
+        self.assertEqual((await self.http.get(f"/runs/{run_id}/rows", params={"step": "nope"})).status_code, 400)
+        # Retry: only failed videos, as a new run of the same version and kind.
+        self.assertEqual((await self.http.post(f"/runs/{run_id}/retry")).status_code, 409)
+        async with store._pool.acquire() as conn:
+            await conn.execute("UPDATE job_items SET state='failed' WHERE run_id=$1 AND item_id='v2'", run_id)
+            await conn.execute("UPDATE job_items SET state='done' WHERE run_id=$1 AND item_id='v1'", run_id)
+        r = await self.http.post(f"/runs/{run_id}/retry", json={"budget_usd": 0.5})
+        self.assertEqual(r.status_code, 201, r.text)
+        new = r.json()
+        self.assertEqual((new["total"], new["kind"], new["budget_usd"]), (1, "trial", 0.5))
+        self.assertEqual([i["item_id"] for i in await store.list_items(new["id"])], ["v2"])

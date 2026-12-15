@@ -339,7 +339,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         spec = recipe_spec(f.files)
         version = await self.store.save_recipe("ego-coach", spec)
         run_id = await self.store.create_run("ego-coach", version, ["v1", "v2", "v3", "gone"], concurrency=2,
-                                             budget_usd=5.0)
+                                             budget_usd=5.0, kind="full")
         executor = ManifestExecutor(f.services())
         self.assertEqual(await work(self.store, run_id, executor=executor, poll_seconds=0.05), "done")
         p = await self.store.progress(run_id)
@@ -349,11 +349,33 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         coach_hash = next(s["hash"] for s in spec["steps"] if s["id"] == "coach")
         counts = await self.store.step_row_counts([coach_hash])
         self.assertEqual(counts[coach_hash], {"ok": 12})
-        # A second run of the same version on the same videos is reused at item level.
+        # A second run of the same version on the same videos calls no model.
         f.calls.clear()
-        run2 = await self.store.create_run("ego-coach", version, ["v1"], concurrency=1, budget_usd=1.0)
+        run2 = await self.store.create_run("ego-coach", version, ["v1"], concurrency=1, budget_usd=1.0,
+                                           kind="full", reuse=False)
         await work(self.store, run2, executor=executor, poll_seconds=0.05)
         self.assertEqual(f.calls, {})
+        # The rows of one run, per step, with their times.
+        counts = await self.store.run_step_counts(run2, [coach_hash])
+        self.assertEqual(counts[coach_hash]["ok"], 4)
+        rows = await self.store.run_step_rows(run2, coach_hash)
+        self.assertEqual([r["start_s"] for r in rows], [0.0, 10.0, 20.0, 30.0])
+        self.assertTrue(all(r["video_id"] == "v1" for r in rows))
+
+    async def test_a_trial_run_does_not_publish(self):
+        from ambient.jobs.manifest import recipe_spec
+        from ambient.jobs.worker import work
+
+        f = Fakes()
+        f.rows = self.store
+        version = await self.store.save_recipe("ego-coach", recipe_spec(f.files))
+        run_id = await self.store.create_run("ego-coach", version, ["v1"], concurrency=1, budget_usd=1.0,
+                                             kind="trial")
+        self.assertEqual(await work(self.store, run_id, executor=ManifestExecutor(f.services()),
+                                    poll_seconds=0.05), "done")
+        self.assertEqual(f.published, {})
+        item = (await self.store.list_items(run_id))[0]
+        self.assertEqual(item["output"]["published"], [])
 
     async def test_failed_rows_are_replaced_but_ok_rows_never_are(self):
         row = {"step_hash": "h", "row_id": "r", "video_id": "v", "step": "s", "manifest": "m",
