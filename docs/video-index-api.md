@@ -231,6 +231,51 @@ There is deliberately no REST "inspect" endpoint that runs a VLM over a
 moment. Asking a question about pixels is what a session is for (below); the
 MCP `inspect_moment` tool wraps a one-turn session in server mode.
 
+### Annotations
+
+Text and data attached to a video, kept in named **layers**. A layer is one
+set of annotations from one origin: what a dataset ships with (`dataset`), a
+labelling pass by a model, a person's review. An annotation is attached to:
+
+- the whole video: no `start`
+- a point in time: `start` only
+- a time span: `start` and `end`
+
+Each has `text`, `data` (a JSON object), or both. Annotations are kept when a
+video is indexed again, and removed when the video is deleted.
+
+| Method | Path | Does |
+|---|---|---|
+| `PUT` | `/v1/files/{id}/annotations/{layer}` | Replace that layer of that video. Body: `{"annotations": [...], "source": {...}}`. An empty list clears it. At most 5000 per call. |
+| `GET` | `/v1/files/{id}/annotations?layer=&start=&end=&limit=` | The video's annotations, and its layers with counts. A time window returns spans that overlap it, points inside it, and whole-video annotations. |
+| `DELETE` | `/v1/files/{id}/annotations/{layer}` | Remove that layer of that video. |
+| `GET` | `/v1/collections/{id}/annotation_layers` | Layers in a collection: `{"layer", "annotations", "videos"}`. |
+
+```json
+{
+  "annotations": [
+    {"start": 14.2, "text": "C whisks the eggs"},
+    {"start": 30.0, "end": 41.5, "text": "pours the batter", "data": {"step": 3}},
+    {"data": {"success": true}}
+  ],
+  "source": {"origin": "dataset"}
+}
+```
+
+`source` is free-form and is stored on every annotation of the call: use it to
+say who or what wrote them (a model and prompt version, a person, a dataset).
+
+**In search.** Annotation text is a ranked signal beside captions and vectors:
+an annotation that matches the query lifts the segments it falls in (`why`
+gains `annotations_rank`). Every returned moment lists the annotations inside
+it under `annotations`. Pass `"annotation_layers": ["narration"]` to
+`POST /v1/search` to use and return only those layers.
+
+**On import.** A LeRobot episode's task text is stored as a whole-video
+annotation in the `dataset` layer.
+
+Layer names are 1-64 characters: letters, digits, `_`, `.`, `-`.
+
 ### Sessions (extended)
 
 `POST /v1/sessions` takes `resources`, which today holds one

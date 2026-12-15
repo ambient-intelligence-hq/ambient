@@ -10,7 +10,8 @@ from typing import Any, Optional, Sequence
 
 import asyncpg
 
-from ambient.index.store.base import bm25_text, check_meta_filter, query_terms
+from ambient.index.store.base import (ANNOTATION_IN_SEGMENT, bm25_text, check_meta_filter, now,
+                                      query_terms)
 from ambient.index.types import Hit, SearchQuery, Segment, StoredSegment
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,14 @@ CREATE TABLE IF NOT EXISTS segment_embeddings (
   segment_id BIGINT NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, model TEXT NOT NULL, dims INT NOT NULL, emb vector NOT NULL,
   PRIMARY KEY (segment_id, kind, model));
+CREATE TABLE IF NOT EXISTS annotations (
+  id BIGSERIAL PRIMARY KEY,
+  video_id TEXT NOT NULL, collection_id TEXT, layer TEXT NOT NULL,
+  start_s REAL, end_s REAL, text TEXT NOT NULL DEFAULT '',
+  data JSONB NOT NULL DEFAULT '{}', source JSONB NOT NULL DEFAULT '{}', created_at TEXT);
+CREATE INDEX IF NOT EXISTS annotations_video_idx ON annotations (video_id, layer, start_s);
+CREATE INDEX IF NOT EXISTS annotations_collection_idx ON annotations (collection_id, layer);
+CREATE INDEX IF NOT EXISTS annotations_fts_idx ON annotations USING gin (to_tsvector('english', text));
 """
 _FTS_INDEX = ("CREATE INDEX IF NOT EXISTS segments_fts_idx ON segments "
               "USING gin (to_tsvector('english', coalesce(bm25_text, '')))")
@@ -100,6 +109,10 @@ class PostgresSegmentIndex:
                                 collection_id, move_segments_to)
             else:
                 await c.execute("DELETE FROM segments WHERE collection_id = $1", collection_id)
+            # Annotations stay with their videos, which move to the default
+            # collection or are removed one by one by the caller.
+            await c.execute("UPDATE annotations SET collection_id = $2 WHERE collection_id = $1",
+                            collection_id, move_segments_to)
             await c.execute("DELETE FROM index_collections WHERE id = $1", collection_id)
 
     async def put_import(self, rec: dict) -> dict:
@@ -257,6 +270,91 @@ class PostgresSegmentIndex:
             f"SELECT DISTINCT e.model FROM segment_embeddings e JOIN segments s ON s.id = e.segment_id "
             f"WHERE {' AND '.join(where)}", *args)
         return [r["model"] for r in rows]
+
+    # ------------------------------------------------------------ annotations
+    async def replace_annotations(self, video_id: str, collection_id: Optional[str], layer: str,
+                                  rows: Sequence[dict], source: Optional[dict] = None) -> int:
+        source_json, at = json.dumps(source or {}), now()
+        async with self.pool.acquire() as c, c.transaction():
+            await c.execute("DELETE FROM annotations WHERE video_id = $1 AND layer = $2", video_id, layer)
+            await c.executemany(
+                "INSERT INTO annotations (video_id, collection_id, layer, start_s, end_s, text, data, source,"
+                " created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9)",
+                [(video_id, collection_id, layer, r["start"], r["end"], r["text"],
+                  json.dumps(r["data"] or {}), source_json, at) for r in rows])
+        return len(rows)
+
+    @staticmethod
+    def _annotation(r) -> dict:
+        def obj(v):
+            return json.loads(v) if isinstance(v, str) else dict(v or {})
+        return {"id": r["id"], "video_id": r["video_id"], "collection_id": r["collection_id"],
+                "layer": r["layer"], "start": None if r["start_s"] is None else float(r["start_s"]),
+                "end": None if r["end_s"] is None else float(r["end_s"]), "text": r["text"],
+                "data": obj(r["data"]), "source": obj(r["source"]), "created_at": r["created_at"]}
+
+    async def list_annotations(self, video_id: str, *, layer: Optional[str] = None,
+                               start: Optional[float] = None, end: Optional[float] = None,
+                               limit: int = 1000) -> list[dict]:
+        where, args = ["video_id = $1"], [video_id]
+        if layer:
+            args.append(layer); where.append(f"layer = ${len(args)}")
+        if start is not None or end is not None:
+            lo = 0.0 if start is None else float(start)
+            hi = float("inf") if end is None else float(end)
+            args.extend([lo, hi])
+            a, b = f"${len(args) - 1}", f"${len(args)}"
+            # whole-video rows, spans that overlap the window, points inside it
+            where.append(f"(start_s IS NULL OR (start_s < {b} AND end_s > {a})"
+                         f" OR (start_s = end_s AND start_s >= {a} AND start_s < {b}))")
+        args.append(int(limit))
+        rows = await self.pool.fetch(
+            f"SELECT * FROM annotations WHERE {' AND '.join(where)}"
+            f" ORDER BY start_s NULLS FIRST, layer, id LIMIT ${len(args)}", *args)
+        return [self._annotation(r) for r in rows]
+
+    async def annotation_layers(self, collection_id: Optional[str] = None,
+                                video_id: Optional[str] = None) -> list[dict]:
+        where, args = ["TRUE"], []
+        if collection_id:
+            args.append(collection_id); where.append(f"collection_id = ${len(args)}")
+        if video_id:
+            args.append(video_id); where.append(f"video_id = ${len(args)}")
+        rows = await self.pool.fetch(
+            f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v FROM annotations"
+            f" WHERE {' AND '.join(where)} GROUP BY layer ORDER BY layer", *args)
+        return [{"layer": r["layer"], "annotations": r["n"], "videos": r["v"]} for r in rows]
+
+    async def delete_annotations(self, video_id: str, layer: Optional[str] = None) -> int:
+        if layer:
+            tag = await self.pool.execute("DELETE FROM annotations WHERE video_id = $1 AND layer = $2",
+                                          video_id, layer)
+        else:
+            tag = await self.pool.execute("DELETE FROM annotations WHERE video_id = $1", video_id)
+        return int(tag.split()[-1])
+
+    async def search_annotations(self, q: SearchQuery, limit: int) -> list[Hit]:
+        """Postgres full-text ranking (``ts_rank_cd``), also when segments use
+        pg_search: annotation text is short, so the simpler ranking is enough."""
+        terms = query_terms(q.text)
+        if not terms:
+            return []
+        args: list[Any] = [" | ".join(terms), limit]
+        inner = ["to_tsvector('english', a.text) @@ to_tsquery('english', $1)"]
+        if q.collection_id:
+            args.append(q.collection_id); inner.append(f"a.collection_id = ${len(args)}")
+        if q.video_ids:
+            args.append(list(q.video_ids)); inner.append(f"a.video_id = ANY(${len(args)}::text[])")
+        if q.annotation_layers:
+            args.append(list(q.annotation_layers)); inner.append(f"a.layer = ANY(${len(args)}::text[])")
+        where, scope_args = self._scope(q, len(args) + 1)
+        rows = await self.pool.fetch(
+            f"SELECT s.id, MAX(ts_rank_cd(to_tsvector('english', a.text), to_tsquery('english', $1), 32)) AS score"
+            f" FROM annotations a JOIN segments s ON s.video_id = a.video_id AND {ANNOTATION_IN_SEGMENT}"
+            f" WHERE {' AND '.join(inner)} AND {where}"
+            f" GROUP BY s.id, s.video_id, s.start_s ORDER BY score DESC, s.video_id, s.start_s LIMIT $2",
+            *args, *scope_args)
+        return [Hit(segment_id=r["id"], rank=i + 1, score=float(r["score"])) for i, r in enumerate(rows)]
 
 
 def _vec(v: Sequence[float]) -> str:

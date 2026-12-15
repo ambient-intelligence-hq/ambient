@@ -14,7 +14,7 @@ from ambient.index import media
 from ambient.index.connectors import build_connector, materialize, video_id_for
 from ambient.index.pipeline import IndexPipeline
 from ambient.index.registry import collection_index, resolve_collection, resolve_index_config
-from ambient.index.store.base import new_id, now
+from ambient.index.store.base import clean_annotations, new_id, now
 from ambient.index.types import IndexConfig, error_text
 from ambient.server.store import Store
 from ambient.server import thumbnails
@@ -366,6 +366,19 @@ class ImportRunner:
             await asyncio.sleep(_IMPORT_LOCK_SECONDS / 4)
             await self._hold(import_id)
 
+    async def _dataset_annotations(self, video_id: str, collection_id: str, ref) -> None:
+        """Keep what the dataset says about a video (today: a robot episode's
+        task text) as annotations in the "dataset" layer, so search can use it."""
+        task = (ref.meta or {}).get("task")
+        if not isinstance(task, str) or not task.strip():
+            return
+        try:
+            rows = clean_annotations([{"text": task, "data": {"field": "task"}}])
+            await self.index.replace_annotations(video_id, collection_id, "dataset", rows,
+                                                 {"origin": "dataset", "uri": ref.uri})
+        except Exception:  # noqa: BLE001 - never fail an import over this
+            log.exception("could not store dataset annotations for %s", video_id)
+
     async def _queue_refs(self, import_id: str, connector, refs, collection: dict, override: dict,
                           extra_meta: dict) -> None:
         counts = {"skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0, "failed_to_queue": 0}
@@ -415,6 +428,7 @@ class ImportRunner:
                     await self.index.delete_video(vid)
                     await thumbnails.remove_all(vid)   # the source may have changed
                 await self.store.put_file(file_rec)
+                await self._dataset_annotations(vid, collection["id"], ref)
                 await self.ingest.enqueue(vid, job="index")
                 counts["queued"] += 1
             except Exception as exc:  # noqa: BLE001
