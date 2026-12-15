@@ -21,6 +21,8 @@ import random
 import sys
 from pathlib import Path
 
+import yaml
+
 from ambient.jobs.store import JobStore
 from ambient.jobs.worker import work
 
@@ -71,6 +73,7 @@ def _parser() -> argparse.ArgumentParser:
     m = sub.add_parser("manifest", help="check a manifest folder (no database needed)")
     m = m.add_subparsers(dest="action", required=True)
     m.add_parser("check").add_argument("folder")
+    m.add_parser("save", help="check a manifest folder and save it as the next version of a recipe").add_argument("folder")
     m.add_parser("schema", help="print the JSON Schema of manifest.yaml")
     return p
 
@@ -142,12 +145,23 @@ async def _compare(store: JobStore, run_a: str, run_b: str) -> None:
 
 async def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.cmd == "manifest":
+    if args.cmd == "manifest" and args.action != "save":
         return _manifest_command(args)
     store = JobStore(schema=os.environ.get("AMBIENT_JOBS_SCHEMA") or None)
     await store.connect()
     try:
-        if args.cmd == "recipe" and args.action == "save":
+        if args.cmd == "manifest":            # save
+            from ambient.jobs.manifest import ManifestError, read_folder, recipe_spec
+            try:
+                spec = recipe_spec(read_folder(args.folder))
+            except ManifestError as exc:
+                for where, what in exc.problems:
+                    print(f"  {where or '(manifest)'}: {what}", file=sys.stderr)
+                return 1
+            name = yaml.safe_load(spec["manifest"]["manifest.yaml"])["name"]
+            version = await store.save_recipe(name, spec)
+            print(f"{name}@{version}")
+        elif args.cmd == "recipe" and args.action == "save":
             version = await store.save_recipe(args.name, json.loads(Path(args.file).read_text()))
             print(f"{args.name}@{version}")
         elif args.cmd == "recipe":

@@ -113,16 +113,50 @@ ego-coach/
   steps/*.py          functions for code steps
 ```
 
-`tests/fixtures/manifests/ego-coach` is a complete example. Running manifests
-is not wired in yet; for now a manifest can be checked:
+`tests/fixtures/manifests/ego-coach` is a complete example.
 
 ```bash
-python -m ambient.jobs manifest check path/to/manifest-folder
-python -m ambient.jobs manifest schema      # the JSON Schema of manifest.yaml
+python -m ambient.jobs manifest check path/to/manifest-folder   # no database needed
+python -m ambient.jobs manifest save path/to/manifest-folder    # the next version of a recipe
+python -m ambient.jobs manifest schema                          # the JSON Schema of manifest.yaml
 ```
 
 `check` lists every problem with where it is (`steps.recover.read[2]: …`), or
-prints the steps in the order they run, with each step's hash.
+prints the steps in the order they run, with each step's hash. Over HTTP, save
+it as a recipe with `{"name": ..., "spec": {"executor": "manifest", "manifest":
+{path: text, ...}}}`; a manifest with problems is refused with a 400 listing
+them (`details.problems`). Then start a run as for any recipe. A run whose
+manifest has model steps needs `budget_usd`, and a price for every model.
+
+### How a manifest run works
+
+- **A video at a time.** Each item of the run is a video. The engine takes it
+  through every step in order, running up to `calls_per_video` rows of a step
+  at once (8; set it in the recipe spec).
+- **Rows.** The source rows are the video's annotations in `source.layer`.
+  Each row keeps an id made from the video, the layer and its times, so later
+  steps and later runs find the same row.
+- **Model steps** get the row's frames (from the source video on this host,
+  whatever `SANDBOX_BACKEND` says) and the prompt with `{layer.field}` filled
+  in; fields in `read` the prompt does not use are added after it. The answer
+  must match the output schema; a wrong one is asked again once. These are
+  direct calls, not sessions: they take no run slot, but every call counts
+  toward the daily spend cap and stops when the engine is paused.
+- **Results** are kept per step and row (`job_step_rows`), under the step's
+  hash. A later run, of this version or a new one, skips every row a step with
+  the same hash already answered.
+- **Failures stay with their rows.** A row whose call or code failed is kept
+  out of later steps that take rows from that step (steps that only `read` it
+  run without the field). The video is then tried again, running only its
+  failed rows, up to three times per row; a video that still has failed rows
+  ends as failed (`rows_failed`) and is not reused. A rate limit, the spend
+  cap or a paused engine ends the video early instead, and it carries on later.
+- **Publishing.** When a video is done, the rows of a step with `publish`
+  replace that video's rows in the named annotation layer, which search then
+  uses. The text of each annotation is the output's `text`, `line`, `label` or
+  `caption` field; the whole output is its data. Steps without `publish` are
+  never searched. If rows failed and nothing came through, an earlier
+  published layer is left as it was.
 
 ### `manifest.yaml`
 
@@ -143,7 +177,7 @@ A step:
 | `uses` | `model` or `code` |
 | `rows` | Where its rows come from: `source` or a step id, with an optional filter: `check where status == not_followed` |
 | `read` | Fields it gets from other layers, joined by row id: `see.line`, `source.plan` |
-| `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`. Model steps always get frames; code steps only when they set this |
+| `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`. Model steps only; code steps cannot take frames yet |
 | `model`, `prompt` | Model steps: the model, and a prompt file. `{see.line}` in a prompt is filled in from `read` |
 | `entry` | Code steps: `steps/logic.py:status` |
 | `output` | A JSON Schema file (or an inline schema) every answer is checked against |

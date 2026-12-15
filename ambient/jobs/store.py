@@ -4,6 +4,9 @@
   job_samples   a named, fixed list of item ids, with optional expected answers.
   job_runs      one recipe version over one list of items, with its limits.
   job_items     one row per item of a run: the queue and the record of results.
+  job_step_rows one row per (manifest step, row): what the step answered for
+                that row. Keyed by the step's hash, so a later version of a
+                manifest finds the rows its unchanged steps already made.
 
 All timing uses the database clock, and every claim for a run takes that run's
 row lock first, so the concurrency limit and the budget hold across any number
@@ -71,6 +74,23 @@ CREATE TABLE IF NOT EXISTS job_items (
     PRIMARY KEY (run_id, item_id)
 );
 CREATE INDEX IF NOT EXISTS job_items_claim_idx ON job_items(run_id, state, position);
+CREATE TABLE IF NOT EXISTS job_step_rows (
+    step_hash TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    step TEXT NOT NULL,
+    manifest TEXT NOT NULL,
+    state TEXT NOT NULL,
+    output JSONB,
+    error_kind TEXT,
+    error TEXT,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (step_hash, row_id)
+);
+CREATE INDEX IF NOT EXISTS job_step_rows_video_idx ON job_step_rows(step_hash, video_id);
 """
 
 _LOCK_ID = 7426002
@@ -136,6 +156,64 @@ class JobStore:
             row = await self._pool.fetchrow(
                 "SELECT * FROM job_recipes WHERE name=$1 AND version=$2", name, version)
         return dict(row) if row else None
+
+    # --- step rows (manifests) ---------------------------------------------
+
+    async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """The recorded rows of a step, by row id, for the ids asked."""
+        if not row_ids:
+            return {}
+        rows = await self._pool.fetch(
+            "SELECT * FROM job_step_rows WHERE step_hash=$1 AND row_id = ANY($2::text[])",
+            step_hash, list(row_ids))
+        return {r["row_id"]: dict(r) for r in rows}
+
+    async def put_step_rows(self, rows: list[dict[str, Any]]) -> None:
+        """Record what a step gave for some rows. Each dict: step_hash, row_id,
+        video_id, step, manifest, state ("ok", "dropped" or "failed"), output,
+        error_kind, error, cost_usd. A row already recorded as ok or dropped is
+        never changed; a failed one is replaced and its attempts counted."""
+        if not rows:
+            return
+        await self._pool.executemany(
+            """
+            INSERT INTO job_step_rows(step_hash, row_id, video_id, step, manifest, state, output,
+                                      error_kind, error, cost_usd)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            ON CONFLICT (step_hash, row_id) DO UPDATE
+               SET state=EXCLUDED.state, output=EXCLUDED.output, error_kind=EXCLUDED.error_kind,
+                   error=EXCLUDED.error, cost_usd=job_step_rows.cost_usd + EXCLUDED.cost_usd,
+                   attempts=job_step_rows.attempts + 1, updated_at=now()
+             WHERE job_step_rows.state = 'failed'
+            """,
+            [(r["step_hash"], r["row_id"], r["video_id"], r["step"], r["manifest"], r["state"],
+              r.get("output"), r.get("error_kind"), r.get("error"), float(r.get("cost_usd") or 0.0))
+             for r in rows])
+
+    async def list_step_rows(self, step_hash: str, *, video_id: Optional[str] = None,
+                             state: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
+        where, args = ["step_hash=$1"], [step_hash]
+        if video_id:
+            args.append(video_id)
+            where.append(f"video_id=${len(args)}")
+        if state:
+            args.append(state)
+            where.append(f"state=${len(args)}")
+        args.append(int(limit))
+        rows = await self._pool.fetch(
+            f"SELECT * FROM job_step_rows WHERE {' AND '.join(where)} ORDER BY video_id, row_id LIMIT ${len(args)}",
+            *args)
+        return [dict(r) for r in rows]
+
+    async def step_row_counts(self, step_hashes: list[str]) -> dict[str, dict[str, int]]:
+        """step hash -> state -> rows."""
+        rows = await self._pool.fetch(
+            "SELECT step_hash, state, COUNT(*) AS n FROM job_step_rows WHERE step_hash = ANY($1::text[])"
+            " GROUP BY step_hash, state", list(step_hashes))
+        out: dict[str, dict[str, int]] = {}
+        for r in rows:
+            out.setdefault(r["step_hash"], {})[r["state"]] = int(r["n"])
+        return out
 
     async def save_sample(self, name: str, items: list[str], expected: Optional[dict[str, Any]] = None) -> None:
         """A sample's items are fixed once saved: versions are only comparable on the same items."""

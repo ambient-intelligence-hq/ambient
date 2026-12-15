@@ -16,11 +16,12 @@ from ambient.jobs.manifest.spec import (
     Step,
     load_manifest,
     read_folder,
+    recipe_spec,
 )
 from ambient.jobs.manifest.validate import OutputError, check_row_output
 
 __all__ = [
     "FORMAT", "MANIFEST_SCHEMA", "SOURCE", "CodeStepError", "FilterError", "Frames", "Manifest",
     "ManifestError", "OutputError", "Step", "check_row_output", "load_manifest", "matches",
-    "parse_filter", "read_folder", "run_code_step",
+    "parse_filter", "read_folder", "recipe_spec", "run_code_step",
 ]

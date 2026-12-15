@@ -241,3 +241,42 @@ class ModelPricesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManifestRoutesTest(ApiCase):
+    def files(self) -> dict:
+        from pathlib import Path
+
+        from ambient.jobs.manifest import read_folder
+        return read_folder(Path(__file__).parent / "fixtures" / "manifests" / "ego-coach")
+
+    async def test_a_manifest_is_checked_when_saved(self):
+        files = self.files()
+        r = await self.http.post("/recipes", json={"name": "ego-coach", "spec": {"executor": "manifest",
+                                                                               "manifest": files}})
+        self.assertEqual(r.status_code, 201, r.text)
+        spec = r.json()["spec"]
+        self.assertEqual([s["id"] for s in spec["steps"]][:2], ["see", "check"])
+        self.assertEqual(len(spec["manifest_hash"]), 64)
+        broken = {**files, "prompts/follow.md": "Was {status.status} right? See {see.line}."}
+        r = await self.http.post("/recipes", json={"name": "ego-coach", "spec": {"executor": "manifest",
+                                                                               "manifest": broken}})
+        self.assertEqual(r.status_code, 400)
+        problems = r.json()["detail"]["error"]["details"]["problems"]
+        self.assertEqual(problems[0]["where"], "steps.follow.prompt")
+        r = await self.http.post("/recipes", json={"name": "x", "spec": {"executor": "manifest"}})
+        self.assertEqual(r.status_code, 400)
+
+    async def test_starting_needs_a_budget_and_priced_models(self):
+        await self.http.post("/recipes", json={"name": "ego-coach", "spec": {"executor": "manifest",
+                                                                           "manifest": self.files()}})
+        r = await self.http.post("/runs", json={"recipe": "ego-coach", "items": ["v1"]})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("budget_usd", r.text)
+        r = await self.http.post("/runs", json={"recipe": "ego-coach", "items": ["v1"], "budget_usd": 1})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("no price for", r.text)
+        with mock.patch.object(pricing, "is_priced", lambda m: True):
+            r = await self.http.post("/runs", json={"recipe": "ego-coach", "items": ["v1"], "budget_usd": 1,
+                                                    "concurrency": 1})
+        self.assertEqual(r.status_code, 201, r.text)
