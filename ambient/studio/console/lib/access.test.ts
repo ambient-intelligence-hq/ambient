@@ -150,6 +150,7 @@ describe("visitor pages", () => {
       "/chat/1",
       "/r/short",
       "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy/edit",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy/frame",
     ]) {
       assert.ok(!isVisitorPage(path), path);
     }

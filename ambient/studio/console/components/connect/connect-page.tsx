@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { McpLimit } from "@/lib/mcp/limits";
 import { TOKEN_NAME_MAX, TOKENS_PER_USER } from "@/lib/mcp/token-rules";
+import { parseVisibility, VISIBILITY_LABELS } from "@/lib/results/visibility";
 import { snippets, TOKEN_PLACEHOLDER } from "./snippets";
 
 type TokenRow = {
@@ -28,6 +29,7 @@ type PageRow = {
   owner?: string;
   title: string;
   updatedAt: string;
+  visibility?: string;
 };
 
 const base = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -168,7 +170,10 @@ function PageItem({
         </Link>
         <span className="font-ds-mono text-[11px] text-muted-foreground">
           {row.owner ? `${row.owner} · ` : ""}
-          updated {day(row.updatedAt)}
+          updated {day(row.updatedAt)} ·{" "}
+          {VISIBILITY_LABELS[
+            parseVisibility(row.visibility) ?? "private"
+          ].toLowerCase()}
         </span>
       </div>
       <Button onClick={remove} size="sm" variant="outline">
@@ -399,7 +404,7 @@ export function ConnectPage({
       </Section>
 
       <Section
-        description="Pages of moments your agents saved with share_results. Anyone with a page's link can open it; deleting a page ends that."
+        description="Pages of moments your agents saved with share_results. A new page is open to you only; open a page to choose who else can see it. Deleting a page ends its link."
         title="Results pages"
       >
         {myPages.length ? (

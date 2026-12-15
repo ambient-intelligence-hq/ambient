@@ -11,7 +11,10 @@ import {
   type ResultContent,
   type ResultMoment,
 } from "@/lib/mcp/results";
+import type { Visibility } from "@/lib/results/visibility";
 import { cn } from "@/lib/utils";
+import { AgentFrame } from "./agent-frame";
+import { VisibilityControl } from "./visibility-control";
 
 // The moment playing in place of its still image, as a loop.
 function Player({ moment: m }: { moment: ResultMoment }) {
@@ -103,10 +106,20 @@ const MomentCard = memo(PureMomentCard);
 // /r/<id>: moments an agent picked for someone, under the groups it named.
 // Every word the agent wrote is shown as plain text.
 export function ResultsPage({
+  pageId,
   title,
   content,
   updatedAt,
+  visibility,
+  isOwner = false,
+  frameKey,
 }: {
+  pageId: string;
+  visibility: Visibility;
+  // Whether the viewer is the person whose agent saved the page.
+  isOwner?: boolean;
+  // For the agent's own frame, when the page is not open to everyone.
+  frameKey?: string;
   title: string;
   content: ResultContent;
   updatedAt: string;
@@ -117,7 +130,14 @@ export function ResultsPage({
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-10 px-4 pt-8 pb-16 md:px-10">
       <PageHeader
+        actions={
+          isOwner ? (
+            <VisibilityControl pageId={pageId} visibility={visibility} />
+          ) : undefined
+        }
         breadcrumb="Results"
+        // The sharing control sits at the top right, level with the eyebrow.
+        className={isOwner ? "items-start" : undefined}
         description={
           content.summary ? (
             <span className="whitespace-pre-line">{content.summary}</span>
@@ -133,51 +153,63 @@ export function ResultsPage({
           {content.groups.length}{" "}
           {content.groups.length === 1 ? "group" : "groups"}
         </Chip>
-        <Chip dashed>Picked by an AI agent</Chip>
+        <Chip dashed>
+          {content.page ? "Designed by an AI agent" : "Picked by an AI agent"}
+        </Chip>
         <span className="text-muted-foreground text-xs">
           Updated {updatedAt.slice(0, 10)}. Notes and captions are written by
           models and can be wrong: play a moment to check it.
         </span>
       </div>
 
-      {content.groups.map((g, gi) => (
-        <section
-          className="flex flex-col gap-5 border-line border-t pt-6"
-          // biome-ignore lint/suspicious/noArrayIndexKey: groups have no id and never reorder on this page
-          key={gi}
-        >
-          <div className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-baseline gap-3">
-              <h2 className="font-medium text-xl tracking-[-0.02em]">
-                {g.name}
-              </h2>
-              <Eyebrow>
-                {g.moments.length}{" "}
-                {g.moments.length === 1 ? "moment" : "moments"}
-              </Eyebrow>
-            </div>
-            {g.note ? (
-              <p className="max-w-2xl whitespace-pre-line text-sm text-text-secondary leading-relaxed">
-                {g.note}
-              </p>
-            ) : null}
-          </div>
-          <ul className="grid gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
-            {g.moments.map((m, mi) => {
-              const slot = `${gi}:${mi}`;
-              return (
-                <MomentCard
-                  key={slot}
-                  moment={m}
-                  onPlay={setPlaying}
-                  playing={playing === slot}
-                  slot={slot}
-                />
-              );
-            })}
-          </ul>
+      {content.page ? (
+        <section className="flex flex-col gap-3 border-line border-t pt-6">
+          <p className="max-w-2xl text-text-secondary text-xs leading-relaxed">
+            The part inside the dashed line was written by an AI agent. It runs
+            sealed off: it cannot see your account or send anything anywhere.
+          </p>
+          <AgentFrame content={content} frameKey={frameKey} pageId={pageId} />
         </section>
-      ))}
+      ) : (
+        content.groups.map((g, gi) => (
+          <section
+            className="flex flex-col gap-5 border-line border-t pt-6"
+            // biome-ignore lint/suspicious/noArrayIndexKey: groups have no id and never reorder on this page
+            key={gi}
+          >
+            <div className="flex flex-col gap-1.5">
+              <div className="flex flex-wrap items-baseline gap-3">
+                <h2 className="font-medium text-xl tracking-[-0.02em]">
+                  {g.name}
+                </h2>
+                <Eyebrow>
+                  {g.moments.length}{" "}
+                  {g.moments.length === 1 ? "moment" : "moments"}
+                </Eyebrow>
+              </div>
+              {g.note ? (
+                <p className="max-w-2xl whitespace-pre-line text-sm text-text-secondary leading-relaxed">
+                  {g.note}
+                </p>
+              ) : null}
+            </div>
+            <ul className="grid gap-x-5 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+              {g.moments.map((m, mi) => {
+                const slot = `${gi}:${mi}`;
+                return (
+                  <MomentCard
+                    key={slot}
+                    moment={m}
+                    onPlay={setPlaying}
+                    playing={playing === slot}
+                    slot={slot}
+                  />
+                );
+              })}
+            </ul>
+          </section>
+        ))
+      )}
 
       {content.sources.length ? (
         <footer className="flex flex-col gap-3 border-line border-t pt-6">

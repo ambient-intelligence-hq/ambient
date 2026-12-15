@@ -1,0 +1,1 @@
+ALTER TABLE "ResultPage" ADD COLUMN "visibility" varchar(16) DEFAULT 'link' NOT NULL;
