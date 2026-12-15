@@ -91,6 +91,20 @@ describe("index routes", () => {
     assert.equal(roleNeeded("POST", "search"), "member");
   });
 
+  it("members may read a collection's table files, and only an admin rebuilds them", () => {
+    assert.equal(roleNeeded("GET", "collections/col_1/tables/files"), "member");
+    assert.equal(
+      roleNeeded("GET", "collections/col_1/tables/files/frames.parquet"),
+      "member"
+    );
+    assert.equal(
+      roleNeeded("HEAD", "collections/col_1/tables/files/frames.parquet"),
+      "member"
+    );
+    assert.equal(roleNeeded("POST", "collections/col_1/tables/rebuild"), "admin");
+    assert.equal(roleNeeded("POST", "collections/col_1/tables/query"), "admin");
+  });
+
   it("anything that changes the library or spends money needs an admin", () => {
     assert.equal(roleNeeded("POST", "collections"), "admin");
     assert.equal(roleNeeded("PATCH", "collections/col_1"), "admin");

@@ -49,6 +49,18 @@ class DatasetFiles:
     frames_skipped: Optional[str] = None     # why the frames table was left out
 
 
+@dataclass
+class MappedTable:
+    """A table a dataset ships with, loaded whole. ``links`` gives the video in
+    this collection for a value of ``key`` (the column naming a row's video)."""
+    name: str
+    reader: str                               # a DuckDB table function call over local files
+    key: Optional[str] = None
+    links: dict[str, str] = field(default_factory=dict)
+    source: str = ""
+    key_folder: bool = False                  # links are keyed by the row's ``folder`` column, chr(31), then key
+
+
 def column_name(name: str) -> str:
     """A dataset column as a plain SQL name: ``next.reward`` -> ``next_reward``."""
     out = _NAME.sub("_", str(name)).strip("_").lower() or "col"
@@ -77,8 +89,13 @@ def lerobot_dataset_files(uri: str, *, max_frame_bytes: int) -> Optional[Dataset
     except Exception:  # noqa: BLE001 - not a LeRobot dataset
         return None
     name = repo or os.path.basename(os.path.normpath(root or ""))
-    episodes = [{k: v for k, v in ep.items() if not k.startswith(("stats/", "videos/", "meta/", "data/"))}
-                for ep in conn._episodes(root, info)]
+    from ambient.index.connectors import lerobot_splits
+    split_of = lerobot_splits(info)
+    episodes = []
+    for ep in conn._episodes(root, info):
+        row = {k: v for k, v in ep.items() if not k.startswith(("stats/", "videos/", "meta/", "data/"))}
+        split = split_of(int(ep["episode_index"])) if ep.get("episode_index") is not None else None
+        episodes.append({**row, "split": split} if split and "split" not in row else row)
     out = DatasetFiles(name=name, episodes=episodes)
     if root:
         files = sorted(globlib.glob(os.path.join(root, "data", "**", "*.parquet"), recursive=True))
@@ -127,7 +144,8 @@ def _uniform(values: list) -> bool:
     return len({type(v) for v in values if v is not None}) <= 1
 
 
-def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles]) -> list[str]:
+def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles],
+          mapped: Optional[list[MappedTable]] = None) -> list[str]:
     """Write the tables file. ``videos`` are file rows (``video_id``,
     ``filename``, ``duration``, ``metadata``). Returns the table names."""
     import duckdb
@@ -161,6 +179,31 @@ def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles]) -> li
             db.execute("CREATE TABLE frames AS " + " UNION ALL BY NAME ".join(parts))
             notes["frames"] = ("One row per recorded frame. t is seconds from the start of the episode, which "
                                "is second 0 of that episode's videos. Join videos on (dataset, episode_index).")
+        for m in mapped or []:
+            if m.name in notes:
+                continue
+            names = [r[0] for r in db.execute(f"DESCRIBE SELECT * FROM {m.reader}").fetchall()]
+            used: set[str] = {"video_id"}
+            cols = []
+            for n in names:
+                c = column_name(n)
+                c = f"source_{c}" if c in used else c
+                used.add(c)
+                cols.append('t."' + n.replace('"', '""') + f'" AS "{c}"')
+            if m.key and m.key in names:
+                import pyarrow as pa
+                db.register("_links", pa.table({"k": pa.array(list(m.links), pa.string()),
+                                                "video_id": pa.array(list(m.links.values()), pa.string())}))
+                key = 't."' + m.key.replace('"', '""') + '"'
+                prefix = 't."folder" || chr(31) || ' if m.key_folder and "folder" in names else ""
+                db.execute(f'CREATE TABLE "{m.name}" AS SELECT l.video_id, {", ".join(cols)} FROM {m.reader} t '
+                           f"LEFT JOIN _links l ON {prefix}CAST({key} AS VARCHAR) = l.k")
+                db.unregister("_links")
+                notes[m.name] = (f"The dataset's own table ({m.source}), as published. video_id is set on rows "
+                                 "whose video is in this collection; join videos on it.")
+            else:
+                db.execute(f'CREATE TABLE "{m.name}" AS SELECT {", ".join(cols)} FROM {m.reader} t')
+                notes[m.name] = f"The dataset's own table ({m.source}), as published. It is not linked to videos."
         db.execute("CREATE TABLE _about (table_name VARCHAR, note VARCHAR)")
         for name, note in notes.items():
             if name == "frames" and skipped:
@@ -174,6 +217,33 @@ def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles]) -> li
             os.remove(tmp)
         raise
     return list(notes)
+
+
+def export_parquet(db_path: str, out_dir: str) -> list[dict]:
+    """Write every table of a tables file as ``<out_dir>/<table>.parquet``, for
+    readers that take Parquet (a browser). Returns one entry per table: ``table``,
+    ``file``, ``rows``, ``size_bytes``, ``columns`` (name and type) and ``note``."""
+    import duckdb
+    os.makedirs(out_dir, exist_ok=True)
+    db = duckdb.connect(db_path, read_only=True)
+    try:
+        names = [r[0] for r in db.execute("SELECT table_name FROM information_schema.tables "
+                                          "WHERE table_schema = 'main' ORDER BY table_name").fetchall()]
+        notes = dict(db.execute("SELECT table_name, note FROM _about").fetchall()) if "_about" in names else {}
+        out = []
+        for name in [n for n in notes if n in names] + [n for n in names if n not in notes and n != "_about"]:
+            file = f"{name}.parquet"
+            path = os.path.join(out_dir, file).replace("'", "''")
+            # Small row groups, so a reader that fetches byte ranges can skip most of a large table.
+            db.execute(f'COPY "{name}" TO \'{path}\' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 20000)')
+            out.append({"table": name, "file": file, "note": notes.get(name),
+                        "rows": db.execute(f'SELECT count(*) FROM "{name}"').fetchall()[0][0],
+                        "size_bytes": os.path.getsize(os.path.join(out_dir, file)),
+                        "columns": [{"name": r[0], "type": r[1]}
+                                    for r in db.execute(f'DESCRIBE "{name}"').fetchall()]})
+        return out
+    finally:
+        db.close()
 
 
 def run(db_path: str, op: str, sql: Optional[str] = None, *, max_rows: int = 500, timeout_s: float = 5.0,

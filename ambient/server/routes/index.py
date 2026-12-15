@@ -583,7 +583,9 @@ async def file_transcript(file_id: str, request: Request, start: Optional[float]
 
 # ------------------------------------------------------------------- tables
 # A collection's videos' metadata and its datasets' own tables, queried with
-# SQL (docs/video-index-api.md). Not open to the public scope.
+# SQL (docs/video-index-api.md). Running SQL here is not open to the public
+# scope; the table files are, for a public collection, so a browser can query
+# them itself.
 def _tables_error(exc: TablesError) -> APIError:
     status = {"no_tables": 404, "timeout": 408}.get(exc.code, 400)
     return APIError(status, exc.code, str(exc))
@@ -599,6 +601,31 @@ async def collection_tables(collection_id: str, request: Request) -> dict:
     entry = col.get("tables") or {}
     return {"type": "tables", "collection_id": col["id"], "built_at": entry.get("built_at"),
             "size_bytes": entry.get("size_bytes"), "data": out["tables"]}
+
+
+@router.get("/collections/{collection_id}/tables/files")
+async def collection_table_files(collection_id: str, request: Request) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    try:
+        data = tables.files(col)
+    except TablesError as exc:
+        raise _tables_error(exc)
+    entry = col.get("tables") or {}
+    return {"type": "table_files", "collection_id": col["id"], "build_id": entry.get("build_id"),
+            "built_at": entry.get("built_at"), "needs_rebuild": data is None, "data": data or []}
+
+
+@router.get("/collections/{collection_id}/tables/files/{name}")
+async def collection_table_file(collection_id: str, name: str, request: Request):
+    """One table as a Parquet file. Answers byte-range requests."""
+    col = await _get_collection_or_404(request, collection_id)
+    try:
+        path = await tables.file_path(col, name)
+    except TablesError as exc:
+        raise _tables_error(exc)
+    # A build's files never change, and each build has its own id (callers put it in the URL).
+    return FileResponse(path, media_type="application/vnd.apache.parquet",
+                        headers={"cache-control": "private, max-age=86400"})
 
 
 @router.post("/collections/{collection_id}/tables/query")

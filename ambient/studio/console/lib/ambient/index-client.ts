@@ -101,6 +101,11 @@ export const indexApi = {
   imports: () => call<{ data: ImportRecord[] }>("GET", indexPath("imports")),
   moment: (id: string) =>
     call<MomentDetail>("GET", indexPath("moments", { id })),
+  rebuildTables: (id: string) =>
+    call<{ build_id: string }>(
+      "POST",
+      indexPath(`collections/${seg(id)}/tables/rebuild`)
+    ),
   reindex: (id: string, fileIds?: string[]) =>
     call<{ queued: number }>(
       "POST",

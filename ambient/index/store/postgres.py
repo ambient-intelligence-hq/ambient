@@ -246,6 +246,10 @@ class PostgresSegmentIndex:
     async def delete_video(self, video_id: str) -> None:
         await self.pool.execute("DELETE FROM segments WHERE video_id = $1", video_id)
 
+    async def set_video_meta(self, video_id: str, meta: dict) -> None:
+        await self.pool.execute("UPDATE segments SET meta = $2::jsonb WHERE video_id = $1", video_id,
+                                json.dumps(meta or {}))
+
     async def embedding_models(self, collection_id: Optional[str] = None,
                                video_ids: Optional[Sequence[str]] = None) -> list[str]:
         where, args = ["TRUE"], []
