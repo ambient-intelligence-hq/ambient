@@ -64,8 +64,36 @@ curl -s https://<your-studio>/api/mcp \
 | `read_feedback` | What people said on a page the agent made: counts for each item and comments, without names |
 | `report_result` | The agent's final answer and whether it found what it needed; logged only |
 
-There is no tool that uploads or indexes video. `share_results` is the only
-tool that saves anything, and what it saves is a list of moments.
+There is no tool that uploads or indexes video. For everyone but admins,
+`share_results` is the only tool that saves anything, and what it saves is a
+list of moments.
+
+### Annotation jobs (admins only)
+
+An admin's token also gets tools to annotate a dataset with a manifest (a
+folder that describes the annotation step by step; the format is in
+`docs/jobs.md`). Jobs call models on the server's account, so these tools are
+listed and callable only when the token belongs to an admin
+(`STUDIO_ADMIN_GITHUB_LOGINS`). They reach the engine's `/v1/jobs` routes with
+the Studio's full engine key.
+
+| Tool | What it does |
+|---|---|
+| `save_manifest` | Saves a manifest folder's files as the next version of its recipe. Problems come back with where they are, and nothing is saved |
+| `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer |
+| `job_status` | A run's progress and spend, and each step's rows by state and cost |
+| `read_job_rows` | One step's rows: `row_id`, moment id, and output or error |
+| `retry_job` | A new run over a run's failed videos; only missing or failed rows run again |
+| `control_job` | Pause, resume (optionally with a higher budget) or cancel a run |
+
+`MCP_JOB_MAX_BUDGET_USD` (default 5) is the most one run may be given. Each
+run also stops at its own budget, and the engine's daily spend cap applies to
+every model call. Saving a manifest logs the file names, not the files.
+
+To review rows with a person, show them on a results page whose items call
+`ambient.feedback(row_id, ...)`: `read_feedback` then reports the rows by
+`row_id`. The server's instructions for an admin's token describe the whole
+loop: try on a sample, review, change the manifest, then run on every video.
 
 `inspect_moment` and `analyze_video` count against the same question quotas as
 the Studio (`QUOTA_*`), and `search_moments` against the search quota.
@@ -94,6 +122,7 @@ Per token, set by environment variable on the Studio (0 turns one off):
 | `MCP_FRAMES_PER_DAY` | 400 | Frames a day |
 | `MCP_ASK_TIMEOUT_SECONDS` | 600 | Longest wait for `inspect_moment` / `analyze_video` |
 | `MCP_RESULT_PAGES_PER_USER` | 100 | Results pages one person's agents may keep |
+| `MCP_JOB_MAX_BUDGET_USD` | 5 | Most one job run started over MCP may spend (admins only) |
 | `MCP_ADMIN_SEES_PRIVATE` | unset | `1` lets an admin's token see private collections. Unset: every token sees public collections only |
 
 An agent that goes over a limit gets a tool error that says what the limit is

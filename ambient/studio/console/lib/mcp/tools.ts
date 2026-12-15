@@ -827,7 +827,7 @@ export const TOOLS: Tool[] = [
   },
   {
     description:
-      "What people said on a page you made with share_results: for each item, how many gave each verdict, and their comments. Items are whatever your page passed to ambient.feedback (usually moment ids).",
+      "What people said on a page you made with share_results: for each item, how many gave each verdict, and their comments. Items are whatever your page passed to ambient.feedback (usually moment ids, or row_id for rows from read_job_rows).",
     inputSchema: {
       additionalProperties: false,
       properties: {
