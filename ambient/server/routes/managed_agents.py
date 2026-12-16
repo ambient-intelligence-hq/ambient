@@ -780,8 +780,10 @@ def _mode_from_agent(agent_rec: dict, metadata: dict) -> str:
 
 
 async def build_session_record(body: dict, store, owner: Optional[str] = None) -> dict:
-    """`owner`: the user the session is for (X-Ambient-Owner). Their session
-    always runs on their own relay, on their key, and is theirs alone."""
+    """`owner`: the user the session is for (a member key). Their session is
+    theirs alone, and runs on their own relay when MEMBER_SESSIONS_NEED_RELAY is
+    on or the caller asks for it (agent steps of their jobs do); else on the
+    server's key, under the daily cap."""
     agent_rec = await _resolve_agent_ref(body.get("agent") or DEFAULT_AGENT_ID, store)
     if agent_rec is None:
         raise bad_request("session.agent must reference an existing agent (call agents.create first)")
@@ -810,7 +812,8 @@ async def build_session_record(body: dict, store, owner: Optional[str] = None) -
     if owner:
         if relay_id is not None and relay_id != owner:
             raise APIError(403, "forbidden", "a user's sessions go through their own relay only")
-        relay_id = owner
+        if settings.member_sessions_need_relay:
+            relay_id = owner
     if relay_id is not None:
         # The session's model calls go through this user's relay, on their key,
         # with the model they chose (metadata.model; else the agent's).

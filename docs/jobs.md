@@ -134,10 +134,12 @@ member key at once; with it unset there are no member requests at all.
   its rows stay with the run.
 
 Sessions work the same way. A session created with a member key is that
-user's (`owner` on the session): it covers public videos only, always
-runs on the user's own relay (`metadata.relay_id` defaults to their id; any
-other is refused), and its runs are held to the per-run ceilings members
-have. Only its owner reaches it (another user gets 404); a user's
+user's (`owner` on the session): it covers public videos only, and its
+runs are held to the per-run ceilings members have. Whose key it runs on
+depends on `MEMBER_SESSIONS_NEED_RELAY`: off (the default, until members can
+run a relay), on the server's key under the daily cap, unless it asks for the
+user's relay (`metadata.relay_id` set to their id, as agent steps of their
+jobs do); on, always on the user's own relay. Any other relay is refused. Only its owner reaches it (another user gets 404); a user's
 `GET /v1/sessions` lists only their own; admins, who send no owner, see
 every session. A member key is always in the public scope: it reads public
 collections and their videos, searches them, runs sessions over them and

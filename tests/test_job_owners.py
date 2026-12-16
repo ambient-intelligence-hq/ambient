@@ -341,7 +341,15 @@ class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
         from ambient.server.errors import APIError
         body = {"agent": self.agent["id"], "metadata": {"video_id": "vid_pub_0"}}
         with mock.patch.object(relay, "check_session_model", return_value=None):
+            # Until members can run a relay: theirs, on the server's key.
             rec = await self.ma.build_session_record(body, self.store, owner=A)
+            self.assertEqual((rec["owner"], rec["relay_id"]), (A, None))
+            # Asked for (an agent step of their job), or required: on their relay.
+            rec = await self.ma.build_session_record(
+                {**body, "metadata": {**body["metadata"], "relay_id": A}}, self.store, owner=A)
+            self.assertEqual(rec["relay_id"], A)
+            with mock.patch.object(settings, "member_sessions_need_relay", True):
+                rec = await self.ma.build_session_record(body, self.store, owner=A)
             self.assertEqual((rec["owner"], rec["relay_id"]), (A, A))
             with self.assertRaises(APIError) as ctx:
                 await self.ma.build_session_record(
