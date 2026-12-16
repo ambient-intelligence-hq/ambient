@@ -71,7 +71,8 @@ async def work(store: JobStore, run_id: str, *, executor: Optional[Executor] = N
     recipe = await store.get_recipe(run["recipe_name"], run["recipe_version"])
     if recipe is None:
         raise KeyError(f"{run['recipe_name']}@{run['recipe_version']}")
-    spec = recipe["spec"]
+    # The executor learns the run's kind (a trial does not publish its results).
+    spec = {**recipe["spec"], "_run_kind": run.get("kind") or "trial"}
     executor = executor or build_executor(spec)
     outcome = {"state": "done"}
 

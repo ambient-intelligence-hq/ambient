@@ -30,6 +30,9 @@ All routes need the full API key and are closed to the public scope.
 | `POST` | `/v1/jobs/runs/{id}/resume` | Carry on. `{"budget_usd"}` raises the budget first. |
 | `POST` | `/v1/jobs/runs/{id}/cancel` | End the run. |
 | `GET` | `/v1/jobs/runs/{id}/compare/{other}` | Videos both runs finished whose outputs differ. |
+| `POST` | `/v1/jobs/runs/{id}/retry` | A new run over this run's failed videos (same recipe version and kind). Takes `budget_usd`, `concurrency`. |
+| `GET` | `/v1/jobs/runs/{id}/steps` | Manifest runs: each step with its rows on the run's videos by state, and their cost. |
+| `GET` | `/v1/jobs/runs/{id}/rows?step=&state=&video_id=&offset=&limit=` | Manifest runs: one step's rows, each with its output or error and its moment id. |
 
 ### Recipe spec
 
@@ -155,7 +158,12 @@ manifest has model steps needs `budget_usd`, and a price for every model.
   rows ends as failed (`rows_failed`) and is not reused. A later run tries its
   failed rows again. A rate limit, the spend
   cap or a paused engine ends the video early instead, and it carries on later.
-- **Publishing.** When a video is done, the rows of a step with `publish`
+- **Trial and full runs.** A `trial` run (the default; use it on a sample)
+  keeps its rows in the job tables: read them with `/runs/{id}/rows`. Only a
+  `full` run publishes. A full run after a trial reuses every row the trial
+  made, so it only pays for videos the trial did not cover. Manifest runs
+  never reuse whole videos from earlier runs; they reuse rows.
+- **Publishing.** When a video of a full run is done, the rows of a step with `publish`
   replace that video's rows in the named annotation layer, which search then
   uses. The text of each annotation is the output's `text`, `line`, `label` or
   `caption` field; the whole output is its data. Steps without `publish` are

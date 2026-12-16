@@ -48,6 +48,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_CALLS_PER_VIDEO = 8
 MAX_FRAMES_PER_CALL = 64
+# Set by the jobs worker from the run: only a "full" run publishes; a "trial"
+# run (a sample) keeps its rows in the job tables, out of search.
+RUN_KIND_KEY = "_run_kind"
 MAX_SOURCE_ROWS = 20000
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}")
 # Errors that end the item so the whole job can react (slow down or wait).
@@ -190,7 +193,8 @@ class ManifestExecutor:
     async def run(self, spec: dict[str, Any], item_id: str, attempt: int) -> ItemResult:
         manifest = self.manifest(spec)
         timeout = float(spec.get("timeout_seconds") or 1800)
-        run = _VideoRun(self.s, manifest, item_id, int(spec.get("calls_per_video") or DEFAULT_CALLS_PER_VIDEO))
+        run = _VideoRun(self.s, manifest, item_id, int(spec.get("calls_per_video") or DEFAULT_CALLS_PER_VIDEO),
+                        publish=spec.get(RUN_KIND_KEY, "full") == "full")
         try:
             return await asyncio.wait_for(run.go(), timeout)
         except asyncio.TimeoutError:
@@ -199,8 +203,10 @@ class ManifestExecutor:
 
 
 class _VideoRun:
-    def __init__(self, services: Services, manifest: Manifest, video_id: str, calls: int) -> None:
+    def __init__(self, services: Services, manifest: Manifest, video_id: str, calls: int,
+                 publish: bool = True) -> None:
         self.s = services
+        self.publish = publish
         self.m = manifest
         self.video_id = video_id
         self.calls = asyncio.Semaphore(max(1, calls))
@@ -230,13 +236,17 @@ class _VideoRun:
             if self.stop is not None:
                 raise ItemError(self.stop.kind, f"{step.id}: {self.stop}", cost_usd=self.cost)
 
-        for step in self.m.published:
-            await self._publish(step)
+        published = []
+        if self.publish:
+            for step in self.m.published:
+                await self._publish(step)
+                published.append(step.publish)
 
         failed = sum(t.failed for t in self.tally.values())
         summary = {"manifest": self.m.name, "version": self.m.version, "rows": len(self.order),
                    "steps": {sid: t.__dict__ for sid, t in self.tally.items()},
-                   "failed_rows": failed, "seconds": round(time.monotonic() - started, 1)}
+                   "failed_rows": failed, "published": published,
+                   "seconds": round(time.monotonic() - started, 1)}
         if failed:
             # Not finished: the job tries the video again (only its failed rows run),
             # and a video that still has failed rows is never reused as done.
@@ -305,9 +315,10 @@ class _VideoRun:
 
     def _record(self, step: Step, rid: str, state: str, output: Any = None, kind: Optional[str] = None,
                 error: Optional[str] = None, cost: float = 0.0) -> dict[str, Any]:
+        row = self.rows[rid]
         return {"step_hash": step.hash, "row_id": rid, "video_id": self.video_id, "step": step.id,
                 "manifest": self.m.name, "state": state, "output": output, "error_kind": kind,
-                "error": (error or "")[:2000] or None, "cost_usd": cost}
+                "error": (error or "")[:2000] or None, "cost_usd": cost, "start": row.start, "end": row.end}
 
     # -- model steps ---------------------------------------------------------
 

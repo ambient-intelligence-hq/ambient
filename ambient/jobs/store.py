@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS job_step_rows (
     step_hash TEXT NOT NULL,
     row_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
+    start_s DOUBLE PRECISION,
+    end_s DOUBLE PRECISION,
     step TEXT NOT NULL,
     manifest TEXT NOT NULL,
     state TEXT NOT NULL,
@@ -91,6 +93,8 @@ CREATE TABLE IF NOT EXISTS job_step_rows (
     PRIMARY KEY (step_hash, row_id)
 );
 CREATE INDEX IF NOT EXISTS job_step_rows_video_idx ON job_step_rows(step_hash, video_id);
+ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS start_s DOUBLE PRECISION;
+ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS end_s DOUBLE PRECISION;
 """
 
 _LOCK_ID = 7426002
@@ -178,8 +182,8 @@ class JobStore:
         await self._pool.executemany(
             """
             INSERT INTO job_step_rows(step_hash, row_id, video_id, step, manifest, state, output,
-                                      error_kind, error, cost_usd)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                                      error_kind, error, cost_usd, start_s, end_s)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             ON CONFLICT (step_hash, row_id) DO UPDATE
                SET state=EXCLUDED.state, output=EXCLUDED.output, error_kind=EXCLUDED.error_kind,
                    error=EXCLUDED.error, cost_usd=job_step_rows.cost_usd + EXCLUDED.cost_usd,
@@ -187,8 +191,42 @@ class JobStore:
              WHERE job_step_rows.state = 'failed'
             """,
             [(r["step_hash"], r["row_id"], r["video_id"], r["step"], r["manifest"], r["state"],
-              r.get("output"), r.get("error_kind"), r.get("error"), float(r.get("cost_usd") or 0.0))
+              r.get("output"), r.get("error_kind"), r.get("error"), float(r.get("cost_usd") or 0.0),
+              r.get("start"), r.get("end"))
              for r in rows])
+
+    # Step rows of one run: rows of the run's videos under the given step hashes.
+    # The same rows may have been made by an earlier run (and reused here).
+    _IN_RUN = "video_id IN (SELECT item_id FROM job_items WHERE run_id=$2)"
+
+    async def run_step_counts(self, run_id: str, step_hashes: list[str]) -> dict[str, dict[str, Any]]:
+        """step hash -> {state: rows, ..., "cost_usd": spent on those rows}."""
+        rows = await self._pool.fetch(
+            f"SELECT step_hash, state, COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS cost FROM job_step_rows"
+            f" WHERE step_hash = ANY($1::text[]) AND {self._IN_RUN} GROUP BY step_hash, state",
+            list(step_hashes), run_id)
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            entry = out.setdefault(r["step_hash"], {"cost_usd": 0.0})
+            entry[r["state"]] = int(r["n"])
+            entry["cost_usd"] = round(entry["cost_usd"] + float(r["cost"]), 6)
+        return out
+
+    async def run_step_rows(self, run_id: str, step_hash: str, *, state: Optional[str] = None,
+                            video_id: Optional[str] = None, offset: int = 0,
+                            limit: int = 100) -> list[dict[str, Any]]:
+        where, args = ["step_hash=$1", self._IN_RUN], [step_hash, run_id]
+        if state:
+            args.append(state)
+            where.append(f"state=${len(args)}")
+        if video_id:
+            args.append(video_id)
+            where.append(f"video_id=${len(args)}")
+        args += [int(limit), int(offset)]
+        rows = await self._pool.fetch(
+            f"SELECT * FROM job_step_rows WHERE {' AND '.join(where)}"
+            f" ORDER BY video_id, start_s NULLS FIRST, row_id LIMIT ${len(args) - 1} OFFSET ${len(args)}", *args)
+        return [dict(r) for r in rows]
 
     async def list_step_rows(self, step_hash: str, *, video_id: Optional[str] = None,
                              state: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:

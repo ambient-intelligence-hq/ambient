@@ -207,9 +207,13 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
                 "Set MODEL_PRICES on the server.")
     elif budget <= 0:
         warnings.append("no budget_usd: this run has no spend limit")
+    # A manifest reuses its finished work row by row (step rows), so reusing a
+    # whole video from an earlier run adds nothing, and would stop a full run
+    # from publishing a video that a trial run already did.
+    reuse = body.get("reuse", True) is not False and spec.get("executor") != "manifest"
     run_id = await store.create_run(
         rec["name"], rec["version"], items, concurrency=concurrency, budget_usd=budget, kind=kind,
-        source=source, max_attempts=max_attempts, reuse=body.get("reuse", True) is not False)
+        source=source, max_attempts=max_attempts, reuse=reuse)
     return {**await _run_resource(request, run_id), "warnings": warnings}
 
 
@@ -237,6 +241,104 @@ async def list_items(run_id: str, request: Request, state: Optional[str] = Query
     rows = await store.page_items(run_id, state, after, limit)
     return {"data": [{"type": "job_item", **_plain(r)} for r in rows], "has_more": len(rows) >= limit,
             "last_position": rows[-1]["position"] if rows else after}
+
+
+async def _manifest_run(request: Request, run_id: str) -> tuple[dict, dict]:
+    store = _jobs(request)
+    run = await store.get_run(run_id)
+    if run is None:
+        raise not_found("run", run_id)
+    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"])
+    spec = (rec or {}).get("spec") or {}
+    if spec.get("executor") != "manifest":
+        raise bad_request("this run's recipe is not a manifest")
+    return run, spec
+
+
+def _window(spec: dict, step_id: str) -> tuple[float, float]:
+    """Seconds before and after a row's time that a step looked at: its own
+    frames, or for a step without frames the first model step's."""
+    try:
+        manifest = load_manifest(spec["manifest"])
+    except (ManifestError, KeyError):
+        return 8.0, 0.0
+    steps = [manifest.step(step_id)] + [st for st in manifest.steps if st.frames is not None]
+    frames = next((st.frames for st in steps if st.frames is not None), None)
+    return (frames.before, frames.after) if frames else (8.0, 0.0)
+
+
+def _moment(row: dict, window: tuple[float, float]) -> Optional[str]:
+    """A moment id for a row. A row at a point in time gets the window around
+    it that the step looked at, at least a second long."""
+    start, end = row.get("start_s"), row.get("end_s")
+    if start is None:
+        return None
+    end = start if end is None else end
+    if end <= start:
+        start, end = max(0.0, start - window[0]), end + window[1]
+        end = max(end, start + 1.0)
+    return f"{row['video_id']}@{round(start, 2):g}-{round(end, 2):g}"
+
+
+@router.get("/runs/{run_id}/steps")
+async def run_steps(run_id: str, request: Request) -> dict:
+    """For a manifest run: each step in order, with its rows on the run's videos
+    by state (ok, dropped, failed) and what they cost."""
+    run, spec = await _manifest_run(request, run_id)
+    steps = spec.get("steps") or []
+    counts = await _jobs(request).run_step_counts(run_id, [st["hash"] for st in steps])
+    return {"run_id": run_id, "kind": run["kind"], "data": [
+        {"type": "job_step", **st, **{k: 0 for k in ("ok", "dropped", "failed")}, "cost_usd": 0.0,
+         **counts.get(st["hash"], {})} for st in steps]}
+
+
+@router.get("/runs/{run_id}/rows")
+async def run_rows(run_id: str, request: Request, step: str = Query(...), state: Optional[str] = Query(None),
+                   video_id: Optional[str] = Query(None), offset: int = Query(0, ge=0),
+                   limit: int = Query(100, ge=1, le=500)) -> dict:
+    """For a manifest run: one step's rows on the run's videos, with each row's
+    output (or error) and its moment id, `<video_id>@<start>-<end>`."""
+    _, spec = await _manifest_run(request, run_id)
+    hashes = {st["id"]: st["hash"] for st in spec.get("steps") or []}
+    if step not in hashes:
+        raise bad_request(f"no step {step!r}; this manifest has: {', '.join(hashes)}")
+    if state is not None and state not in ("ok", "dropped", "failed"):
+        raise bad_request("state must be ok, dropped or failed")
+    rows = await _jobs(request).run_step_rows(run_id, hashes[step], state=state, video_id=video_id,
+                                              offset=offset, limit=limit)
+    window = _window(spec, step)
+    return {"data": [{"type": "job_step_row", "step": step, "row_id": r["row_id"], "video_id": r["video_id"],
+                      "start": r["start_s"], "end": r["end_s"], "moment_id": _moment(r, window), "state": r["state"],
+                      "output": r["output"], "error_kind": r["error_kind"], "error": r["error"],
+                      "attempts": r["attempts"], "cost_usd": r["cost_usd"]} for r in rows],
+            "has_more": len(rows) >= limit, "next_offset": offset + len(rows)}
+
+
+@router.post("/runs/{run_id}/retry", status_code=201)
+async def retry_run(run_id: str, request: Request, body: dict[str, Any] = Body(default={})) -> dict:
+    """A new run of the same recipe version over this run's failed videos. For a
+    manifest only the rows that are missing or failed run again. Takes
+    `budget_usd` and `concurrency` (default: this run's)."""
+    store = _jobs(request)
+    run = await store.get_run(run_id)
+    if run is None:
+        raise not_found("run", run_id)
+    failed = [it["item_id"] for it in await store.list_items(run_id) if it["state"] == "failed"]
+    if not failed:
+        raise conflict("this run has no failed videos")
+    try:
+        budget = float(body.get("budget_usd") if body.get("budget_usd") is not None else run["budget_usd"])
+        concurrency = int(body.get("concurrency") or run["concurrency"])
+    except (TypeError, ValueError):
+        raise bad_request("budget_usd and concurrency must be numbers")
+    if not 1 <= concurrency <= settings.jobs_max_concurrency:
+        raise bad_request(f"concurrency must be between 1 and {settings.jobs_max_concurrency}")
+    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"])
+    manifest = ((rec or {}).get("spec") or {}).get("executor") == "manifest"
+    new_id = await store.create_run(
+        run["recipe_name"], run["recipe_version"], failed, concurrency=concurrency, budget_usd=budget,
+        kind=run["kind"], source=f"retry:{run_id}", max_attempts=run["max_attempts"], reuse=not manifest)
+    return await _run_resource(request, new_id)
 
 
 async def _set(request: Request, run_id: str, status: str, reason: Optional[str] = None) -> dict:

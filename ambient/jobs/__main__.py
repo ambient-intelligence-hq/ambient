@@ -194,7 +194,9 @@ async def main(argv: list[str] | None = None) -> int:
             run_id = await store.create_run(
                 rec["name"], rec["version"], sample["items"], concurrency=args.concurrency,
                 budget_usd=args.budget, kind=args.kind, source=f"sample:{args.sample}",
-                max_attempts=args.max_attempts, lease_seconds=args.lease_seconds, reuse=not args.no_reuse)
+                max_attempts=args.max_attempts, lease_seconds=args.lease_seconds,
+                # manifests reuse their work row by row, never a whole video (see the routes)
+                reuse=not args.no_reuse and rec["spec"].get("executor") != "manifest")
             print(run_id)
         elif args.cmd == "work":
             state = await work(store, args.run_id, tasks=args.tasks, stay_when_paused=args.stay)
