@@ -37,6 +37,8 @@ _ALLOWED = {
     ("GET", "/v1/files/{file_id}/transcript"),
     ("GET", "/v1/files/{file_id}/annotations"),
     ("GET", "/v1/collections/{collection_id}/annotation_layers"),
+    ("GET", "/v1/collections/{collection_id}/details"),
+    ("GET", "/v1/files/{file_id}/details"),
     ("POST", "/v1/search"),
     ("POST", "/v1/sessions"),
     ("GET", "/v1/sessions/{session_id}"),

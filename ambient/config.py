@@ -316,6 +316,9 @@ class Settings(BaseSettings):
     jobs_poll_seconds: float = 2.0
     # Most items one run may work on at once, whatever the request asks for.
     jobs_max_concurrency: int = 16
+    # Manifest runs keep a record of every model call (what was sent, what came
+    # back). JOB_CALL_RETENTION_DAYS is how long; 0 keeps them for good.
+    job_call_retention_days: float = 30.0
     # With MAX_CONCURRENT_RUNS set, jobs leave this many run slots free for people.
     jobs_reserved_run_slots: int = 1
     # Keep one row per search and per question in the usage_events table.

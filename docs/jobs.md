@@ -32,7 +32,11 @@ All routes need the full API key and are closed to the public scope.
 | `GET` | `/v1/jobs/runs/{id}/compare/{other}` | Videos both runs finished whose outputs differ. |
 | `POST` | `/v1/jobs/runs/{id}/retry` | A new run over this run's failed videos (same recipe version and kind). Takes `budget_usd`, `concurrency`. |
 | `GET` | `/v1/jobs/runs/{id}/steps` | Manifest runs: each step with its rows on the run's videos by state, and their cost. |
-| `GET` | `/v1/jobs/runs/{id}/rows?step=&state=&video_id=&offset=&limit=` | Manifest runs: one step's rows, each with its output or error and its moment id. |
+| `GET` | `/v1/jobs/runs/{id}/rows?step=&state=&video_id=&offset=&limit=` | Manifest runs: one step's rows, each with its output or error, its moment id and the model calls behind it in short. |
+| `GET` | `/v1/jobs/calls/{call_id}` | One model call as it happened: what was sent, what came back, which checks it passed. |
+| `POST` | `/v1/jobs/manifests/probe` | One step of a manifest on one video, without a run: what it would send, or with `call` what comes back. Records nothing. |
+| `GET` | `/v1/jobs/docs`, `/v1/jobs/docs/{topic}` | The manifest reference as text, by topic (`manifest`, `sources`, `model_steps`, `agent_steps`, `code_steps`, `runs`, `examples`). |
+| `GET` | `/v1/jobs/models?model=` | Price, request limits and measured facts for models (default: the ones the LLM endpoint lists). |
 
 ### Recipe spec
 
@@ -104,7 +108,7 @@ that produced it) and `_tokens`.
 ## Manifests
 
 A recipe runs one prompt per video. A **manifest** describes an annotation in
-several steps: each step reads rows (from a source layer of annotations, or
+several steps: each step reads rows (from the source, or
 from an earlier step), runs one model call or one Python function per row, and
 writes its own rows. It is a folder, meant to live in git:
 
@@ -116,7 +120,12 @@ ego-coach/
   steps/*.py          functions for code steps
 ```
 
-`tests/fixtures/manifests/ego-coach` is a complete example.
+`tests/fixtures/manifests/ego-coach` is a complete example. Three smaller ones
+(a record per video, records per window, a check over an existing layer) are
+in `ambient/jobs/manifest/docs.py`, which also holds this reference by topic
+for agents: `GET /v1/jobs/docs/{topic}`. Its defaults come from the loader's
+own constants, and the tests load and run its examples. A manifest problem
+names the topic that covers it (`details.problems[].docs`).
 
 ```bash
 python -m ambient.jobs manifest check path/to/manifest-folder   # no database needed
@@ -136,27 +145,51 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 - **A video at a time.** Each item of the run is a video. The engine takes it
   through every step in order, running up to `calls_per_video` rows of a step
   at once (8; set it in the recipe spec).
-- **Rows.** The source rows are the video's annotations in `source.layer`.
-  Each row keeps an id made from the video, the layer and its times, so later
-  steps and later runs find the same row.
+- **Rows.** The source rows are the video's annotations in `source.layer`, or
+  with `source.video` one row for the whole video, or with `source.windows`
+  one row per span of that many seconds. Each row keeps an id made from the
+  video, the source and its times, so later steps and later runs find the
+  same row.
 - **Model steps** get the row's frames (from the source video on this host,
   whatever `SANDBOX_BACKEND` says) and the prompt with `{layer.field}` filled
   in; fields in `read` the prompt does not use are added after it. Frames are
   thinned evenly to what the model takes in one request (its measured image
   and size limits), and the prompt says so when they are. An answer may wrap
   its JSON in a code fence or a `<think>` block; the first JSON object counts. The answer
-  must match the output schema; a wrong one is asked again once. These are
+  must match the output schema. These are
   direct calls, not sessions: they take no run slot, but every call counts
   toward the daily spend cap and stops when the engine is paused.
+- **Every call is recorded** (`job_calls`), and each row lists the calls
+  behind it. A record holds what was sent (system prompt, the prompt with its
+  fields filled in, the settings, the output schema, the times of the frames
+  taken and of the ones sent) and what came back as it came (the provider's
+  finish reason and token usage, the answer text, the thinking, the seconds
+  it took), then the checks the engine ran on the answer (`json`, `schema`,
+  and per row of a group call `row_present`, `row_schema`) with the checker's
+  message. The engine adds no reading of its own to these. Prompts are kept
+  to 60,000 characters, answers and thinking to 20,000 (`cut` and `chars` say
+  when and how long). Records are deleted after `JOB_CALL_RETENTION_DAYS`
+  (30; 0 keeps them); the rows and their answers stay.
+- **What the engine does by itself is small, and written here.** It thins
+  frames a model would refuse. It tries a video again, up to the run's
+  `max_attempts` (3), only for rows that got no answer: a rate limit, a
+  timeout, a server error, frames that could not be read, code that ran out
+  of time. A row whose answer came and failed a check, or whose code raised,
+  is recorded and left; the video then ends as `rows_rejected`. Asking a
+  model again after an answer that breaks the schema happens only on steps
+  with `repair: true`, and both calls are recorded. A later run, or a retry,
+  runs every failed row once more whatever its kind.
 - **Results** are kept per step and row (`job_step_rows`), under the step's
   hash. A later run, of this version or a new one, skips every row a step with
   the same hash already answered.
-- **Failures stay with their rows.** A row whose call or code failed is kept
-  out of later steps that take rows from that step (steps that only `read` it
-  run without the field). The video is then tried again, running only its
-  failed rows, up to the run's `max_attempts`; a video that still has failed
-  rows ends as failed (`rows_failed`) and is not reused. A later run tries its
-  failed rows again. A rate limit, the spend
+- **Failures stay with their rows.** A row whose call or code failed holds
+  that row in every later step that takes rows from that step, reads it or
+  depends on it, and in the steps after those: they record nothing for it
+  rather than an answer made without it (a step with `group: video` holds the
+  whole video). A video that still has failed rows ends as failed
+  (`rows_failed` when some row got no answer after every attempt,
+  `rows_rejected` when the failures are all answers or code that did not pass
+  a check) and is not reused. A rate limit, the spend
   cap or a paused engine ends the video early instead, and it carries on later.
 - **Trial and full runs.** A `trial` run (the default; use it on a sample)
   keeps its rows in the job tables: read them with `/runs/{id}/rows`. Only a
@@ -167,8 +200,8 @@ manifest has model steps needs `budget_usd`, and a price for every model.
   replace that video's rows in the named annotation layer, which search then
   uses. The text of each annotation is the output's `text`, `line`, `label` or
   `caption` field; the whole output is its data. Steps without `publish` are
-  never searched. If rows failed and nothing came through, an earlier
-  published layer is left as it was.
+  never searched. While any of a publishing step's rows is held by a failed
+  row, the video's published layer is left as it was.
 
 ### `manifest.yaml`
 
@@ -177,8 +210,8 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 | `format` | `ambient.manifest/v1` |
 | `name` | Lower case, digits and `-` |
 | `version`, `description` | For people; they change no results |
-| `source.layer` | The annotation layer whose rows the steps start from |
-| `defaults` | `frames` and `model` used by every step that does not set its own |
+| `source` | Where the rows come from, exactly one of: `layer: <name>` (one row per annotation of that layer), `video: true` (one row per video), `windows: <seconds>` (one row per span of that length, 1 to 3600) |
+| `defaults` | `frames`, `model` and the call settings below, used by every step that does not set its own |
 | `environment` | What code steps run in; `ambient/python@1` (the default) |
 | `steps` | Step id → step, below |
 
@@ -186,11 +219,17 @@ A step:
 
 | Field | |
 |---|---|
-| `uses` | `model` or `code` |
+| `uses` | `model` (one model call per row), `agent` (one session of the video agent per row) or `code` |
 | `rows` | Where its rows come from: `source` or a step id, with an optional filter: `check where status == not_followed` |
 | `read` | Fields it gets from other layers, joined by row id: `see.line`, `source.plan` |
-| `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`. Model steps only; code steps cannot take frames yet |
+| `frames` | `fps`, `before` and `after` the row's time (`8s`), `max_side`, and `max`: the most frames taken from the window (64). Model steps only; code steps cannot take frames yet |
 | `model`, `prompt` | Model steps: the model, and a prompt file. `{see.line}` in a prompt is filled in from `read` |
+| `max_tokens` | Model steps: the most tokens the model may write, thinking included (4000) |
+| `thinking` | Model steps: ask the model to think first (`true`) |
+| `temperature`, `params` | Model steps: the sampling temperature, and any other request parameters, passed to the provider as they are (the provider's defaults) |
+| `system` | Model steps: a file with the system prompt (the engine's default is in `ambient/jobs/manifest/spec.py`, `DEFAULT_SYSTEM`, and in every call record) |
+| `repair` | Model steps: ask once more when an answer breaks the schema (`false`) |
+| `max_turns`, `timeout`, `at_once` | Agent steps: the most turns of the tool loop for a row (40), the seconds a row's session may take (600), and how many rows of the step run at once per video (2) |
 | `entry` | Code steps: `steps/logic.py:status` |
 | `output` | A JSON Schema file (or an inline schema) every answer is checked against |
 | `group`, `max_rows` | `group: video` hands a video's rows to one call, at most `max_rows` (80) at a time |
@@ -199,11 +238,73 @@ A step:
 
 Steps run in the order their reads require, otherwise in the order listed.
 
+A layer row has `source.text`, `source.start`, `source.end` and every key of
+the annotation's data. A `video` row has `source.start`, `source.end`,
+`source.duration` and `source.filename`; a `windows` row also has
+`source.index`. Reading a field these two do not have is a problem at save
+time. A video whose length is not known fails with `no_duration`. A manifest
+has one source and a step answers once per row, so per-window records and one
+record per video are two manifests.
+
+To see which layers a dataset has before choosing a source, `GET
+/v1/collections/{id}/details` (and `/v1/files/{id}/details` for one video)
+lists each layer with its row count, how its rows are placed in time, the
+fields of their data and a sample row, next to the collection's description,
+index settings, video lengths and metadata values.
+
 **Filters** compare a field with a value or a list: `==`, `!=`, `<`, `<=`,
 `>`, `>=`, `in [a, b]`, `not in [a, b]`, joined with `and` / `or` and
 parentheses. A bare field is a field of the rows the step takes; `layer.field`
 reads another layer. A field from a step that did not run on a row is absent:
 `== x` and `in [...]` are then false, `!=` and `not in` true.
+
+Saving a manifest returns, for each model step, the settings its calls will
+use with the defaults filled in (`spec.steps[].call`).
+
+### Trying a step without a run
+
+`POST /v1/jobs/manifests/probe` takes `manifest` (the files, saved or not) or
+`recipe` (+ `version`), a `video_id`, a `step`, and optionally `row_id` and
+`call`. It reads the rows earlier steps have recorded for the video
+(`earlier_steps` counts them; a step with nothing upstream selects nothing,
+so run a trial on the video first) and answers:
+
+- with `call` false: `request`, exactly what the step would send for the row
+  (for a `group: video` step, for the rows of one call), or for a code step
+  `input`, the rows it would be given. No model is called.
+- with `call` true: `rows` (state, output or error) and `calls` (the full
+  records). The call costs what a call costs and counts toward the daily
+  spend cap.
+
+Nothing is recorded either way, so a prompt or a setting can be tried on one
+row before a run is spent on it.
+
+### Agent steps
+
+A step with `uses: agent` runs one session of the engine's video agent per
+row: the tool loop, on the row's video, with the prompt (fields filled in as
+for a model step) and the output schema. It takes `prompt`, optional `model`
+(the engine's agent model otherwise; `defaults.model` is not used), optional
+`system` (a file, added to the agent's own instructions), `max_turns`,
+`timeout` and `at_once`. It takes no `frames`, `group` or model call
+settings.
+
+- A row costs every model request of its session, so a run needs a budget and
+  a price for the agent's model. Prices are the operator's to set
+  (`MODEL_PRICES`).
+- Sessions go through the engine's own session routes: each takes a run slot,
+  and the per-run caps, the daily spend cap and the pause switch apply. With
+  no slot free the video stops with `rate_limit` and is taken again later.
+- The row's call record has `request.kind: "agent"` and in `response` the
+  `session_id`, how the session ended (`finish_reason`), its `usage`, the
+  `model`, `model_requests`, `tool_calls`, the `answer`, and `trace`: what the
+  agent did in order (thinking, each tool call with its input, each tool
+  result), texts kept to 600 characters and the list to 300 entries.
+- A row fails as `bad_answer` (the answer is not JSON or breaks the schema),
+  `no_answer` (the session ended without one), or `server` / `timeout`, which
+  are tried again within the run.
+- The hash covers the prompt, `model`, `system` and `max_turns`; `timeout`
+  and `at_once` change how rows are run, not what is asked.
 
 ### Code steps
 
@@ -221,8 +322,9 @@ instead, behind the same contract.
 
 ### Step hashes
 
-Each step has a hash made of what it is (kind, model, prompt contents, output
-schema, frames, filter, code) and the hashes of the steps it reads. A step's
+Each step has a hash made of what it is (kind, model, prompt contents, call
+settings with their defaults filled in, system prompt, output schema, frames,
+filter, code) and the hashes of the steps it reads. A step's
 results are kept under its hash, so a new version of a manifest reruns only the
 steps whose hash changed and the steps after them. Editing `reword`'s prompt
 reruns `reword` and `coach`; renaming a prompt file, or changing `version` or

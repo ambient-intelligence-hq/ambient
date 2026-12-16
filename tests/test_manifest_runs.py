@@ -51,6 +51,7 @@ def annotations_for(video_id: str) -> list[dict[str, Any]]:
 class MemoryRows:
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.kept_calls: dict[str, dict[str, Any]] = {}
 
     async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {rid: dict(self.rows[(step_hash, rid)]) for rid in row_ids if (step_hash, rid) in self.rows}
@@ -61,7 +62,12 @@ class MemoryRows:
             old = self.rows.get(key)
             if old is not None and old["state"] != "failed":
                 continue
-            self.rows[key] = {**r, "attempts": (old["attempts"] + 1) if old else 1}
+            self.rows[key] = {**r, "attempts": (old["attempts"] + 1) if old else 1,
+                              "call_ids": (old["call_ids"] if old else []) + list(r.get("call_ids") or [])}
+
+    async def put_calls(self, calls: list[dict[str, Any]]) -> None:
+        for c in calls:
+            self.kept_calls[c["call_id"]] = c
 
 
 class Fakes:
@@ -77,6 +83,10 @@ class Fakes:
         self.fail: dict[str, str] = {}          # step -> error kind, for every call
         self.fail_text: dict[tuple[str, str], str] = {}   # (step, text in the prompt) -> error kind
         self.bad_once: set[str] = set()         # steps whose first answer breaks the schema
+        self.bad: set[str] = set()              # steps whose every answer breaks the schema
+        self.options: dict[str, dict] = {}      # step -> the options of its last call
+        self.sent: dict[str, int] = {}          # step -> frames in its last call
+        self.takes: int | None = None           # frames the model takes in one request
         self.missing_rows_in_group = False
         self.videos = {"v1", "v2"}
 
@@ -99,18 +109,22 @@ class Fakes:
             self.frames_asked.append((video_id, start, end, fps, n))
             return [f"frame@{start}"] * n
 
-        async def model(model_id: str, text: str, frame_list: list, schema: dict) -> ModelAnswer:
+        async def model(model_id: str, text: str, frame_list: list, schema: dict, options: dict) -> ModelAnswer:
             step = self.step_of(text)
             self.calls[step] = self.calls.get(step, 0) + 1
+            self.options[step] = options
+            self.sent[step] = len(frame_list)
             await asyncio.sleep(0)
             if step in self.fail:
                 raise ModelCallError(self.fail[step], f"{self.fail[step]} from the provider", cost_usd=0.001)
             for (where, needle), kind in self.fail_text.items():
                 if where == step and needle in text:
                     raise ModelCallError(kind, f"{kind} from the provider", cost_usd=0.001)
-            if step in self.bad_once:
+            if step in self.bad_once or step in self.bad:
                 self.bad_once.discard(step)
-                return ModelAnswer({"nonsense": True}, 0.01)
+                return ModelAnswer({"nonsense": True}, 0.01, call={
+                    "finish_reason": "stop", "usage": {"completion_tokens": 7}, "answer": '{"nonsense": true}',
+                    "thinking": "hm", "checks": [{"check": "json", "ok": True}]})
             if step == "see":
                 return ModelAnswer({"line": "hands on the counter"}, 0.01)
             if step in ("check", "recover"):
@@ -130,23 +144,24 @@ class Fakes:
         async def publish(video_id, layer, rows, src):
             self.published[(video_id, layer)] = (rows, src)
 
-        return Services(rows=self.rows, source=source, frames=frames, model=model, publish=publish)
+        fit = (lambda model_id, fs: fs[:self.takes]) if self.takes else None
+        return Services(rows=self.rows, source=source, frames=frames, model=model, publish=publish, fit=fit)
 
     def spec(self) -> dict[str, Any]:
         return {"executor": "manifest", "manifest": self.files, "calls_per_video": 4}
 
 
 class ExecutorTest(unittest.IsolatedAsyncioTestCase):
-    async def run_video(self, fakes: Fakes, video="v1", executor=None):
+    async def run_video(self, fakes: Fakes, video="v1", executor=None, attempt=1):
         executor = executor or ManifestExecutor(fakes.services())
-        return await executor.run(fakes.spec(), video, 0)
+        return await executor.run(fakes.spec(), video, attempt)
 
-    async def summary(self, fakes: Fakes, video="v1", executor=None) -> dict:
+    async def summary(self, fakes: Fakes, video="v1", executor=None, attempt=1) -> dict:
         """The per-step counts, whether or not some rows failed."""
         try:
-            return (await self.run_video(fakes, video, executor)).output
+            return (await self.run_video(fakes, video, executor, attempt)).output
         except RowsFailed as exc:
-            return {**exc.summary, "raised": True}
+            return {**exc.summary, "raised": exc.kind}
 
     async def test_a_video_goes_through_every_step_and_publishes(self):
         f = Fakes()
@@ -171,16 +186,26 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[1]["data"]["status"], "underway")
         self.assertEqual((src["manifest"], src["step"]), ("ego-coach", "coach"))
 
-    async def test_rows_built_on_model_lines_need_the_reference_to_agree(self):
-        # The fourth row came from the model and its reference coach says "followed". With recover's
-        # "underway" it is kept (previous test). If recover fails on it, check's "not_followed"
-        # stands, the reference disagrees, and status drops the row.
+    async def test_a_row_waits_for_an_answer_it_reads_that_failed(self):
+        # status reads recover. If recover fails on row 4, status must not decide row 4 from
+        # check alone (that would drop it, and the drop would be reused once recover answers).
         f = Fakes()
         f.fail_text[("recover", "about 30.0s")] = "server"    # recover fails only for row 4
         out = await self.summary(f)
         self.assertTrue(out["raised"])                        # a failed row: the video is not done
         self.assertEqual(out["steps"]["recover"]["failed"], 1)
-        self.assertEqual(out["steps"]["status"]["dropped"], 1)
+        st = out["steps"]["status"]
+        self.assertEqual((st["ok"], st["dropped"], st["waiting"]), (3, 0, 1))
+        self.assertEqual(out["steps"]["decision"]["waiting"], 1)  # and so does everything after it,
+        self.assertEqual(out["steps"]["reword"]["waiting"], 4)    # a group step: the whole video
+        self.assertEqual(out["steps"]["coach"]["waiting"], 4)
+        self.assertNotIn(("v1", "coach"), f.published)        # a part is not published
+        f.fail_text.clear()
+        result = await self.run_video(f)
+        steps = result.output["steps"]
+        # recover's "underway" now reaches status: row 4 is kept, and published with the rest
+        self.assertEqual((steps["status"]["ok"], steps["status"]["reused"], steps["status"]["dropped"]), (4, 3, 0))
+        self.assertEqual(len(f.published[("v1", "coach")][0]), 4)
 
     async def test_running_again_calls_no_model(self):
         f = Fakes()
@@ -206,9 +231,9 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         out = await self.summary(f)
         self.assertEqual(out["steps"]["recover"]["failed"], 2)
         self.assertEqual(out["failed_rows"], 2)
-        # status still runs on every check row; recover's fields are absent, so check's
-        # not_followed stands and the model-built row without the reference's agreement drops
-        self.assertEqual((out["steps"]["status"]["ok"], out["steps"]["status"]["dropped"]), (3, 1))
+        # status runs on the rows recover had nothing to do with, and waits on the two it failed
+        st = out["steps"]["status"]
+        self.assertEqual((st["ok"], st["dropped"], st["waiting"]), (2, 0, 2))
         del f.fail["recover"]
         f.calls.clear()
         result = await self.run_video(f)
@@ -248,21 +273,147 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.kind, "spend_cap")
         self.assertEqual(f.rows.rows, {})                     # nothing recorded as failed
 
-    async def test_an_answer_that_breaks_the_schema_is_asked_again(self):
+    async def test_an_answer_that_breaks_the_schema_is_recorded_not_asked_again(self):
         f = Fakes()
+        f.bad.add("see")
+        out = await self.summary(f)
+        self.assertEqual(f.calls["see"], 4)                   # one call a row, no second ask
+        self.assertEqual(out["steps"]["see"]["failed"], 4)
+        # An answer came and failed a check: the run does not try the video again by itself.
+        self.assertEqual(out["raised"], "rows_rejected")
+        await self.summary(f, attempt=2)                      # even if something else made it try again
+        self.assertEqual(f.calls["see"], 4)
+        f.bad.clear()
+        await self.run_video(f)                               # a new run does
+        self.assertEqual(f.calls["see"], 8)
+
+    async def test_rows_with_no_answer_are_tried_again_in_the_run(self):
+        f = Fakes()
+        f.fail["see"] = "timeout"
+        out = await self.summary(f)
+        self.assertEqual(out["raised"], "rows_failed")        # retryable
+        await self.summary(f, attempt=2)
+        self.assertEqual(f.calls["see"], 8)
+
+    async def test_repair_is_a_setting_of_the_step(self):
+        f = Fakes()
+        f.files = {**f.files, "manifest.yaml": f.files["manifest.yaml"].replace("defaults:", "defaults:\n  repair: true")}
         f.bad_once.add("see")
         result = await self.run_video(f)
         self.assertEqual(result.output["steps"]["see"]["ok"], 4)
         self.assertEqual(f.calls["see"], 5)
+        row = next(r for r in f.rows.rows.values() if r["step"] == "see" and len(r["call_ids"]) == 2)
+        first, second = (f.rows.kept_calls[c] for c in row["call_ids"])
+        self.assertEqual(first["checks"][-1]["ok"], False)
+        self.assertIn("did not match the schema", second["request"]["prompt"]["text"])
+
+    async def test_every_call_is_kept_with_what_was_sent_and_what_came_back(self):
+        f = Fakes()
+        f.bad.add("follow")
+        f.takes = 3
+        await self.summary(f)
+        row = next(r for r in f.rows.rows.values() if r["step"] == "follow")
+        self.assertEqual((row["state"], row["error_kind"]), ("failed", "bad_answer"))
+        call = f.rows.kept_calls[row["call_ids"][0]]
+        self.assertEqual(call["row_ids"], [row["row_id"]])
+        req = call["request"]
+        self.assertTrue(req["prompt"]["text"].startswith("Without looking ahead"))
+        self.assertIn("3 of the", req["prompt"]["text"])     # the thinning is in the prompt, and recorded
+        self.assertEqual((req["frames"]["sent"], f.sent["follow"]), (3, 3))
+        self.assertGreater(req["frames"]["taken"], 3)
+        self.assertEqual(req["settings"]["max_tokens"], 4000)
+        self.assertTrue(req["system"].startswith("You annotate video"))
+        # What came back is kept as it came; the engine adds which check failed, nothing more.
+        self.assertEqual(call["response"]["finish_reason"], "stop")
+        self.assertEqual(call["response"]["answer"]["text"], '{"nonsense": true}')
+        self.assertEqual(call["response"]["thinking"]["text"], "hm")
+        self.assertEqual([c["check"] for c in call["checks"]], ["json", "schema"])
+        self.assertFalse(call["checks"][1]["ok"])
+        # One group call is one record, shared by its rows.
+        f = Fakes()
+        await self.run_video(f)
+        reword = [r for r in f.rows.rows.values() if r["step"] == "reword"]
+        self.assertEqual(len({tuple(r["call_ids"]) for r in reword}), 1)
+        self.assertEqual(len(f.rows.kept_calls[reword[0]["call_ids"][0]]["row_ids"]), len(reword))
+
+    async def test_a_steps_settings_reach_its_call_and_change_only_its_hash(self):
+        f = Fakes()
+        before = {s.id: s.hash for s in ManifestExecutor(f.services()).manifest(f.spec()).steps}
+        f.files = {**f.files, "prompts/system.md": "Be terse.",
+                   "manifest.yaml": f.files["manifest.yaml"].replace(
+                       "    group: video", "    group: video\n    max_tokens: 12000\n    thinking: false\n"
+                       "    temperature: 0.2\n    params: {top_p: 0.9}\n    system: prompts/system.md")}
+        after = {s.id: s.hash for s in ManifestExecutor(f.services()).manifest(f.spec()).steps}
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"reword", "coach"})
+        await self.run_video(f)
+        self.assertEqual(f.options["reword"], {"system": "Be terse.", "max_tokens": 12000, "thinking": False,
+                                               "temperature": 0.2, "params": {"top_p": 0.9}})
+        self.assertEqual((f.options["see"]["max_tokens"], f.options["see"]["thinking"]), (4000, True))
+
+    async def test_frames_max_limits_what_is_taken(self):
+        f = Fakes()
+        f.files = {**f.files, "manifest.yaml": f.files["manifest.yaml"].replace("fps: 2,", "fps: 2, max: 5,")}
+        await self.run_video(f)
+        self.assertTrue(all(a[4] <= 5 for a in f.frames_asked))
+
+    async def test_preview_shows_the_request_and_calls_nothing(self):
+        f = Fakes()
+        executor = ManifestExecutor(f.services())
+        await self.run_video(f, executor=executor)
+        f.calls.clear()
+        kept = dict(f.rows.rows)
+        out = await executor.probe(f.spec(), "v1", "follow")
+        self.assertEqual(f.calls, {})
+        self.assertEqual((out["rows_selected"], len(out["row_ids"])), (1, 1))
+        self.assertTrue(out["request"]["prompt"]["text"].startswith("Without looking ahead"))
+        self.assertEqual(out["settings"]["max_tokens"], 4000)
+        self.assertEqual(out["earlier_steps"]["status"]["ok"], 4)
+        # A group step: the rows of one call
+        out = await executor.probe(f.spec(), "v1", "reword")
+        self.assertEqual(len(out["row_ids"]), 4)
+        self.assertIn("in time order", out["request"]["prompt"]["text"])
+        # A code step: the rows it would be given
+        out = await executor.probe(f.spec(), "v1", "status")
+        self.assertEqual(len(out["input"]), 4)
+        self.assertIn("check.status", out["input"][0])
+        self.assertEqual(f.rows.rows, kept)
+
+    async def test_try_runs_one_step_from_unsaved_files_and_keeps_nothing(self):
+        f = Fakes()
+        executor = ManifestExecutor(f.services())
+        await self.run_video(f, executor=executor)
+        f.calls.clear()
+        kept, kept_calls = dict(f.rows.rows), dict(f.rows.kept_calls)
+        # An edited prompt, not saved anywhere: earlier steps' rows are still found (same hashes).
+        files = {**f.files, "prompts/reword.md": "Reword each coach line, shorter."}
+        out = await executor.probe({**f.spec(), "manifest": files}, "v1", "reword", call=True)
+        self.assertEqual(f.calls, {"reword": 1})
+        self.assertEqual([r["state"] for r in out["rows"]], ["ok"] * 4)
+        self.assertEqual(len(out["calls"]), 1)
+        self.assertTrue(out["calls"][0]["request"]["prompt"]["text"].startswith("Reword each coach line, shorter."))
+        self.assertAlmostEqual(out["cost_usd"], 0.03)
+        self.assertEqual((f.rows.rows, f.rows.kept_calls), (kept, kept_calls))
+        # A step whose earlier steps have nothing recorded for the video: said, not guessed
+        out = await executor.probe(f.spec(), "v2", "follow", call=True)
+        self.assertEqual((out["rows_selected"], out["earlier_steps"]["status"]["ok"]), (0, 0))
+        self.assertNotIn("calls", out)
 
     async def test_group_rows_missing_from_the_answer_fail(self):
         f = Fakes()
         f.missing_rows_in_group = True
         out = await self.summary(f)
         self.assertEqual(out["steps"]["reword"]["failed"], 1)
-        # coach keeps the source line where reword has nothing
+        # coach waits for that row rather than keep the source line for good
+        self.assertEqual((out["steps"]["coach"]["ok"], out["steps"]["coach"]["waiting"]), (3, 1))
+        self.assertNotIn(("v1", "coach"), f.published)
+        f.missing_rows_in_group = False
+        f.calls.clear()
+        result = await self.run_video(f)
+        self.assertEqual(f.calls, {"reword": 1})
         rows, _ = f.published[("v1", "coach")]
-        self.assertEqual(rows[0]["text"], "Now pick up the knife")
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r["text"].endswith("carefully") for r in rows))
+        self.assertEqual(result.output["failed_rows"], 0)
 
     async def test_group_steps_split_at_max_rows(self):
         f = Fakes()
@@ -284,7 +435,6 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         await self.run_video(f)
         good = f.published[("v1", "coach")]
         # A new version where check (which every later step takes its rows from) fails on every row.
-        # (A failure in see would not do it: check only reads see.line, and runs without it.)
         f.files = {**f.files, "prompts/check.md": f.files["prompts/check.md"] + "\nBe brief."}
         f.fail["check"] = "server"
         out = await self.summary(f)
@@ -404,6 +554,35 @@ class ServicesHelpersTest(unittest.TestCase):
             self.assertEqual(_parse_json(text), want, text[:40])
         with self.assertRaises(ModelCallError):
             _parse_json("<think>no answer at all")
+
+    def test_a_cut_off_answer_comes_back_with_its_facts(self):
+        from unittest import mock
+        from ambient.jobs.manifest_services import build_services
+
+        seen = {}
+
+        async def stream(**kwargs):
+            seen.update(kwargs)
+            yield {"choices": [{"delta": {"reasoning": "Let me look at each row in turn " * 40}}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "length"}]}
+            yield {"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 4000}}
+
+        model = build_services(None, None, None, None).model
+        options = {"system": "Be terse.", "max_tokens": 4000, "thinking": True, "temperature": 0.3,
+                   "params": {"top_p": 0.9}}
+        with mock.patch("ambient.server.llm_client.stream_chat_completion", stream):
+            with self.assertRaises(ModelCallError) as ctx:
+                asyncio.run(model("some-model", "Reword these.", [], {"type": "object"}, options))
+        self.assertEqual(seen["max_tokens"], 4000)
+        self.assertEqual(seen["messages"][0], {"role": "system", "content": "Be terse."})
+        self.assertEqual(seen["extra_body"], {"temperature": 0.3, "top_p": 0.9})
+        # No diagnosis: the kind says which check failed, the call says what came back.
+        self.assertEqual(ctx.exception.kind, "bad_answer")
+        call = ctx.exception.call
+        self.assertEqual((call["finish_reason"], call["usage"]["completion_tokens"], call["answer"]),
+                         ("length", 4000, ""))
+        self.assertTrue(call["thinking"].startswith("Let me look"))
+        self.assertEqual(call["checks"], [{"check": "json", "ok": False, "message": str(ctx.exception)}])
 
     def test_frames_are_thinned_to_the_models_limits(self):
         from types import SimpleNamespace

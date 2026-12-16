@@ -1,0 +1,590 @@
+"""The manifest reference, by topic, as text an agent can read over the API.
+
+`docs/jobs.md` is the same material for people reading the repository. Here
+every default comes from the constants and the schema the loader itself uses,
+and every example is a manifest the tests load, so what this says and what the
+engine does cannot drift apart.
+
+Nothing here touches a database, a video or a model.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+from ambient.jobs.manifest import spec as S
+
+# The limits of an agent session's trace (the same numbers the engine's services use).
+MAX_TRACE_LEN = 300
+MAX_TRACE_TEXT = 600
+
+# --- examples ----------------------------------------------------------------
+# Complete manifests, as their files. `MODEL_ID` is a placeholder.
+
+_RECORD_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["setting", "people", "actions", "objects", "on_screen_text"],
+    "properties": {
+        "setting": {"type": "string"},
+        "people": {"type": "integer", "minimum": 0},
+        "actions": {"type": "array", "items": {"type": "string"}},
+        "objects": {"type": "array", "items": {"type": "string"}},
+        "on_screen_text": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+EXAMPLES: dict[str, dict[str, Any]] = {
+    "video-record": {
+        "about": "One structured record per video. No annotation layer is needed.",
+        "files": {
+            "manifest.yaml": """\
+format: ambient.manifest/v1
+name: video-record
+description: One structured record for each video.
+source:
+  video: true
+steps:
+  record:
+    uses: model
+    model: MODEL_ID
+    rows: source
+    read: [source.filename, source.duration]
+    frames: {fps: 0.5, max: 48, max_side: 512}
+    prompt: prompts/record.md
+    output: schemas/record.json
+    max_tokens: 6000
+    publish: records/video
+""",
+            "prompts/record.md": """\
+These frames are spread over the whole video ({source.filename}, {source.duration} seconds).
+Fill in the record from what the frames show. Leave a list empty when nothing fits.
+""",
+            "schemas/record.json": json.dumps({**_RECORD_SCHEMA, "required": [*_RECORD_SCHEMA["required"], "summary"],
+                                               "properties": {**_RECORD_SCHEMA["properties"],
+                                                              "summary": {"type": "string"}}}, indent=2) + "\n",
+        },
+    },
+    "window-records": {
+        "about": "One record per 30 seconds of video, then a code step that keeps the ones with something in them.",
+        "files": {
+            "manifest.yaml": """\
+format: ambient.manifest/v1
+name: window-records
+description: A structured record for every 30 seconds, empty ones dropped.
+source:
+  windows: 30
+defaults:
+  model: MODEL_ID
+  frames: {fps: 1, max: 30, max_side: 512}
+steps:
+  describe:
+    uses: model
+    rows: source
+    prompt: prompts/describe.md
+    output: schemas/record.json
+  keep:
+    uses: code
+    rows: describe
+    read: [describe.setting, describe.people, describe.actions, describe.objects, describe.on_screen_text]
+    entry: steps/keep.py:keep
+    output: schemas/kept.json
+    publish: records/windows
+""",
+            "prompts/describe.md": """\
+These frames are one span of a longer video. Fill in the record for this span only,
+from what the frames show. Leave a list empty when nothing fits.
+""",
+            "schemas/record.json": json.dumps(_RECORD_SCHEMA, indent=2) + "\n",
+            "schemas/kept.json": json.dumps({
+                "type": "object", "required": ["text", "record"],
+                "properties": {"text": {"type": "string"}, "record": {"type": "object"}}}, indent=2) + "\n",
+            "steps/keep.py": """\
+def keep(rows: list[dict]) -> list[dict]:
+    out = []
+    for row in rows:
+        actions = row.get("describe.actions") or []
+        objects = row.get("describe.objects") or []
+        if not actions and not objects:
+            continue                      # a row left out is dropped
+        record = {k.split(".", 1)[1]: v for k, v in row.items() if k.startswith("describe.")}
+        text = f"{row.get('describe.setting', '')}: {', '.join(actions)}".strip(": ")
+        out.append({"row_id": row["row_id"], "text": text, "record": record})
+    return out
+""",
+        },
+    },
+    "agent-record": {
+        "about": "One record per video, made by the agent: it searches and looks at the video with its own "
+                 "tools over several turns, where a model step gets one set of frames and one call.",
+        "files": {
+            "manifest.yaml": """\
+format: ambient.manifest/v1
+name: agent-record
+description: One structured record for each video, made by the agent.
+source:
+  video: true
+steps:
+  record:
+    uses: agent
+    rows: source
+    read: [source.filename, source.duration]
+    prompt: prompts/record.md
+    output: schemas/record.json
+    max_turns: 20
+    timeout: 300
+    publish: records/agent
+""",
+            "prompts/record.md": """\
+Make a record of the whole video ({source.filename}, {source.duration} seconds).
+Look at several parts of it before you answer. Leave a list empty when nothing fits.
+""",
+            "schemas/record.json": json.dumps({**_RECORD_SCHEMA, "required": [*_RECORD_SCHEMA["required"], "summary"],
+                                               "properties": {**_RECORD_SCHEMA["properties"],
+                                                              "summary": {"type": "string"}}}, indent=2) + "\n",
+        },
+    },
+    "layer-check": {
+        "about": "Rows from an annotation layer the dataset already has: check each caption against the frames.",
+        "files": {
+            "manifest.yaml": """\
+format: ambient.manifest/v1
+name: layer-check
+description: Does each caption match what the frames show?
+source:
+  layer: captions        # a layer the dataset has
+steps:
+  check:
+    uses: model
+    model: MODEL_ID
+    rows: source
+    read: [source.text]
+    frames: {fps: 2, before: 2s, after: 2s}
+    prompt: prompts/check.md
+    output:
+      type: object
+      required: [matches, reason]
+      properties:
+        matches: {type: boolean}
+        reason: {type: string}
+  wrong:
+    uses: code
+    rows: check where matches == false
+    read: [source.text, check.reason]
+    entry: steps/wrong.py:wrong
+    output:
+      type: object
+      required: [text]
+      properties: {text: {type: string}}
+    publish: checks/wrong-captions
+""",
+            "prompts/check.md": """\
+The caption for this moment is: {source.text}
+Does it match what the frames show? Give the reason in one sentence.
+""",
+            "steps/wrong.py": """\
+def wrong(rows: list[dict]) -> list[dict]:
+    return [{"row_id": r["row_id"], "text": f"{r['source.text']} ({r['check.reason']})"} for r in rows]
+""",
+        },
+    },
+}
+
+
+def _files_text(files: dict[str, str]) -> str:
+    parts = []
+    for path, text in files.items():
+        lang = "yaml" if path.endswith(".yaml") else "json" if path.endswith(".json") else \
+            "python" if path.endswith(".py") else "markdown"
+        parts.append(f"`{path}`\n```{lang}\n{text.rstrip()}\n```")
+    return "\n\n".join(parts)
+
+
+def _table(rows: list[tuple[str, str]], head: tuple[str, str] = ("Field", "")) -> str:
+    lines = [f"| {head[0]} | {head[1]} |", "|---|---|"]
+    lines += [f"| `{k}` | {v} |" for k, v in rows]
+    return "\n".join(lines)
+
+
+def _call_rows() -> list[tuple[str, str]]:
+    return [(key, prop["description"]) for key, prop in S._CALL.items()]
+
+
+# --- topics ------------------------------------------------------------------
+
+def _manifest() -> str:
+    return f"""\
+# The manifest format
+
+A manifest says how to annotate videos in steps. Each step takes rows (from the
+source, or from an earlier step), runs one model call, one session of the
+agent or one Python function per row, and writes its own rows. It is a set of text files:
+
+```
+manifest.yaml       the steps
+prompts/*.md        prompts for model steps
+schemas/*.json      JSON Schemas for step outputs (a schema can also be written inline)
+steps/*.py          functions for code steps
+```
+
+At most {S.MAX_FILES} files, {S.MAX_FILE_BYTES // 1024} KB each, {S.MAX_STEPS} steps.
+Everything is checked when the manifest is saved, and every problem is listed
+with where it is (`steps.check.read[1]`).
+
+## `manifest.yaml`
+
+{_table([
+    ("format", f"`{S.FORMAT}` (required)"),
+    ("name", "Lower case letters, digits and `-`, starting with a letter (required)"),
+    ("version, description", "For people. They change no results"),
+    ("source", "Where the rows come from: exactly one of `layer: <name>`, `video: true`, `windows: <seconds>` (required; topic `sources`)"),
+    ("defaults", "`model`, `frames` and the call settings, used by every model step that does not set its own"),
+    ("environment", f"What code steps run in: `{S.DEFAULT_ENVIRONMENT}` (the default)"),
+    ("steps", "Step id → step (required; ids are lower case letters, digits and `_`; `source` is taken)"),
+])}
+
+## A step
+
+{_table([
+    ("uses", "`model` (one model call per row), `agent` (one session of the agent per row) or `code` (required)"),
+    ("rows", "Where its rows come from: `source` or a step id, with an optional filter: `check where matches == false` (required)"),
+    ("read", "Fields it gets, joined by row id, as `<source or step>.<field>`: `source.text`, `check.reason`. A prompt can only use fields listed here"),
+    ("output", "A JSON Schema file, or an inline schema. Every answer is checked against it (required)"),
+    ("publish", "A layer name. On a full run this step's rows become annotations people see and search. Rows of other steps stay internal"),
+    ("model, prompt, frames, group, max_rows", "Model steps (topic `model_steps`)"),
+    *[(k, "Model steps (topic `model_steps`)") for k in [", ".join(S._CALL)]],
+    ("max_turns, timeout, at_once", "Agent steps (topic `agent_steps`)"),
+    ("entry, rows_per_call, limits", "Code steps (topic `code_steps`)"),
+])}
+
+Steps run in the order their reads require, otherwise in the order listed. A
+step may not read itself, and steps may not read each other in a loop.
+
+## Filters
+
+`rows: <source or step> where <filter>`. A filter compares a field with a value
+or a list: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in [a, b]`, `not in [a, b]`,
+joined with `and` / `or` (`and` binds tighter) and parentheses. A value is a
+bare word, a quoted string, a number, `true`, `false` or `null`. A bare field
+is a field of the rows the step takes; `step.field` reads another step. A field
+from a step that did not run on a row is absent: `==` and `in` are then false,
+`!=` and `not in` true.
+
+## Step hashes
+
+Each step has a hash made of what it is (kind, source, rows and filter, read,
+output schema, frames, and for model steps the model, the prompt's contents
+and every call setting with its default filled in; for code steps the code)
+and the hashes of the steps it reads. Results are kept under that hash, so a
+changed manifest reruns only the steps whose hash changed and the steps after
+them. Renaming a file, or changing `name`, `version` or `description`, reruns
+nothing.
+"""
+
+
+def _sources() -> str:
+    return f"""\
+# Sources: where a manifest's rows come from
+
+`source` takes exactly one of three forms. A manifest has one source; every
+step's rows are that source's rows or a filtered part of them.
+
+## `source: {{layer: <name>}}`
+
+One row per annotation of that layer on the video. Use it to build on
+annotations the dataset already has, or on a layer another manifest published.
+A video with no annotations in the layer has no rows, and its steps do nothing.
+
+Fields: `source.text`, `source.start`, `source.end`, and every key of the
+annotation's data as `source.<key>`. What a layer holds differs per dataset;
+the dataset's details list each layer with its fields and a sample row.
+
+## `source: {{video: true}}`
+
+One row per video, from 0 to the video's length. Needs no layer. Frames for
+the row are spread evenly over the whole video.
+
+Fields: {", ".join(f"`source.{f}`" for f in S.VIDEO_SOURCE_FIELDS)}.
+
+## `source: {{windows: <seconds>}}`
+
+One row per span of that many seconds, from the start of the video; the last
+row ends where the video does. `30` and `30s` mean the same. Between
+{S.MIN_WINDOW_SECONDS:g} and {S.MAX_WINDOW_SECONDS:g} seconds. Needs no layer.
+
+Fields: {", ".join(f"`source.{f}`" for f in S.WINDOW_SOURCE_FIELDS)} (`index` counts from 0).
+
+A video whose length is not known fails with `no_duration` for the last two
+sources.
+
+## What follows from one source per manifest
+
+- A step answers once per row it takes, so rows never multiply or merge inside
+  a manifest. Per-window records and one summary per video are two manifests:
+  one with `windows`, one with `video`. The `video` one works from the frames:
+  a step cannot yet turn many rows of another manifest into one row.
+- Row ids are made from the video, the source and the row's times, so the same
+  row has the same id in every run.
+- Changing the source changes every step's hash.
+"""
+
+
+def _model_steps() -> str:
+    return f"""\
+# Model steps
+
+A model step makes one call per row: the prompt, the row's frames, and the
+output schema the answer must match.
+
+{_table([
+    ("model", "The model's id, here or in `defaults` (required)"),
+    ("prompt", "A prompt file (required). `{step.field}` is filled in from the row; the field must be in `read`"),
+    ("frames", "Which frames the call gets, below (required, here or in `defaults`: every model step gets frames)"),
+    ("group", "`video`: one call gets a video's rows together, and answers every one"),
+    ("max_rows", f"With `group: video`: the most rows in one call (default {S.DEFAULT_MAX_ROWS}); more rows make more calls"),
+])}
+
+## What is sent
+
+1. The system prompt (`system`, or the engine's default, below).
+2. The prompt file with its `{{step.field}}` places filled in.
+3. A line with the row's time span.
+4. Fields in `read` the prompt did not use, as JSON.
+5. The frames, and the output schema as the required answer format.
+
+With `group: video` the prompt is followed by the listing of the call's rows
+(`row_id`, times, the `read` fields), and the answer must be
+`{{"rows": [...]}}` with one entry per `row_id`.
+
+The engine's default system prompt:
+
+> {S.DEFAULT_SYSTEM}
+
+## Frames
+
+{_table([
+    ("fps", "Frames a second of the row's window (required, here or in `defaults`; at most 8)"),
+    ("before, after", "Seconds added before the row's start and after its end: `8` or `8s` (default 0)"),
+    ("max_side", "The longer side of each frame in pixels (default: the frame's own size)"),
+    ("max", S._FRAMES["properties"]["max"]["description"]),
+])}
+
+The window is the row's span plus `before` and `after`. The number taken is
+the window's seconds times `fps`, and at most `max`, spread evenly. A model
+that accepts fewer images or bytes in one request gets fewer, thinned evenly,
+and the prompt then says so. A call's record shows the times taken and the
+times sent.
+
+## Call settings
+
+Per step, or in `defaults`. All are part of the step's hash.
+
+{_table(_call_rows(), ("Setting", ""))}
+
+`params` may not set `model`, `messages`, `max_tokens`, `stream`, `tools` or
+`response_format`. Saving a manifest returns, for each model step, the values
+its calls will use with defaults filled in.
+
+## The answer
+
+The first JSON object in the answer counts; it may sit inside a code fence or
+after a `<think>` block. It is checked against `output`. Checks are recorded
+per call: `json`, `schema`, and for a group call `row_present` and
+`row_schema` per row. An answer that fails a check fails its row (kind
+`bad_answer`); with `repair: true` the model is asked once more first.
+"""
+
+
+def _agent_steps() -> str:
+    return f"""\
+# Agent steps
+
+An agent step runs one session of the engine's video agent per row: the tool
+loop that searches the video, pulls clips and frames, and answers after
+several turns. A model step, by comparison, is one call with one set of frames.
+
+{_table([
+    ("prompt", "A prompt file (required). `{step.field}` is filled in from the row; the field must be in `read`"),
+    ("model", "The agent's model. Without it, the engine's agent model. `defaults.model` is not used here"),
+    ("system", "A file with instructions for the task, added to the agent's own (default: none)"),
+    *[(key, prop["description"]) for key, prop in S._AGENT.items()],
+])}
+
+An agent step takes no `frames`, `group`, `max_tokens`, `thinking`,
+`temperature`, `params` or `repair`: the agent chooses what to look at.
+
+## What is sent
+
+The session is opened on the row's video. Its one message is the prompt file
+with its places filled in, a line with the row's time span, the `read` fields
+the prompt did not use, and the output schema as the required answer format.
+The agent can look anywhere in the video; the time span is told to it, not
+enforced.
+
+## What it costs and what limits it
+
+- A row costs every model request of its session. One row can cost many times
+  a model step's row. Try one row (`call: true` on the probe) before a run.
+- `max_turns` and `timeout` end a session; the engine's own caps per run
+  (tool calls, input tokens, seconds) apply too, whichever comes first.
+- Each session takes a run slot on the engine, like a person's session. When
+  none is free the video stops with `rate_limit` and is taken again later.
+- A run needs a budget and a price for the model. Prices are set on the
+  server by the operator, never in a manifest.
+
+## The record of a row
+
+The row's call record has `request.kind: "agent"` and, in `response`:
+`session_id`, `finish_reason` (how the session ended: `end_turn`,
+`max_turns`, a cap, `error`), `usage` (the session's tokens and cost),
+`model`, `model_requests`, `tool_calls`, `answer`, `seconds`, and `trace`:
+what the agent did in order (`thinking`, `tool_use` with its input,
+`tool_result`, `error`), each text kept to {MAX_TRACE_TEXT} characters and
+the list to {MAX_TRACE_LEN} entries (`trace_cut` says when it was longer).
+
+## How a row fails
+
+- `bad_answer`: an answer came and is not JSON or breaks `output`.
+- `no_answer`: the session ended without an answer; `finish_reason` says how.
+- `server`, `timeout`: the session ended with an error, or did not end in
+  time. These are tried again within the run, as for model steps.
+
+## The hash
+
+The prompt's contents, `model`, `system` and `max_turns` are in the step's
+hash. `timeout` and `at_once` are not: they change how rows are run, not what
+is asked. A step without `model` keeps its hash when the engine's agent model
+changes; the record of each row says which model answered.
+"""
+
+
+def _code_steps() -> str:
+    return f"""\
+# Code steps
+
+A code step runs one Python function over rows. It calls no model and costs
+nothing.
+
+{_table([
+    ("entry", "`<file>.py:<function>`, e.g. `steps/logic.py:status` (required). The function must be defined at the top level of the file"),
+    ("rows_per_call", f"Rows handed to one call of the function (default {S.DEFAULT_ROWS_PER_CALL})"),
+    ("limits", f"`seconds` (default {S.DEFAULT_CODE_SECONDS}, at most 600) and `memory_mb` (default {S.DEFAULT_CODE_MEMORY_MB}) for one call"),
+])}
+
+```python
+def status(rows: list[dict]) -> list[dict]:
+    # each row: {{"row_id": ..., "check.status": ..., "source.text": ...}}
+    #   "row_id" plus the fields in `read`, under their full names.
+    #   A field from a step that did not run on that row is absent.
+    # return one dict per row to keep: {{"row_id": ..., <output fields>}}
+    #   A row left out is dropped. Each returned row is checked against `output`.
+```
+
+- The function runs in a separate Python process with the standard library, no
+  network keys, no database address, and the time limit.
+- It can import other `.py` files from the same top folder of the manifest.
+- It cannot take frames, and it cannot add rows: every returned `row_id` must
+  be one it was given.
+- If it raises, or runs past the time limit, it is called once more. Then every
+  row of that call fails with kind `code_error` or `code_timeout`.
+- An answer that is not a list of rows fails every row of the call with
+  `code_bad_output`. One returned row that breaks `output` fails that row with
+  `bad_answer`.
+"""
+
+
+def _runs() -> str:
+    return f"""\
+# Runs: what happens when a manifest runs
+
+- **A video at a time.** Each item of a run is one video. It goes through
+  every step in order.
+- **Trial and full.** A `trial` run keeps its rows for reading and publishes
+  nothing. A `full` run also writes the layers of steps with `publish`.
+- **Reuse.** Results are kept per step hash and row. A later run, of this
+  version or another, skips every row a step with the same hash already
+  answered, at no cost. A full run after a trial pays only for what the trial
+  did not cover.
+- **Budget.** A run with model or agent steps needs a budget and a price for every
+  model. At the budget it pauses; calls in flight can take it slightly over.
+- **Failed rows stay failed rows.** A row whose call or code failed is
+  recorded with its kind and message. Every later step that takes rows from
+  that step, reads it or depends on it records nothing for that row (it
+  waits); a `group: video` step waits for the whole video.
+- **What is tried again in the same run.** Only rows that got no answer:
+  kinds `rate_limit`, `timeout`, `server`, `error`, `code_timeout`, up to the
+  run's `max_attempts` (default 3). A row whose answer came and failed a
+  check is left as it is.
+- **How a video ends.** `done` when no row failed. `rows_failed` when some row
+  still has no answer after every attempt. `rows_rejected` when every failure
+  is an answer or code that did not pass a check. A new run, or a retry of the
+  run, runs every failed row once more whatever its kind.
+- **Publishing.** When a video of a full run is done, the rows of a step with
+  `publish` replace that video's rows in the named layer. The annotation's
+  text is the output's `text`, `line`, `label` or `caption` field; the whole
+  output is its data. While any of that step's rows waits on a failed row, the
+  video's published layer is left as it was.
+- **Call records.** Every model call and every agent session is recorded: what was sent, what came
+  back as it came (finish reason, token usage, answer, thinking, seconds) and
+  the checks run on it. Prompts are kept to 60,000 characters, answers and
+  thinking to 20,000.
+- **Trying one step.** One step can be run for one row of one video without a
+  run, from saved or unsaved files. It uses the rows earlier steps have
+  recorded for that video, and records nothing. With a `video` or `windows`
+  source the first step needs no earlier rows.
+"""
+
+
+def _examples() -> str:
+    parts = ["# Example manifests",
+             "Each is complete and passes the checks as it is. Before a run, replace `MODEL_ID` with a "
+             "real model, and in `layer-check` the layer with one the dataset has."]
+    for name, ex in EXAMPLES.items():
+        parts.append(f"## {name}\n\n{ex['about']}\n\n{_files_text(ex['files'])}")
+    return "\n\n".join(parts) + "\n"
+
+
+TOPICS: dict[str, tuple[str, str, Callable[[], str]]] = {
+    "manifest": ("The manifest format", "The files, every field of manifest.yaml and of a step, filters, hashes.",
+                 _manifest),
+    "sources": ("Sources", "Where rows come from: a layer, each video, or fixed windows. The fields each gives.",
+                _sources),
+    "model_steps": ("Model steps", "What a call is made of, frames, every call setting and its default, the checks.",
+                    _model_steps),
+    "agent_steps": ("Agent steps", "One session of the video agent per row: settings, cost, limits, the "
+                                   "record of what it did, how it fails.", _agent_steps),
+    "code_steps": ("Code steps", "The function's contract, its limits, how it fails.", _code_steps),
+    "runs": ("Runs", "Trial and full runs, reuse, what is retried, how a video ends, publishing.", _runs),
+    "examples": ("Example manifests", "Four complete manifests: one record per video (by a model, and by the "
+                                      "agent), records per window, a check over an existing layer.", _examples),
+}
+
+
+def list_topics() -> list[dict[str, str]]:
+    return [{"topic": k, "title": title, "about": about} for k, (title, about, _) in TOPICS.items()]
+
+
+def read_topic(topic: str) -> dict[str, str]:
+    title, about, render = TOPICS[topic]
+    return {"topic": topic, "title": title, "about": about, "text": render()}
+
+
+_MODEL_KEYS = {"model", "prompt", "frames", "group", "max_rows", "system", *S._CALL}
+_CODE_KEYS = {"entry", "rows_per_call", "limits"}
+_AGENT_KEYS = set(S._AGENT)
+
+
+def topic_for(where: str) -> str:
+    """The topic that covers the part of a manifest a problem is in."""
+    if where.startswith("source"):
+        return "sources"
+    if where.endswith(".py") or where == "environment":
+        return "code_steps"
+    key = where.split(".")[2].split("[")[0] if where.startswith("steps.") and where.count(".") >= 2 else ""
+    if key in _CODE_KEYS:
+        return "code_steps"
+    if key in _AGENT_KEYS:
+        return "agent_steps"
+    if key in _MODEL_KEYS or where.startswith("defaults") or where.endswith(".md"):
+        return "model_steps"
+    return "manifest"

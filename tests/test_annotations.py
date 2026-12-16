@@ -153,6 +153,43 @@ class TestRoutes(Base):
         self.assertEqual(c.delete("/v1/files/vid_a/annotations/notes").json()["annotations"], 2)
         self.assertEqual(c.get("/v1/files/vid_a/annotations").json()["data"], [])
 
+    def test_details_say_what_each_layer_holds(self):
+        c = self.client
+        store = c.app.state.store
+
+        async def find_files(collection_id=None, limit=100):
+            return [r for r in store.rows.values() if r.get("collection_id") == collection_id]
+        store.find_files = find_files
+        store.rows["vid_o"].update(duration=40.0, filename="o.mp4", metadata={"camera": "top"})
+        c.put("/v1/files/vid_o/annotations/steps", json={"source": {"origin": "dataset"}, "annotations": [
+            {"start": 2, "end": 9, "text": "opens the drawer", "data": {"tool": "hand", "score": 0.9}},
+            {"start": 12, "end": 20, "text": "x" * 500, "data": {"tool": None}}]})
+        c.put("/v1/files/vid_o/annotations/tags", json={"annotations": [{"data": {"room": "kitchen"}}]})
+
+        got = c.get("/v1/collections/col_open/details", headers=PUBLIC).json()
+        self.assertEqual((got["type"], got["collection"]["name"]), ("dataset_details", "open"))
+        self.assertEqual(got["video_lengths_s"], {"known": 1, "shortest": 40.0, "median": 40.0, "longest": 40.0})
+        self.assertEqual(got["metadata"]["camera"]["values"], [{"value": "top", "count": 1}])
+        steps, tags = got["layers"]
+        self.assertEqual((steps["layer"], steps["annotations"], steps["videos"], steps["kinds"], steps["with_text"]),
+                         ("steps", 2, 1, {"span": 2}, 2))
+        self.assertEqual(steps["fields"], [
+            {"name": "score", "types": ["number"], "rows": 1, "example": 0.9},
+            {"name": "tool", "types": ["string", "null"], "rows": 2, "example": "hand"}])
+        self.assertEqual(steps["written_by"], {"origin": "dataset"})
+        self.assertEqual((steps["sample"]["start"], steps["sample"]["end"], steps["sample"]["text"]),
+                         (2.0, 9.0, "opens the drawer"))
+        self.assertEqual((tags["kinds"], tags["with_text"], tags["sample"]["data"]),
+                         ({"video": 1}, 0, {"room": "kitchen"}))
+
+        one = c.get("/v1/files/vid_o/details", headers=PUBLIC).json()
+        self.assertEqual((one["video"]["filename"], one["video"]["duration_s"]), ("o.mp4", 40.0))
+        self.assertEqual([la["layer"] for la in one["layers"]], ["steps", "tags"])
+        # A private collection and its videos are not there for the public scope.
+        self.assertEqual(c.get("/v1/collections/col_t/details", headers=PUBLIC).status_code, 404)
+        self.assertEqual(c.get("/v1/files/vid_a/details", headers=PUBLIC).status_code, 404)
+        self.assertEqual(c.get("/v1/files/vid_a/details").json()["layers"], [])
+
     def test_bad_requests(self):
         c = self.client
         self.assertEqual(c.put("/v1/files/vid_missing/annotations/l", json={"annotations": []}).status_code, 404)
