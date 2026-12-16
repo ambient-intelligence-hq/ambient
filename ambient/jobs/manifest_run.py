@@ -309,8 +309,6 @@ class _VideoRun:
         that provider's limits. `required`: no relay means the video waits."""
         if not self.relay_id:
             return
-        if any(st.uses == "agent" for st in self.m.steps):
-            raise ItemError("rejected", "agent steps cannot run through a relay yet")
         details = await self.s.relay(self.relay_id) if self.s.relay is not None else None
         if details is None:
             if required:
@@ -649,6 +647,8 @@ class _VideoRun:
                 raise ModelCallError("unavailable", "this engine cannot run agent steps")
             options = {"system": step.system or None, "model": step.model, "max_turns": step.max_turns,
                        "timeout": step.timeout_seconds}
+            if self.relay_id:
+                options["relay_id"] = self.relay_id
             slots = self._agent_slots.setdefault(step.id, asyncio.Semaphore(step.at_once))
         else:
             options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,

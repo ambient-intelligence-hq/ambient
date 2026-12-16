@@ -416,10 +416,16 @@ class RunTest(ApiCase):
 
     async def test_what_a_relayed_run_may_be(self):
         await self.save("agent-record")
-        r = await self.http.post("/runs", json={"recipe": "agent-record", "items": ["v"], "budget_usd": 0.1,
-                                                "relay_id": self.rid})
+        # An agent step's model must keep every call on the relay: checked at start.
+        with mock.patch.object(relay, "check_session_model", side_effect=ValueError("model 'm' takes no images")):
+            r = await self.http.post("/runs", json={"recipe": "agent-record", "items": ["v"], "budget_usd": 0.1,
+                                                    "relay_id": self.rid})
         self.assertEqual(r.status_code, 400)
-        self.assertIn("agent steps cannot run through a relay yet", r.text)
+        self.assertIn("step record: model 'm' takes no images", r.text)
+        with mock.patch.object(relay, "check_session_model", return_value=None):
+            r = await self.http.post("/runs", json={"recipe": "agent-record", "items": ["v"], "budget_usd": 0.1,
+                                                    "relay_id": self.rid})
+        self.assertEqual(r.status_code, 201, r.text)
         await self.save("video-record")
         r = await self.http.post("/runs", json={"recipe": "video-record", "items": ["v"], "relay_id": self.rid})
         self.assertEqual(r.status_code, 400)                      # a budget is still required
@@ -434,3 +440,217 @@ class RunTest(ApiCase):
         self.assertEqual(direct.status_code, 400)
         self.assertEqual(relayed.status_code, 201, relayed.text)
         self.assertTrue(any("budget counts the cost the provider reports" in w for w in relayed.json()["warnings"]))
+
+
+# --- sessions on a relay ---------------------------------------------------
+
+from ambient import tools as tool_sets  # noqa: E402
+from ambient.config import model_modalities  # noqa: E402
+from ambient.server.sandbox import SandboxLimits, ToolDispatcher  # noqa: E402
+
+
+def _mods(*m):
+    return [model_modalities(x) for x in m]
+
+
+class ToolSetTest(unittest.TestCase):
+    def tools(self, mods, self_analysis):
+        with mock.patch.object(tool_sets, "get_model_modalities", return_value=_mods(*mods)), \
+                mock.patch.object(tool_sets, "self_video_analysis_enabled", return_value=self_analysis):
+            schemas, registry = tool_sets.tools_for("some/model")
+            itself = tool_sets.calls_models_itself("some/model")
+        return [t["function"]["name"] for t in schemas], registry, itself
+
+    def test_a_vision_model_views_clips_itself_and_no_tool_calls_a_model(self):
+        names, registry, itself = self.tools(["text", "image", "video"], True)
+        self.assertIn("focus_clip", names)
+        self.assertIn("grab_frames", names)
+        self.assertNotIn("search_clip", names)
+        self.assertIs(registry["focus_clip"], tool_sets.self_focus_clip)
+        self.assertFalse(itself)
+        self.assertEqual(set(names) - {"upload_artifact", "bash"}, set(registry) - {"upload_artifact", "bash"})
+
+    def test_a_text_model_gets_tools_that_call_the_servers_model(self):
+        names, registry, itself = self.tools(["text"], False)
+        self.assertIn("search_clip", names)
+        self.assertIn("annotate_frames", names)
+        self.assertIs(registry["focus_clip"], tool_sets.focus_clip)
+        self.assertTrue(itself)
+
+    def test_relayed_sessions_refuse_models_whose_tools_call_a_model(self):
+        with mock.patch("ambient.config.get_model_modalities", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "not one this engine knows"):
+                relay.check_session_model("nobody/model")
+        with mock.patch("ambient.config.get_model_modalities", return_value=_mods("text")):
+            with self.assertRaisesRegex(ValueError, "takes no images or video"):
+                relay.check_session_model("text/model")
+        with mock.patch("ambient.config.get_model_modalities", return_value=_mods("text", "image")), \
+                mock.patch.object(tool_sets, "calls_models_itself", return_value=True):
+            with self.assertRaisesRegex(ValueError, "DISABLE_SELF_VIDEO_ANALYSIS_TOOL"):
+                relay.check_session_model("vision/model")
+        with mock.patch("ambient.config.get_model_modalities", return_value=_mods("text", "image")), \
+                mock.patch.object(tool_sets, "calls_models_itself", return_value=False), \
+                mock.patch.object(settings, "inline_clips", True):
+            with self.assertRaisesRegex(ValueError, "INLINE_CLIPS"):
+                relay.check_session_model("vision/model")
+        with mock.patch("ambient.config.get_model_modalities", return_value=_mods("text", "image")), \
+                mock.patch.object(tool_sets, "calls_models_itself", return_value=False), \
+                mock.patch.object(settings, "inline_clips", False):
+            relay.check_session_model("vision/model")
+
+
+class DispatcherTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_the_tools_a_session_was_offered_run(self):
+        ran = []
+
+        async def focus(**kw):
+            ran.append(kw)
+            return "seen", []
+        d = ToolDispatcher(video_id="vid_a", registry={"focus_clip": focus})
+        events = [e async for e in d.call_tool("t1", "search_clip", {"query": "x", "start_time": 0, "end_time": 5})]
+        self.assertEqual((events[-1].type, events[-1].data["code"]), ("failed", "unknown_tool"))
+        self.assertEqual(ran, [])
+
+
+class SessionRecordTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        from tests.test_sdk_compat import _FakeAgentStore, _FakeRequest
+        from ambient.server.routes import managed_agents as ma
+        self.ma = ma
+        self.store = _FakeAgentStore()
+        self.agent = await ma.create_agent(_FakeRequest(self.store), {
+            "name": "n", "model": "server/model", "base_url": None})
+        rec = self.store.agents[self.agent["id"]]
+        rec["api_key"] = "sk-agents-own-key"
+
+    async def session(self, **meta):
+        return await self.ma.build_session_record(
+            {"agent": self.agent["id"], "metadata": {"video_id": "vid_x", **meta}}, self.store)
+
+    async def test_a_relayed_session_runs_on_the_users_model_and_no_server_key(self):
+        with mock.patch.object(relay, "check_session_model", return_value=None) as checked:
+            rec = await self.session(relay_id="user-1", model="qwen/qwen3-vl-32b-instruct")
+        checked.assert_called_once_with("qwen/qwen3-vl-32b-instruct")
+        self.assertEqual((rec["model"], rec["relay_id"]), ("qwen/qwen3-vl-32b-instruct", "user-1"))
+        self.assertIsNone(rec["api_key"])
+        self.assertIsNone(rec["base_url"])
+        with mock.patch.object(relay, "check_session_model", return_value=None):
+            rec = await self.session(relay_id="user-1")
+        self.assertEqual(rec["model"], "server/model")            # the agent's, when none is chosen
+
+    async def test_what_a_relayed_session_may_not_be(self):
+        from ambient.server.errors import APIError
+        with mock.patch.object(relay, "check_session_model", side_effect=ValueError("takes no images or video")):
+            with self.assertRaises(APIError) as ctx:
+                await self.session(relay_id="user-1", model="text/model")
+        self.assertIn("takes no images", str(ctx.exception.detail))
+        for meta in ({"model": "a/b"}, {"relay_id": "has space"}, {"relay_id": "u", "model": ""}):
+            with mock.patch.object(relay, "check_session_model", return_value=None):
+                with self.assertRaises(APIError, msg=meta):
+                    await self.session(**meta)
+        rec = await self.session()
+        self.assertIsNone(rec["relay_id"])
+        self.assertEqual(rec["api_key"], "sk-agents-own-key")
+
+
+class RunnerTest(RedisCase):
+    def runner(self, relay_id):
+        from ambient.server.runner import SessionRunner
+        from tests.test_run_budget import _Store
+
+        broker = SimpleNamespace(redis=self.redis, renew=mock.AsyncMock(), release=mock.AsyncMock())
+        r = SessionRunner(session_id="ses_relay", video_id="vid_test", model="m", max_turns_per_run=5,
+                          backend="inprocess", limits=SandboxLimits(), store=_Store(), broker=broker,
+                          relay_id=relay_id, api_key="sk-agents-own-key")
+        self.events: list = []
+
+        async def emit(t, p):
+            self.events.append((t, p))
+        r._emit = emit
+        return r
+
+    async def test_a_turn_goes_through_the_relay_without_any_key(self):
+        await self.connect(provider_base_url="https://openrouter.ai/api/v1")
+        got = self.fake_relay(lambda req: {"status": 200, "body": _answer("done")})
+        r = self.runner(self.rid)
+        with mock.patch.object(settings, "agent_api_key", "sk-server-agent-key"), \
+                mock.patch.object(settings, "llm_api_key", "sk-server-key"):
+            chunks = await r._stream_turn("run_1", 1, "m", [{"role": "user", "content": "hi"}])
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("sk-", json.dumps(got[0]))
+        msg, *_ = llm_client.assemble_assistant_message(chunks)
+        self.assertEqual(msg["content"][0]["text"], "done")
+
+    async def test_relayed_spend_is_not_added_to_the_servers_day(self):
+        r = self.runner(self.rid)
+        r._spend_pending = 0.5
+        with mock.patch.object(spend, "add", new=mock.AsyncMock()) as add, \
+                mock.patch.object(settings, "track_usage", False):
+            await r._persist_usage()
+        add.assert_not_called()
+
+    async def test_a_relayed_run_needs_its_relay_and_says_so(self):
+        from ambient.server.runner import _error_code
+        r = self.runner(self.rid)
+        with self.assertRaises(relay.NeedsRelay):
+            await r.submit_user_message("what happens?")
+        self.assertEqual(_error_code(relay.NeedsRelay("x")), "needs_relay")
+        self.assertEqual(_error_code(relay.RelayRefused("cap")), "relay_refused")
+        self.assertEqual(_error_code(RuntimeError("HTTP 500")), "llm_error")
+        await self.connect(provider_base_url="https://openrouter.ai/api/v1")
+        with mock.patch.object(r, "_run_until_done", new=mock.AsyncMock()), \
+                mock.patch.object(r, "_build_seed_text", new=mock.AsyncMock(return_value="seed")):
+            await r.submit_user_message("what happens?")
+        self.assertEqual(r._agent_base_url(), "https://openrouter.ai/api/v1")
+
+    def test_a_relayed_session_never_makes_a_description(self):
+        r = self.runner("user-1")
+        r._maybe_start_description()
+        self.assertIsNone(r._description_task)
+
+
+class AgentStepTest(unittest.IsolatedAsyncioTestCase):
+    """An agent step's session on the run's relay (the engine faked over HTTP)."""
+
+    async def test_the_session_is_opened_on_the_relay_and_its_errors_keep_their_kind(self):
+        from ambient.jobs.manifest_services import build_services
+
+        opened: list[dict] = []
+        outcome = {"code": "needs_relay"}
+
+        def handle(req: httpx.Request) -> httpx.Response:
+            path = req.url.path
+            if path.endswith("/agents"):
+                return httpx.Response(200, json={"id": "agt_1"})
+            if path.endswith("/sessions"):
+                opened.append(json.loads(req.content))
+                return httpx.Response(201, json={"id": "ses_1"})
+            if path.endswith("/events") and req.method == "POST":
+                return httpx.Response(200, json={"seq": 1})
+            return httpx.Response(200, json={"last_seq": 2, "data": [
+                {"type": "session.error", "error": {"code": outcome["code"], "message": "gone"}},
+                {"type": "session.status_idle", "stop_reason": "error", "usage": {}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://engine/v1")
+        svc = build_services(None, None, None, None, engine=lambda: client)
+        with self.assertRaises(ModelCallError) as ctx:
+            await svc.agent("vid_a", "Make a record", {"type": "object"}, {"relay_id": "user-1", "max_turns": 5})
+        self.assertEqual(ctx.exception.kind, "needs_relay")
+        self.assertEqual(opened[0]["metadata"]["relay_id"], "user-1")
+        outcome["code"] = "relay_refused"
+        with self.assertRaises(ModelCallError) as ctx:
+            await svc.agent("vid_a", "Make a record", {"type": "object"}, {"relay_id": "user-1"})
+        self.assertEqual(ctx.exception.kind, "relay_refused")
+        outcome["code"] = None
+        with self.assertRaises(ModelCallError) as ctx:
+            await svc.agent("vid_a", "Make a record", {"type": "object"}, {})
+        self.assertEqual(ctx.exception.kind, "server")
+        self.assertNotIn("relay_id", opened[-1]["metadata"])
+        await client.aclose()
+
+    async def test_no_relay_when_opening_is_needs_relay(self):
+        from ambient.jobs.engine import _raise_for
+        resp = httpx.Response(503, json={"detail": {"error": {"code": "needs_relay", "message": "no relay"}}})
+        with self.assertRaises(ItemError) as ctx:
+            _raise_for(resp, "sending the prompt")
+        self.assertEqual(ctx.exception.kind, "needs_relay")

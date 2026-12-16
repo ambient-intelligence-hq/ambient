@@ -169,8 +169,8 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     """Start a run. Body: `recipe` (and optional `version`), one of `sample` / `collection_id` / `items`,
     and `kind`, `concurrency`, `budget_usd`, `max_attempts`, `reuse`, `relay_id`.
 
-    `relay_id` sends the run's model calls through that relay, on its user's
-    key (/v1/relay): manifests with model steps only, for now. The run then
+    `relay_id` sends the run's model calls, agent steps' sessions included,
+    through that relay, on its user's key (/v1/relay): manifests only. The run
     pauses (`needs_relay`) while no relay is connected and resumes by itself."""
     store = _jobs(request)
     rec = await store.get_recipe(_name(body.get("recipe"), "recipe"), body.get("version"))
@@ -217,8 +217,13 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         if models and budget <= 0:
             raise bad_request("budget_usd is required for a manifest with model or agent steps; "
                               "the run pauses when it is reached")
-        if relay_id and any(st.uses == "agent" for st in manifest.steps):
-            raise bad_request("agent steps cannot run through a relay yet; this manifest has one")
+        if relay_id:
+            for st in manifest.steps:
+                if st.uses == "agent":
+                    try:
+                        relays.check_session_model(st.model or settings.agent_model)
+                    except ValueError as exc:
+                        raise bad_request(f"step {st.id}: {exc}")
         unpriced = [m for m in models if not pricing.is_priced(m)]
         if unpriced and relay_id:
             # The budget protects the user's money here, not the server's, and

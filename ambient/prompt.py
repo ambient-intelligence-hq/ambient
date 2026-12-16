@@ -2,11 +2,14 @@ from ambient.config import settings, self_video_analysis_enabled
 from ambient.untrusted import FRAMES_NOTICE, NOTICE
 
 
-def get_system_prompt(model_modalities: list[str]) -> str:
+def get_system_prompt(model_modalities: list[str], model: str | None = None) -> str:
+    """The agent's system prompt. `model`: the session's model, so the tools it
+    describes are the ones that model gets (ambient.tools.tools_for); omitted,
+    the engine's agent model."""
 
 
     escalation_ladder = ""
-    if self_video_analysis_enabled():
+    if self_video_analysis_enabled(model):
         tool_prompt = """
     ## Tools
 
@@ -49,7 +52,7 @@ you rely on them.
 path (e.g. a screenshot/chart/frame you saved via the bash tool). For frames of
 the video itself use grab_frames instead.
         """
-        search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled() else ""
+        search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled(model) else ""
         escalation_ladder += (f"Escalation ladder: overview {search_clip_prompt} → focus_clip (understand) → grab_frames (verify at frame level) / draw_bounding_box or draw_point . Only descend as far as the question actually requires."
 "Important: For tasks, that require you to predict point coordinates / bounding boxes. Use the grab_frames tool to grab the required frame(s) and"
 "then use the draw_bounding_box / draw_point tool to draw the bounding box or coordinate on the frame "
@@ -62,7 +65,7 @@ bounding box for ONE described UI element / object in a short span (≤ 5
 seconds). Use this when your answer requires coordinates and you cannot inspect
 frames yourself.
         """
-        search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled() else ""
+        search_clip_prompt = "→ search_clip (locate)" if not self_video_analysis_enabled(model) else ""
         escalation_ladder += (f"Escalation ladder: overview {search_clip_prompt} → focus_clip (understand) → annotate_frames (only if the answer requires coordinates). Only descend as far as the question actually requires.")
     
     other_videos_prompt = """
@@ -115,7 +118,7 @@ in the SAME turn: they run in parallel instead of one step each.
     tool_prompt = (f"{tool_prompt}\n{escalation_ladder}\n{other_videos_prompt}\n{artifact_prompt}"
                    f"\n{bash_prompt}\n{media_budget_prompt}")
 
-    if self_video_analysis_enabled():
+    if self_video_analysis_enabled(model):
         given_prompt = """## What you are given
 - A `video_id` and the user's question.
 - The video itself, attached at the start of the conversation: either as a video,

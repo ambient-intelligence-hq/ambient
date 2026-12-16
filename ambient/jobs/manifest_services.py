@@ -251,6 +251,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                                 "thinking": None, "model": None, "model_requests": 0, "tool_calls": 0,
                                 "trace": [], "trace_cut": False, "checks": []}
 
+        codes: set[str] = set()      # error codes the session reported
+
         def note(entry: dict[str, Any]) -> None:
             if len(call["trace"]) < MAX_TRACE_ENTRIES:
                 call["trace"].append(entry)
@@ -268,9 +270,12 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     resp = await client.post("/agents", json=body)
                     _raise_for(resp, "creating the agent")
                     agent_ids[key] = resp.json()["id"]
-            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": {
-                "video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
-                "max_seconds_per_run": int(limit)}})
+            meta = {"video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
+                    "max_seconds_per_run": int(limit)}
+            if options.get("relay_id"):
+                # The session's model calls go through the run's relay, on its user's key.
+                meta["relay_id"] = options["relay_id"]
+            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta})
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]
             send = {"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}],
@@ -299,7 +304,10 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     elif kind == "agent.tool_result":
                         note({"type": "tool_result", "is_error": bool(ev.get("is_error")), "text": _cut(words)})
                     elif kind == "session.error":
-                        note({"type": "error", "text": _cut(str((ev.get("error") or {}).get("message") or ""))})
+                        err = ev.get("error") or {}
+                        if err.get("code"):
+                            codes.add(err["code"])
+                        note({"type": "error", "text": _cut(str(err.get("message") or ""))})
                     elif kind == "span.model_request_end":
                         call["model_requests"] += 1
                         call["model"] = ev.get("model") or call["model"]
@@ -330,6 +338,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         call["seconds"] = round(time.monotonic() - began, 2)
         errors = "; ".join(e["text"] for e in call["trace"] if e["type"] == "error")
         if call["finish_reason"] == "error":
+            # The relay went away, or declined a call: kinds the run reacts to.
+            if "needs_relay" in codes:
+                raise fail("needs_relay", f"the relay went away during the session: {errors}", cost)
+            if "relay_refused" in codes:
+                raise fail("relay_refused", f"the relay refused a call: {errors}", cost)
             raise fail("server", f"the session ended with an error: {errors or 'no message'}", cost)
         if not call["answer"]:
             raise fail("no_answer", f"the session ended ({call['finish_reason']}) without an answer", cost)

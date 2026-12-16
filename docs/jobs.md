@@ -121,8 +121,28 @@ How such a run differs:
 - **Refusals**: a relay may refuse a call (its own spend cap, a model it does
   not allow). The row fails as `relay_refused` with the relay's reason and is
   not tried again in that run.
-- **Not yet**: agent steps (a run with one is refused), and runs other than
-  manifests.
+- **Agent steps** open their sessions on the same relay (below). Each agent
+  step's model is checked when the run starts.
+- **Not yet**: runs other than manifests.
+
+Sessions take the relay the same way: `metadata.relay_id` on
+`POST /v1/sessions`, and optionally `metadata.model` for the model the user
+chose (else the agent's; `metadata.model` is refused without a relay). Every
+model call of the session goes through the relay: the agent loop, the final
+answer and fast mode. No video description is made for it. The agent's own
+`base_url` and key are not used. The model must be one the engine knows
+(models file or the OpenRouter catalog) that takes images or video, so the
+agent views clips itself and no tool calls a model of its own; and clips must
+go as links (`INLINE_CLIPS` off). Otherwise the session is refused. Sending a
+message while no relay is connected answers 503 `needs_relay`. A turn whose
+relay went away ends with a `session.error` of code `needs_relay` (or
+`relay_refused`). As for runs, the daily cap does not apply and the cost is
+not added to today's spend; run slots and per-run caps still do.
+
+Every session's tools and prompt now follow its own model
+(`ambient.tools.tools_for`), not only `AGENT_MODEL`'s, and only the tools it
+was offered run: a tool call naming any other is refused. A model the engine
+knows nothing about keeps `AGENT_MODEL`'s set, as before.
 
 `integrations/key_relay.py` is a minimal relay for development: the key from
 `RELAY_PROVIDER_API_KEY`, a spend cap, an allowed-model list and a local log

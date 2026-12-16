@@ -58,6 +58,8 @@ def _raise_for(resp: httpx.Response, what: str) -> None:
         raise ItemError("spend_cap", text)
     if code == "paused":
         raise ItemError("engine_paused", text)
+    if code == "needs_relay":
+        raise ItemError("needs_relay", text)
     if resp.status_code == 429:
         raise ItemError("rate_limit", f"{what}: {text}")
     if resp.status_code == 404:

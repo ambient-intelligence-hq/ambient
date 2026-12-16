@@ -252,6 +252,28 @@ async def answer(broker: Any, relay_id: str, request_id: str, payload: dict[str,
     await r.expire(_ans(request_id), ANSWER_SECONDS)
 
 
+def check_session_model(model: str) -> None:
+    """Raises ValueError unless an agent session on `model` can make every model
+    call through a relay. With a model that takes images or video the agent
+    views clips itself; with any other, its tools would ask the server's vision
+    model, on the server's key."""
+    from ambient.config import get_model_modalities, model_modalities, settings
+    from ambient.tools import calls_models_itself
+
+    mods = get_model_modalities(model)
+    if not mods:
+        raise ValueError(f"model {model!r} is not one this engine knows (ambient/artifacts/models.json "
+                         "or the OpenRouter catalog), so it cannot say which tools it can use")
+    if model_modalities.IMAGE not in mods and model_modalities.VIDEO not in mods:
+        raise ValueError(f"model {model!r} takes no images or video; a session on a relay needs one that does")
+    if calls_models_itself(model):
+        raise ValueError("on this engine the agent's tools would call the server's vision model "
+                         "(DISABLE_SELF_VIDEO_ANALYSIS_TOOL is set), so sessions cannot run on a relay")
+    if settings.inline_clips:
+        raise ValueError("this engine sends clips inline (INLINE_CLIPS), which would send megabytes through "
+                         "the relay on every turn; sessions on a relay need clips sent as links")
+
+
 class Channel:
     """A relay to send model calls through: the broker and the relay's id."""
 
