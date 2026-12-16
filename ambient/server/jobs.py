@@ -35,6 +35,7 @@ class JobService:
         self._client: Optional[httpx.AsyncClient] = None
         self._loop_task: Optional[asyncio.Task] = None
         self._runs: dict[str, asyncio.Task] = {}
+        self._manifests: Any = None     # one ManifestExecutor per process, made on first use
 
     async def start(self) -> None:
         await self.store.connect()
@@ -57,6 +58,18 @@ class JobService:
                 transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
                 base_url="http://engine/v1", timeout=60.0, headers={"x-api-key": settings.api_key})
         return self._client
+
+    def _manifest_executor(self) -> Any:
+        """Manifest runs call models directly (not through sessions), so they
+        take no run slot; the daily spend cap and the pause switch still apply
+        to every call."""
+        if self._manifests is None:
+            from ambient.jobs.manifest_run import ManifestExecutor
+            from ambient.jobs.manifest_services import build_services
+            state = self.app.state
+            self._manifests = ManifestExecutor(build_services(
+                getattr(state, "store", None), getattr(state, "index", None), self.broker, self.store))
+        return self._manifests
 
     async def may_claim(self) -> bool:
         """False while taking another run slot would leave too few for people."""
@@ -94,7 +107,10 @@ class JobService:
             recipe = await self.store.get_recipe(run["recipe_name"], run["recipe_version"])
             spec = (recipe or {}).get("spec") or {}
             on_engine = spec.get("executor") == "engine"
-            executor = EngineExecutor(self._engine()) if on_engine else build_executor(spec)
+            if spec.get("executor") == "manifest":
+                executor = self._manifest_executor()
+            else:
+                executor = EngineExecutor(self._engine()) if on_engine else build_executor(spec)
             await work(self.store, run["id"], executor=executor, gate=self.may_claim if on_engine else None)
         except asyncio.CancelledError:
             raise

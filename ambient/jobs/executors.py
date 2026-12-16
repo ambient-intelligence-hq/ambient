@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 # Kinds worth another attempt; anything else fails the item at once.
-RETRYABLE = {"rate_limit", "timeout", "server", "error"}
+RETRYABLE = {"rate_limit", "timeout", "server", "error", "rows_failed"}
 # The engine is refusing every run (daily spend cap, or an admin paused it): the
 # item goes back untouched and the whole run pauses with this as its reason.
 HOLD = {"spend_cap", "engine_paused"}
@@ -100,6 +100,9 @@ def build_executor(spec: dict[str, Any]) -> Executor:
     if name == "engine":
         from ambient.jobs.engine import EngineExecutor
         return EngineExecutor()
+    if name == "manifest":
+        raise ValueError("manifest runs need the engine's video index and model access: start the run, "
+                         "and a running engine works on it")
     if name not in EXECUTORS:
         raise ValueError(f"unknown executor {name!r}; known: engine, {', '.join(sorted(EXECUTORS))}")
     return EXECUTORS[name]()

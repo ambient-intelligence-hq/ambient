@@ -18,13 +18,14 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from ambient.config import settings
 from ambient.server import pricing
 from ambient.server.auth import require_api_key
+from ambient.jobs.manifest import ManifestError, load_manifest, recipe_spec
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.scope import require_scope_allows
 
 router = APIRouter(prefix="/v1/jobs", dependencies=[Depends(require_api_key), Depends(require_scope_allows)])
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_EXECUTORS = ("engine", "fake")
+_EXECUTORS = ("engine", "manifest", "fake")
 _MAX_ITEMS = 200_000
 
 
@@ -58,6 +59,15 @@ def _check_spec(spec: Any) -> dict:
             raise bad_request("spec.mode must be 'fast' or 'agent'")
         if spec.get("output_schema") is not None and not isinstance(spec["output_schema"], dict):
             raise bad_request("spec.output_schema must be a JSON schema object")
+    if executor == "manifest":
+        files = spec.get("manifest")
+        if not isinstance(files, dict) or not files:
+            raise bad_request("spec.manifest must be the manifest's files: {path: text}")
+        try:
+            return {**spec, **recipe_spec(files)}
+        except ManifestError as exc:
+            raise APIError(400, "invalid_manifest", f"the manifest has {len(exc.problems)} problem(s)",
+                           {"problems": [{"where": w, "problem": p} for w, p in exc.problems]})
     return {**spec, "executor": executor}
 
 
@@ -185,6 +195,16 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
                 f"model {model!r} has no price, so this run's budget could not count its calls. "
                 "Set MODEL_PRICES on the server, or add spec.price "
                 "({'input_per_mtok': ..., 'output_per_mtok': ...}) to the recipe.")
+    elif spec.get("executor") == "manifest":
+        manifest = load_manifest(spec["manifest"])
+        models = sorted({st.model for st in manifest.steps if st.uses == "model"})
+        if models and budget <= 0:
+            raise bad_request("budget_usd is required for a manifest with model steps; the run pauses when it is reached")
+        unpriced = [m for m in models if not pricing.is_priced(m)]
+        if unpriced:
+            raise bad_request(
+                f"no price for {', '.join(unpriced)}, so this run's budget could not count their calls. "
+                "Set MODEL_PRICES on the server.")
     elif budget <= 0:
         warnings.append("no budget_usd: this run has no spend limit")
     run_id = await store.create_run(

@@ -402,11 +402,8 @@ def load_manifest(files: dict[str, str]) -> Manifest:
                         defined = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
                         if func not in defined:
                             problems.append((f"{at}.entry", f"{path} has no top-level function {func!r}"))
-            if "frames" in raw:              # code steps get frames only when they ask
-                try:
-                    step.frames = frames_of(raw["frames"])
-                except KeyError:
-                    problems.append((f"{at}.frames", "frames need a frame rate (fps), here or in defaults"))
+            if "frames" in raw:
+                problems.append((f"{at}.frames", "code steps cannot take frames yet; use a model step"))
             limits = raw.get("limits") or {}
             step.rows_per_call = raw.get("rows_per_call", DEFAULT_ROWS_PER_CALL)
             step.code_seconds = float(limits.get("seconds", DEFAULT_CODE_SECONDS))
@@ -533,3 +530,12 @@ def _hash_steps(manifest: Manifest) -> None:
             ident["code"] = [t for _, t in _code_files(manifest.files, s.entry_path)]
         s.hash = _sha(_canonical(ident))
         hashes[s.id] = s.hash
+
+
+def recipe_spec(files: dict[str, str]) -> dict[str, Any]:
+    """The recipe spec a manifest is saved as: its files, its hash and a summary
+    of its steps. Raises ManifestError if the manifest has problems."""
+    manifest = load_manifest(files)
+    return {"executor": "manifest", "manifest": manifest.files, "manifest_hash": manifest.hash,
+            "steps": [{"id": st.id, "uses": st.uses, "hash": st.hash, "publish": st.publish}
+                      for st in manifest.steps]}
