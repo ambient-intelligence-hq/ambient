@@ -425,12 +425,10 @@ function StepList({ steps }: { steps: JobStep[] }) {
 }
 
 function ManifestPane({ run }: { run: RunSummary }) {
-  const { data, error } = useSWR<JobRecipe>(
-    jobsPath(`recipes/${encodeURIComponent(run.recipe_name)}`, {
-      version: run.recipe_version,
-    }),
-    { revalidateOnFocus: false }
-  );
+  // Read through the run: with owners, the recipe is in its owner's space.
+  const { data, error } = useSWR<JobRecipe>(jobsPath(`runs/${run.id}/recipe`), {
+    revalidateOnFocus: false,
+  });
   const files = data?.spec.manifest ?? null;
   const names = files ? manifestFiles(files) : [];
   const [picked, setPicked] = useState<string | null>(null);

@@ -1,8 +1,14 @@
 "use client";
 
 import { ArrowRightIcon, XIcon } from "lucide-react";
-import { type MouseEvent, useCallback, useState } from "react";
-import useSWR from "swr";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import useSWRInfinite from "swr/infinite";
 import { Chip, StatusPill, type StatusTone } from "@/components/ds";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -25,6 +31,7 @@ import {
 } from "@/lib/jobs/shape";
 import type {
   ItemsPage,
+  JobItem,
   JobStep,
   RowsPage,
   RunSummary,
@@ -33,8 +40,42 @@ import type {
 import { cn } from "@/lib/utils";
 import { EmptyNote, TH } from "./parts";
 
-const PAGE = 50;
+const ROWS_PAGE = 100;
+const ITEMS_PAGE = 200;
 const POLL_MS = 5000;
+
+// Pages of a list, fetched one after another as "Show more" asks, read again
+// while the run runs, and once more when its state changes (polling has
+// stopped by then, and global mutate does not reach useSWRInfinite keys).
+function usePages<P extends { data: T[]; has_more: boolean }, T>(
+  run: RunSummary,
+  getKey: (index: number, previous: P | null) => string | null
+) {
+  const running = run.status === "running";
+  const pages = useSWRInfinite<P>(getKey, {
+    keepPreviousData: true,
+    refreshInterval: running ? POLL_MS : 0,
+    revalidateAll: running,
+  });
+  const { mutate } = pages;
+  const lastStatus = useRef(run.status);
+  useEffect(() => {
+    if (lastStatus.current !== run.status) {
+      lastStatus.current = run.status;
+      mutate();
+    }
+  }, [mutate, run.status]);
+  const loaded = pages.data ?? [];
+  const last = loaded.at(-1);
+  return {
+    error: pages.error as Error | undefined,
+    hasMore: Boolean(last?.has_more),
+    items: loaded.flatMap((p) => p.data),
+    loading: !pages.data,
+    loadingMore: pages.isValidating && pages.size > loaded.length,
+    more: () => pages.setSize(pages.size + 1),
+  };
+}
 
 type RowState = "all" | "failed" | "ok" | "dropped";
 
@@ -59,34 +100,24 @@ export function RowsPane({
 }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [state, setState] = useState<RowState>("all");
-  const [limit, setLimit] = useState(PAGE);
-  const pickStep = useCallback((value: string) => {
-    setPicked(value);
-    setLimit(PAGE);
-  }, []);
-  const pickState = useCallback((value: string) => {
-    setState(value as RowState);
-    setLimit(PAGE);
-  }, []);
-  const more = useCallback(
-    () => setLimit((n) => Math.min(500, n + PAGE * 2)),
+  const pickStep = useCallback((value: string) => setPicked(value), []);
+  const pickState = useCallback(
+    (value: string) => setState(value as RowState),
     []
   );
   const step = picked ?? (steps ? defaultStep(steps) : null);
   const info = steps?.find((s) => s.id === step);
-  const rows = useSWR<RowsPage>(
-    step
+  // Pages by offset (the engine's next_offset).
+  const rows = usePages<RowsPage, StepRow>(run, (index, previous) =>
+    step && (index === 0 || previous?.has_more)
       ? jobsPath(`runs/${run.id}/rows`, {
-          limit,
+          limit: ROWS_PAGE,
+          offset: previous?.next_offset ?? 0,
           state: state === "all" ? undefined : state,
           step,
           video_id: videoId ?? undefined,
         })
-      : null,
-    {
-      keepPreviousData: true,
-      refreshInterval: run.status === "running" ? POLL_MS : 0,
-    }
+      : null
   );
 
   if (!steps) {
@@ -152,60 +183,57 @@ export function RowsPane({
       </div>
       {rows.error ? (
         <p className="font-ds-mono text-[12px] text-bad">
-          {(rows.error as Error).message}
+          {rows.error.message}
         </p>
-      ) : rows.data ? (
-        rows.data.data.length === 0 ? (
-          <div className="border border-line">
-            <EmptyNote>
-              {state === "all"
-                ? "No rows recorded for this step yet."
-                : `No ${state} rows.`}
-            </EmptyNote>
-          </div>
-        ) : (
-          <>
-            <div className="border border-line">
-              <Table className="min-w-[560px]">
-                <TableHeader>
-                  <TableRow className="border-line hover:bg-transparent">
-                    <TableHead className={TH}>Moment</TableHead>
-                    <TableHead className={TH}>State</TableHead>
-                    <TableHead className={TH}>
-                      Output, or what happened
-                    </TableHead>
-                    <TableHead className={cn(TH, "text-right")}>Cost</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.data.data.map((row) => (
-                    <RowLine
-                      key={row.row_id}
-                      onOpenCall={onOpenCall}
-                      row={row}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted-foreground">
-              <span>
-                Showing {rows.data.data.length.toLocaleString("en-US")}
-                {counts[state] !== undefined && !videoId
-                  ? ` of ${counts[state]?.toLocaleString("en-US")}`
-                  : ""}{" "}
-                rows of step {step}. A failed row shows the facts of its call.
-              </span>
-              {rows.data.has_more && limit < 500 ? (
-                <Button onClick={more} size="xs" variant="outline">
-                  Show more
-                </Button>
-              ) : null}
-            </div>
-          </>
-        )
-      ) : (
+      ) : rows.loading ? (
         <Skeleton className="h-64 rounded-none" />
+      ) : rows.items.length === 0 ? (
+        <div className="border border-line">
+          <EmptyNote>
+            {state === "all"
+              ? "No rows recorded for this step yet."
+              : `No ${state} rows.`}
+          </EmptyNote>
+        </div>
+      ) : (
+        <>
+          <div className="border border-line">
+            <Table className="min-w-[560px]">
+              <TableHeader>
+                <TableRow className="border-line hover:bg-transparent">
+                  <TableHead className={TH}>Moment</TableHead>
+                  <TableHead className={TH}>State</TableHead>
+                  <TableHead className={TH}>Output, or what happened</TableHead>
+                  <TableHead className={cn(TH, "text-right")}>Cost</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.items.map((row) => (
+                  <RowLine key={row.row_id} onOpenCall={onOpenCall} row={row} />
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted-foreground">
+            <span>
+              Showing {rows.items.length.toLocaleString("en-US")}
+              {counts[state] !== undefined && !videoId
+                ? ` of ${counts[state]?.toLocaleString("en-US")}`
+                : ""}{" "}
+              rows of step {step}. A failed row shows the facts of its call.
+            </span>
+            {rows.hasMore ? (
+              <Button
+                disabled={rows.loadingMore}
+                onClick={rows.more}
+                size="xs"
+                variant="outline"
+              >
+                {rows.loadingMore ? "Reading…" : "Show more"}
+              </Button>
+            ) : null}
+          </div>
+        </>
       )}
     </div>
   );
@@ -302,27 +330,28 @@ export function VideosPane({
   run: RunSummary;
   onShowRows?: (videoId: string) => void;
 }) {
-  const [limit, setLimit] = useState(100);
-  const more = useCallback(() => setLimit((n) => Math.min(1000, n + 200)), []);
   const showRows = useCallback(
     (e: MouseEvent<HTMLButtonElement>) => onShowRows?.(e.currentTarget.value),
     [onShowRows]
   );
-  const items = useSWR<ItemsPage>(jobsPath(`runs/${run.id}/items`, { limit }), {
-    keepPreviousData: true,
-    refreshInterval: run.status === "running" ? POLL_MS : 0,
-  });
+  // Pages by position (the engine's last_position, passed as after).
+  const items = usePages<ItemsPage, JobItem>(run, (index, previous) =>
+    index === 0 || previous?.has_more
+      ? jobsPath(`runs/${run.id}/items`, {
+          after: previous?.last_position ?? -1,
+          limit: ITEMS_PAGE,
+        })
+      : null
+  );
   if (items.error) {
     return (
-      <p className="font-ds-mono text-[12px] text-bad">
-        {(items.error as Error).message}
-      </p>
+      <p className="font-ds-mono text-[12px] text-bad">{items.error.message}</p>
     );
   }
-  if (!items.data) {
+  if (items.loading) {
     return <Skeleton className="h-64 rounded-none" />;
   }
-  if (items.data.data.length === 0) {
+  if (items.items.length === 0) {
     return <EmptyNote>This run has no videos.</EmptyNote>;
   }
   return (
@@ -339,7 +368,7 @@ export function VideosPane({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.data.data.map((item) => (
+            {items.items.map((item) => (
               <TableRow
                 className="border-line hover:bg-wash"
                 key={item.item_id}
@@ -393,13 +422,18 @@ export function VideosPane({
       </div>
       <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted-foreground">
         <span>
-          Showing {items.data.data.length.toLocaleString("en-US")} of{" "}
+          Showing {items.items.length.toLocaleString("en-US")} of{" "}
           {run.total.toLocaleString("en-US")} videos, in the order the run takes
           them.
         </span>
-        {items.data.has_more && limit < 1000 ? (
-          <Button onClick={more} size="xs" variant="outline">
-            Show more
+        {items.hasMore ? (
+          <Button
+            disabled={items.loadingMore}
+            onClick={items.more}
+            size="xs"
+            variant="outline"
+          >
+            {items.loadingMore ? "Reading…" : "Show more"}
           </Button>
         ) : null}
       </div>

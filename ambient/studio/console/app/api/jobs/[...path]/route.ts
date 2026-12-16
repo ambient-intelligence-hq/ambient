@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
+import { jobsAllowed } from "@/lib/access";
 import { EngineError } from "@/lib/ambient/engine";
 import { requireRole } from "@/lib/auth-guard";
-import { getRun, jobsJson, listRuns } from "@/lib/jobs/server";
+import { getRun, getRunRecipe, jobsJson, listRuns } from "@/lib/jobs/server";
 import { maxBudgetUsd } from "@/lib/mcp/jobs";
 
 // /api/jobs/<engine path>: the jobs page's way to the engine's /v1/jobs routes,
@@ -12,15 +13,34 @@ import { maxBudgetUsd } from "@/lib/mcp/jobs";
 //   GET  /api/jobs/runs/run_1           one run
 //   GET  /api/jobs/runs/run_1/steps     ... /rows, /items (query passed on)
 //   GET  /api/jobs/calls/call_1         one call record
-//   GET  /api/jobs/recipes/name?version=3
+//   GET  /api/jobs/runs/run_1/recipe   the recipe version the run used
 //   POST /api/jobs/runs/run_1/pause     ... /resume, /cancel, /retry
 
 const RUN = /^runs\/(run_[A-Za-z0-9]+)$/;
 const RUN_PART = /^runs\/run_[A-Za-z0-9]+\/(steps|rows|items)$/;
 const CALL = /^calls\/call_[A-Za-z0-9]+$/;
-// The engine's recipe names (_NAME in ambient/server/routes/jobs.py).
-const RECIPE = /^recipes\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+// The recipe version a run used, from its owner's space.
+const RUN_RECIPE = /^runs\/(run_[A-Za-z0-9]+)\/recipe$/;
 const ACTION = /^runs\/(run_[A-Za-z0-9]+)\/(pause|resume|cancel|retry)$/;
+
+// An admin who signed in as one (lib/access.ts, jobsAllowed): 401 signed
+// out, 403 for members and for everyone on an open install.
+async function requireJobsAdmin() {
+  const guard = await requireRole("admin");
+  if (guard.ok && !jobsAllowed(guard.user.role)) {
+    return {
+      ok: false as const,
+      response: NextResponse.json(
+        {
+          error:
+            "forbidden: jobs need an admin who signs in (STUDIO_ACCESS=github or closed)",
+        },
+        { status: 403 }
+      ),
+    };
+  }
+  return guard;
+}
 
 function engineError(error: unknown) {
   if (error instanceof EngineError) {
@@ -38,7 +58,7 @@ function engineError(error: unknown) {
 type Params = { params: Promise<{ path: string[] }> };
 
 export async function GET(request: NextRequest, { params }: Params) {
-  const guard = await requireRole("admin");
+  const guard = await requireJobsAdmin();
   if (!guard.ok) {
     return guard.response;
   }
@@ -55,7 +75,11 @@ export async function GET(request: NextRequest, { params }: Params) {
     if (run) {
       return NextResponse.json(await getRun(run[1], actor));
     }
-    if (RUN_PART.test(joined) || CALL.test(joined) || RECIPE.test(joined)) {
+    const recipe = RUN_RECIPE.exec(joined);
+    if (recipe) {
+      return NextResponse.json(await getRunRecipe(recipe[1], actor));
+    }
+    if (RUN_PART.test(joined) || CALL.test(joined)) {
       return NextResponse.json(
         await jobsJson("GET", `/${joined}${search}`, actor)
       );
@@ -67,7 +91,7 @@ export async function GET(request: NextRequest, { params }: Params) {
 }
 
 export async function POST(request: NextRequest, { params }: Params) {
-  const guard = await requireRole("admin");
+  const guard = await requireJobsAdmin();
   if (!guard.ok) {
     return guard.response;
   }

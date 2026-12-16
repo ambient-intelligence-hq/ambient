@@ -207,10 +207,12 @@ function SummaryCells({ summary }: { summary: ReturnType<typeof summarize> }) {
       v: summary.attention.toLocaleString("en-US"),
     },
     {
-      k: "Spent today",
+      // What today's runs spent so far. The engine's whole spend today
+      // (questions included) is in the header.
+      k: "Spent by today's runs",
       sub:
         summary.startedToday > 0
-          ? `on ${plural(summary.startedToday, "run")} started today`
+          ? `${plural(summary.startedToday, "run")} started today`
           : "no run started today",
       v: fmtUsd(summary.spentToday),
     },

@@ -97,6 +97,14 @@ function RunEntry({
             {view.reason}
           </div>
         ) : null}
+        {run.details_error ? (
+          <div
+            className="mt-1 font-ds-mono text-[11.5px] text-muted-foreground"
+            title={run.details_error}
+          >
+            Progress could not be read just now; showing the last read.
+          </div>
+        ) : null}
       </div>
       <div className="text-[12px] text-muted-foreground tabular-nums sm:text-right">
         <div>{videosLine(run)}</div>

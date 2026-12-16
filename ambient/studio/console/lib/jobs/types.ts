@@ -45,6 +45,9 @@ export interface JobRunDetail extends JobRun {
 // here once runs have them.
 export interface RunSummary extends JobRunDetail {
   dataset: string | null;
+  // Set when the run's progress could not be read on this poll: the progress
+  // shown is the last read (or none), and this says why.
+  details_error?: string;
   manifest: boolean;
 }
 

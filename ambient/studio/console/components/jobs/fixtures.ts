@@ -409,6 +409,9 @@ export function fixtureFetcher(url: string): unknown {
         run_id: id,
       };
     }
+    if (part === "recipe" && found) {
+      return RECIPE(found.recipe_name, found.recipe_version);
+    }
     if (part === "items") {
       return ITEMS;
     }

@@ -4,7 +4,13 @@
 // the engine recorded.
 
 import type { StatusTone } from "@/components/ds/status-pill";
-import type { CallBrief, JobRunDetail, RunSummary, StepRow } from "./types";
+import type {
+  CallBrief,
+  JobRun,
+  JobRunDetail,
+  RunSummary,
+  StepRow,
+} from "./types";
 
 export type RunView = {
   label: "Running" | "Paused" | "Done" | "Failed" | "Cancelled";
@@ -122,6 +128,33 @@ export function runView(run: JobRunDetail): RunView {
     reason: null,
     tone: "good",
   };
+}
+
+// Whether a run's progress has to be read again, given its list row and the
+// last read. The engine bumps updated_at on a change of state, budget or
+// limit, not as videos finish, so a running or paused run (videos in flight
+// still finish) is read on every poll, at most once in two seconds across
+// every open page. A cancelled run's last videos may still finish: read it
+// once a minute. A done run is read again only when its row changes.
+export const OPEN_READ_MS = 2000;
+export const CANCELLED_READ_MS = 60_000;
+
+export function needsDetailRead(
+  run: Pick<JobRun, "status" | "updated_at">,
+  last: { at: number; updatedAt: string },
+  now: number
+): boolean {
+  if (last.updatedAt !== run.updated_at) {
+    return true;
+  }
+  const age = now - last.at;
+  if (run.status === "running" || run.status === "paused") {
+    return age >= OPEN_READ_MS;
+  }
+  if (run.status === "cancelled") {
+    return age >= CANCELLED_READ_MS;
+  }
+  return false;
 }
 
 // Runs from several reads of the list, each once, newest first.

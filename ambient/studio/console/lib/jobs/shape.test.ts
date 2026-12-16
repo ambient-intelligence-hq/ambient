@@ -10,6 +10,7 @@ import {
   fmtUsd,
   manifestFiles,
   mergeRunLists,
+  needsDetailRead,
   outputText,
   parseBudget,
   retryOf,
@@ -153,6 +154,63 @@ describe("filters and summary", () => {
     assert.ok(Math.abs(s.spentToday - 0.55) < 1e-9);
     assert.equal(s.videosDone, 19);
     assert.equal(s.videosFailed, 1);
+  });
+});
+
+describe("needsDetailRead", () => {
+  const at = "2026-12-16T10:00:00Z";
+  const last = (ageMs: number) => ({ at: 100_000 - ageMs, updatedAt: at });
+  const now = 100_000;
+
+  it("reads a run again when its row changed", () => {
+    assert.equal(
+      needsDetailRead(
+        { status: "done", updated_at: "2026-12-16T11:00:00Z" },
+        last(0),
+        now
+      ),
+      true
+    );
+  });
+
+  it("reads running and paused runs every poll, at most every two seconds", () => {
+    for (const status of ["running", "paused"] as const) {
+      assert.equal(
+        needsDetailRead({ status, updated_at: at }, last(500), now),
+        false
+      );
+      assert.equal(
+        needsDetailRead({ status, updated_at: at }, last(2000), now),
+        true
+      );
+    }
+  });
+
+  it("reads a cancelled run once a minute and a done run only on change", () => {
+    assert.equal(
+      needsDetailRead(
+        { status: "cancelled", updated_at: at },
+        last(30_000),
+        now
+      ),
+      false
+    );
+    assert.equal(
+      needsDetailRead(
+        { status: "cancelled", updated_at: at },
+        last(60_000),
+        now
+      ),
+      true
+    );
+    assert.equal(
+      needsDetailRead(
+        { status: "done", updated_at: at },
+        last(86_400_000),
+        now
+      ),
+      false
+    );
   });
 });
 

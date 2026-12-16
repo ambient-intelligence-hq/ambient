@@ -38,7 +38,6 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { useIsAdmin } from "@/hooks/use-role";
 import { NEW_CHAT_EVENT, startNewChat } from "@/lib/new-chat";
 import {
   AlertDialog,
@@ -57,14 +56,17 @@ const NAV = [
   { href: "/library", icon: LibraryIcon, label: "Library" },
   { href: "/search", icon: SearchIcon, label: "Search" },
 ];
-// Pages only admins see (the proxy and the page check the role too).
+// Pages only admins who signed in see (the proxy and the page check too).
 const ADMIN_NAV = [{ href: "/jobs", icon: LayersIcon, label: "Jobs" }];
 
 export function AppSidebar({
   user,
   legalLinks = false,
+  showJobs = false,
 }: {
   user: User | undefined;
+  // The Jobs page, for an admin who signed in as one (lib/access.ts).
+  showJobs?: boolean;
   // Show "Terms · Privacy · Attributions" under the account (lib/legal.ts).
   legalLinks?: boolean;
 }) {
@@ -72,7 +74,6 @@ export function AppSidebar({
   const pathname = usePathname();
   const { setOpenMobile, toggleSidebar } = useSidebar();
   const { mutate } = useSWRConfig();
-  const isAdmin = useIsAdmin();
   const [showDeleteAllDialog, setShowDeleteAllDialog] = useState(false);
 
   const closeMobile = useCallback(() => {
@@ -169,7 +170,7 @@ export function AppSidebar({
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ) : null}
-                {[...NAV, ...(isAdmin ? ADMIN_NAV : [])].map(
+                {[...NAV, ...(showJobs ? ADMIN_NAV : [])].map(
                   ({ href, label, icon: Icon }) => (
                     <SidebarMenuItem key={href}>
                       <SidebarMenuButton
