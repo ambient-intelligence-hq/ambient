@@ -102,9 +102,12 @@ async def require_scope_allows(request: Request) -> None:
     sessions of another user to a caller acting for one (X-Ambient-Owner)."""
     owner = owner_of(request)
     session_id = request.path_params.get("session_id")
-    if owner and session_id:
+    if session_id and (owner or public_only(request)):
+        # A member's session is reachable by that member and by admins only:
+        # not by another member, and not by the read key or the public scope.
         record = await request.app.state.store.get_session(session_id)
-        if record is None or record.get("owner") != owner:
+        # (Both None: a session nobody owns, reached in the public scope as before.)
+        if record is None or (record.get("owner") or None) != owner:
             raise not_found("session", session_id)
     if not public_only(request):
         return

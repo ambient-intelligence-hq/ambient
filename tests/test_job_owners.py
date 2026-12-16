@@ -370,6 +370,11 @@ class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 404)
         await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), _Index(), session_id="ses_a"))
         await require_scope_allows(_Request({}, Sessions(), _Index(), session_id="ses_a"))          # an admin
+        # Nor the read key or the public scope, though its video is public.
+        for headers, read_only in (({}, True), ({"x-ambient-scope": "public"}, False)):
+            with self.assertRaises(APIError):
+                await require_scope_allows(_Request(headers, Sessions(), _Index(), session_id="ses_a",
+                                                    read_only=read_only))
 
     async def test_a_users_session_covers_public_videos_only(self):
         from ambient.server.errors import APIError
