@@ -5,6 +5,13 @@
   run      one recipe version over a list of videos, with a concurrency limit and a budget
 
 Full key only: these routes are not available in the public scope.
+
+A request with X-Ambient-Owner acts for that user (Studio sends it for anyone
+who is not an admin). Their recipes, samples, runs, rows and call records are
+theirs alone: they see no one else's and no one else sees theirs, except
+admins, who send no owner and see every run. A user's job may name public
+videos only, runs its model calls on the user's own relay, has no code steps,
+and never publishes a layer.
 """
 from __future__ import annotations
 
@@ -22,7 +29,7 @@ from ambient.server.auth import require_api_key
 from ambient.jobs.manifest import ManifestError, load_manifest, recipe_spec
 from ambient.jobs.manifest.docs import list_topics, read_topic, topic_for
 from ambient.server.errors import APIError, bad_request, conflict, not_found
-from ambient.server.scope import require_scope_allows
+from ambient.server.scope import is_public, owner_of, public_video_ids, require_scope_allows
 
 router = APIRouter(prefix="/v1/jobs", dependencies=[Depends(require_api_key), Depends(require_scope_allows)])
 
@@ -48,12 +55,21 @@ def _name(value: Any, what: str) -> str:
     return value
 
 
-def _check_spec(spec: Any) -> dict:
+def _space(request: Request) -> str:
+    """Whose recipes and samples a request reads and writes: the owner's, or
+    the shared space ('') for an admin."""
+    return owner_of(request) or ""
+
+
+def _check_spec(spec: Any, owner: Optional[str] = None) -> dict:
     if not isinstance(spec, dict):
         raise bad_request("spec must be an object")
     executor = spec.get("executor") or "engine"
     if executor not in _EXECUTORS:
         raise bad_request(f"spec.executor must be one of: {', '.join(_EXECUTORS)}")
+    if owner and executor != "manifest":
+        # The other executors run on the server's own key.
+        raise APIError(403, "forbidden", "only manifests can be saved and run for a user")
     if executor == "engine":
         if not isinstance(spec.get("prompt"), str) or not spec["prompt"].strip():
             raise bad_request("spec.prompt is required: the message sent for every video")
@@ -66,18 +82,27 @@ def _check_spec(spec: Any) -> dict:
         if not isinstance(files, dict) or not files:
             raise bad_request("spec.manifest must be the manifest's files: {path: text}")
         try:
-            return {**spec, **recipe_spec(files)}
+            out = {**spec, **recipe_spec(files)}
         except ManifestError as exc:
             raise APIError(400, "invalid_manifest", f"the manifest has {len(exc.problems)} problem(s)",
                            {"problems": [{"where": w, "problem": p, "docs": topic_for(w)}
                                          for w, p in exc.problems]})
+        if owner:
+            code = [st["id"] for st in out.get("steps") or [] if st.get("uses") == "code"]
+            if code:
+                # Code steps run Python on the server, which suits the operator's own manifests only.
+                raise APIError(403, "code_steps_not_allowed",
+                               f"code steps ({', '.join(code)}) run Python on the server and are for admins "
+                               "only until they run in a sandbox; use model or agent steps, or a filter "
+                               "(rows: <step> where ...)", {"steps": code})
+        return out
     return {**spec, "executor": executor}
 
 
 async def _collection_items(request: Request, ref: str) -> list[str]:
     index = getattr(request.app.state, "index", None)
     col = await index.get_collection(ref) if index is not None else None
-    if col is None:
+    if col is None or (owner_of(request) and not is_public(col)):
         raise not_found("collection", str(ref))
     files = await request.app.state.store.find_files(collection_id=col["id"], limit=_MAX_ITEMS)
     return sorted(f["video_id"] for f in files)
@@ -89,9 +114,11 @@ async def _items_from(request: Request, body: dict) -> tuple[list[str], Optional
     if len(given) != 1:
         raise bad_request("pass exactly one of: items, collection_id, sample")
     if body.get("sample"):
-        sample = await _jobs(request).get_sample(str(body["sample"]))
+        sample = await _jobs(request).get_sample(str(body["sample"]), _space(request))
         if sample is None:
             raise not_found("sample", str(body["sample"]))
+        if owner_of(request):
+            await public_video_ids(request, sample["items"])   # still public?
         return sample["items"], f"sample:{sample['name']}"
     if body.get("collection_id"):
         items = await _collection_items(request, str(body["collection_id"]))
@@ -106,6 +133,8 @@ async def _items_from(request: Request, body: dict) -> tuple[list[str], Optional
         items = body["items"]
         if not isinstance(items, list) or not all(isinstance(x, str) and x for x in items):
             raise bad_request("items must be a list of video ids")
+        if owner_of(request):
+            await public_video_ids(request, items[:_MAX_ITEMS + 1])
         source = None
     if not items:
         raise bad_request("there are no videos to run on")
@@ -120,14 +149,14 @@ async def _items_from(request: Request, body: dict) -> tuple[list[str], Optional
 async def save_recipe(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     """Save a recipe. A changed spec becomes the next version; the same spec returns the current one."""
     name = _name(body.get("name"), "name")
-    spec = _check_spec(body.get("spec"))
-    version = await _jobs(request).save_recipe(name, spec)
+    spec = _check_spec(body.get("spec"), owner_of(request))
+    version = await _jobs(request).save_recipe(name, spec, _space(request))
     return {"type": "job_recipe", "name": name, "version": version, "spec": spec}
 
 
 @router.get("/recipes/{name}")
 async def get_recipe(name: str, request: Request, version: Optional[int] = Query(None)) -> dict:
-    rec = await _jobs(request).get_recipe(name, version)
+    rec = await _jobs(request).get_recipe(name, version, _space(request))
     if rec is None:
         raise not_found("recipe", name if version is None else f"{name}@{version}")
     return {"type": "job_recipe", **_plain(rec)}
@@ -141,7 +170,7 @@ async def save_sample(request: Request, body: dict[str, Any] = Body(...)) -> dic
     name = _name(body.get("name"), "name")
     items, source = await _items_from(request, {k: v for k, v in body.items() if k != "sample"})
     try:
-        await _jobs(request).save_sample(name, items)
+        await _jobs(request).save_sample(name, items, owner=_space(request))
     except ValueError as exc:
         raise conflict(str(exc))
     return {"type": "job_sample", "name": name, "count": len(items), "source": source, "items": items}
@@ -149,7 +178,7 @@ async def save_sample(request: Request, body: dict[str, Any] = Body(...)) -> dic
 
 @router.get("/samples/{name}")
 async def get_sample(name: str, request: Request) -> dict:
-    rec = await _jobs(request).get_sample(name)
+    rec = await _jobs(request).get_sample(name, _space(request))
     if rec is None:
         raise not_found("sample", name)
     return {"type": "job_sample", "count": len(rec["items"]), **_plain(rec)}
@@ -158,7 +187,7 @@ async def get_sample(name: str, request: Request) -> dict:
 # --- runs --------------------------------------------------------------------
 
 async def _run_resource(request: Request, run_id: str) -> dict:
-    p = await _jobs(request).progress(run_id)
+    p = await _jobs(request).progress(run_id, owner_of(request))
     if p is None:
         raise not_found("run", run_id)
     return {"type": "job_run", **_plain(p)}
@@ -173,9 +202,13 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     through that relay, on its user's key (/v1/relay): manifests only. The run
     pauses (`needs_relay`) while no relay is connected and resumes by itself."""
     store = _jobs(request)
-    rec = await store.get_recipe(_name(body.get("recipe"), "recipe"), body.get("version"))
+    owner = owner_of(request)
+    rec = await store.get_recipe(_name(body.get("recipe"), "recipe"), body.get("version"), _space(request))
     if rec is None:
         raise not_found("recipe", str(body.get("recipe")))
+    if owner:
+        # Saved before the rules for users changed, or by other means: check again.
+        _check_spec(rec["spec"], owner)
     items, source = await _items_from(request, body)
     kind = body.get("kind") or "trial"
     if kind not in ("trial", "full"):
@@ -192,14 +225,9 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         raise bad_request("max_attempts must be between 1 and 10")
     spec = rec["spec"]
     warnings = []
-    relay_id = body.get("relay_id")
-    if relay_id is not None:
-        try:
-            relay_id = relays.check_relay_id(relay_id)
-        except ValueError as exc:
-            raise bad_request(str(exc))
-        if spec.get("executor") != "manifest":
-            raise bad_request("relay_id is for manifest runs only")
+    relay_id = _relay_for(owner, body.get("relay_id"))
+    if relay_id is not None and spec.get("executor") != "manifest":
+        raise bad_request("relay_id is for manifest runs only")
     if spec.get("executor") == "engine":
         if budget <= 0:
             raise bad_request("budget_usd is required for a run that calls a model; the run pauses when it is reached")
@@ -248,11 +276,30 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
             pass
     run_id = await store.create_run(
         rec["name"], rec["version"], items, concurrency=concurrency, budget_usd=budget, kind=kind,
-        source=source, max_attempts=max_attempts, reuse=reuse, relay_id=relay_id)
+        source=source, max_attempts=max_attempts, reuse=reuse, relay_id=relay_id, owner=owner or "")
+    if owner and any(st.get("publish") for st in spec.get("steps") or []):
+        warnings.append("a user's run publishes no layer: its rows stay with the run")
     if relay_id and not await _relay_connected(request, relay_id):
         warnings.append("no relay is connected for this relay_id: the run waits (paused, needs_relay) "
                         "and starts by itself when one connects")
     return {**await _run_resource(request, run_id), "warnings": warnings}
+
+
+def _relay_for(owner: Optional[str], given: Any) -> Optional[str]:
+    """The relay a run or a try goes through. A user's always goes through
+    their own (the relay id Studio gives is the user's id): never the
+    server's key, and never someone else's relay."""
+    relay_id = None
+    if given is not None:
+        try:
+            relay_id = relays.check_relay_id(given)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+    if owner:
+        if relay_id is not None and relay_id != owner:
+            raise APIError(403, "forbidden", "a user's jobs go through their own relay only")
+        return owner
+    return relay_id
 
 
 async def _relay_connected(request: Request, relay_id: str) -> bool:
@@ -264,7 +311,8 @@ async def _relay_connected(request: Request, relay_id: str) -> bool:
 
 @router.get("/runs")
 async def list_runs(request: Request, status: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)) -> dict:
-    rows = await _jobs(request).list_runs(status, limit)
+    """Runs, newest first: a user's own, or for an admin everyone's (each with its `owner`)."""
+    rows = await _jobs(request).list_runs(status, limit, owner_of(request))
     return {"data": [{"type": "job_run", **_plain(r)} for r in rows]}
 
 
@@ -279,7 +327,7 @@ async def list_items(run_id: str, request: Request, state: Optional[str] = Query
                      after: int = Query(-1), limit: int = Query(100, ge=1, le=1000)) -> dict:
     """Items in order, with each one's output, cost and error. Page with `after` = the last `position`."""
     store = _jobs(request)
-    if await store.get_run(run_id) is None:
+    if await store.get_run(run_id, owner_of(request)) is None:
         raise not_found("run", run_id)
     if state is not None and state not in ("pending", "running", "done", "failed"):
         raise bad_request("state must be pending, running, done or failed")
@@ -290,10 +338,10 @@ async def list_items(run_id: str, request: Request, state: Optional[str] = Query
 
 async def _manifest_run(request: Request, run_id: str) -> tuple[dict, dict]:
     store = _jobs(request)
-    run = await store.get_run(run_id)
+    run = await store.get_run(run_id, owner_of(request))
     if run is None:
         raise not_found("run", run_id)
-    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"])
+    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"], run.get("owner") or "")
     spec = (rec or {}).get("spec") or {}
     if spec.get("executor") != "manifest":
         raise bad_request("this run's recipe is not a manifest")
@@ -343,7 +391,7 @@ async def run_rows(run_id: str, request: Request, step: str = Query(...), state:
                    limit: int = Query(100, ge=1, le=500)) -> dict:
     """For a manifest run: one step's rows on the run's videos, with each row's
     output (or error) and its moment id, `<video_id>@<start>-<end>`."""
-    _, spec = await _manifest_run(request, run_id)
+    run, spec = await _manifest_run(request, run_id)
     hashes = {st["id"]: st["hash"] for st in spec.get("steps") or []}
     if step not in hashes:
         raise bad_request(f"no step {step!r}; this manifest has: {', '.join(hashes)}")
@@ -352,7 +400,8 @@ async def run_rows(run_id: str, request: Request, step: str = Query(...), state:
     rows = await _jobs(request).run_step_rows(run_id, hashes[step], state=state, video_id=video_id,
                                               offset=offset, limit=limit)
     window = _window(spec, step)
-    calls = await _jobs(request).get_calls(sorted({c for r in rows for c in r.get("call_ids") or []}))
+    calls = await _jobs(request).get_calls(sorted({c for r in rows for c in r.get("call_ids") or []}),
+                                           run.get("owner") or "")
     return {"data": [{"type": "job_step_row", "step": step, "row_id": r["row_id"], "video_id": r["video_id"],
                       "start": r["start_s"], "end": r["end_s"], "moment_id": _moment(r, window), "state": r["state"],
                       "output": r["output"], "error_kind": r["error_kind"], "error": r["error"],
@@ -392,7 +441,7 @@ async def get_call(call_id: str, request: Request) -> dict:
     (their times), then the provider's finish reason, token usage, the answer
     and the thinking as they came, and the checks the engine ran on the answer.
     Long texts are cut (`cut: true`, with the full length in `chars`)."""
-    call = await _jobs(request).get_call(call_id)
+    call = await _jobs(request).get_call(call_id, owner_of(request))
     if call is None:
         raise not_found("call", call_id)
     return {"type": "job_call", **_plain(call)}
@@ -419,15 +468,18 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
     svc = getattr(request.app.state, "jobs", None)
     if svc is None:
         raise APIError(503, "unavailable", "jobs are not running on this server")
+    owner = owner_of(request)
     if body.get("manifest") is not None:
-        spec = _check_spec({"executor": "manifest", "manifest": body["manifest"]})
+        spec = _check_spec({"executor": "manifest", "manifest": body["manifest"]}, owner)
     elif body.get("recipe"):
-        rec = await svc.store.get_recipe(str(body["recipe"]), body.get("version"))
+        rec = await svc.store.get_recipe(str(body["recipe"]), body.get("version"), owner or "")
         if rec is None:
             raise not_found("recipe", str(body["recipe"]))
         spec = rec["spec"]
         if spec.get("executor") != "manifest":
             raise bad_request("this recipe is not a manifest")
+        if owner:
+            _check_spec(spec, owner)
     else:
         raise bad_request("pass manifest (its files) or recipe")
     video_id, step = body.get("video_id"), body.get("step")
@@ -436,16 +488,13 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
     row_id = body.get("row_id")
     if row_id is not None and not isinstance(row_id, str):
         raise bad_request("row_id must be a string")
-    relay_id = body.get("relay_id")
-    if relay_id is not None:
-        try:
-            relay_id = relays.check_relay_id(relay_id)
-        except ValueError as exc:
-            raise bad_request(str(exc))
+    relay_id = _relay_for(owner, body.get("relay_id"))
+    if owner:
+        await public_video_ids(request, [video_id])
     from ambient.jobs.executors import ItemError
     try:
         out = await svc._manifest_executor().probe(spec, video_id, step, row_id=row_id, call=bool(body.get("call")),
-                                                   relay_id=relay_id)
+                                                   relay_id=relay_id, owner=owner)
     except ItemError as exc:
         if exc.kind == "missing":
             raise not_found("video", video_id)
@@ -515,7 +564,7 @@ async def retry_run(run_id: str, request: Request, body: dict[str, Any] = Body(d
     manifest only the rows that are missing or failed run again. Takes
     `budget_usd` and `concurrency` (default: this run's)."""
     store = _jobs(request)
-    run = await store.get_run(run_id)
+    run = await store.get_run(run_id, owner_of(request))
     if run is None:
         raise not_found("run", run_id)
     failed = [it["item_id"] for it in await store.list_items(run_id) if it["state"] == "failed"]
@@ -528,18 +577,18 @@ async def retry_run(run_id: str, request: Request, body: dict[str, Any] = Body(d
         raise bad_request("budget_usd and concurrency must be numbers")
     if not 1 <= concurrency <= settings.jobs_max_concurrency:
         raise bad_request(f"concurrency must be between 1 and {settings.jobs_max_concurrency}")
-    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"])
+    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"], run.get("owner") or "")
     manifest = ((rec or {}).get("spec") or {}).get("executor") == "manifest"
     new_id = await store.create_run(
         run["recipe_name"], run["recipe_version"], failed, concurrency=concurrency, budget_usd=budget,
         kind=run["kind"], source=f"retry:{run_id}", max_attempts=run["max_attempts"], reuse=not manifest,
-        relay_id=run.get("relay_id"))
+        relay_id=run.get("relay_id"), owner=run.get("owner") or "")
     return await _run_resource(request, new_id)
 
 
 async def _set(request: Request, run_id: str, status: str, reason: Optional[str] = None) -> dict:
     store = _jobs(request)
-    if await store.get_run(run_id) is None:
+    if await store.get_run(run_id, owner_of(request)) is None:
         raise not_found("run", run_id)
     if not await store.set_status(run_id, status, reason):
         raise conflict("the run is already finished or cancelled")
@@ -560,7 +609,7 @@ async def resume_run(run_id: str, request: Request, body: dict[str, Any] = Body(
             budget = float(body["budget_usd"])
         except (TypeError, ValueError):
             raise bad_request("budget_usd must be a number")
-        if await _jobs(request).get_run(run_id) is None:
+        if await _jobs(request).get_run(run_id, owner_of(request)) is None:
             raise not_found("run", run_id)
         await _jobs(request).set_budget(run_id, budget)
     return await _set(request, run_id, "running")
@@ -576,7 +625,7 @@ async def compare_runs(run_id: str, other_id: str, request: Request, limit: int 
     """Items both runs finished whose outputs differ (fields starting with `_` are ignored)."""
     store = _jobs(request)
     for rid in (run_id, other_id):
-        if await store.get_run(rid) is None:
+        if await store.get_run(rid, owner_of(request)) is None:
             raise not_found("run", rid)
 
     def clean(out: Any) -> Any:

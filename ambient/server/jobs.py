@@ -123,7 +123,7 @@ class JobService:
 
     async def _work(self, run: dict) -> None:
         try:
-            recipe = await self.store.get_recipe(run["recipe_name"], run["recipe_version"])
+            recipe = await self.store.get_recipe(run["recipe_name"], run["recipe_version"], owner=run.get("owner") or "")
             spec = (recipe or {}).get("spec") or {}
             on_engine = spec.get("executor") == "engine"
             if spec.get("executor") == "manifest":

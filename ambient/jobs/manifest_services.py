@@ -275,20 +275,24 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
             if options.get("relay_id"):
                 # The session's model calls go through the run's relay, on its user's key.
                 meta["relay_id"] = options["relay_id"]
-            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta})
+            # A user's session is in the public scope: public videos only, and the
+            # per-run ceilings members have. The agent definition is made without it.
+            scoped = {"x-ambient-scope": "public"} if options.get("public") else {}
+            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta}, headers=scoped)
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]
             send = {"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}],
                     "output_structure": schema}
             for _ in range(120):
-                resp = await client.post(f"/sessions/{session_id}/events", json=send)
+                resp = await client.post(f"/sessions/{session_id}/events", json=send, headers=scoped)
                 if resp.status_code != 409:     # 409: the session is still starting
                     break
                 await asyncio.sleep(0.5)
             _raise_for(resp, "sending the prompt")
             after = 0
             while True:
-                resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after})
+                resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after},
+                                        headers=scoped)
                 _raise_for(resp, "reading the session")
                 page = resp.json()
                 after = page.get("last_seq", after)

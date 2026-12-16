@@ -10,6 +10,7 @@ credential form: every request made with it is in the public scope.
 """
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from fastapi import Request
@@ -17,6 +18,10 @@ from fastapi import Request
 from ambient.server.errors import APIError, bad_request, not_found
 
 SCOPE_HEADER = "x-ambient-scope"
+# Who a job request acts for: a user id from Studio. Only the full key may send
+# it; without it the request is an admin's, in the shared space.
+OWNER_HEADER = "x-ambient-owner"
+_OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 VISIBILITIES = ("private", "public")
 
 # (method, route path) pairs a public-scope caller may use. Anything else that
@@ -58,6 +63,33 @@ def public_only(request: Request) -> bool:
         # An unknown value must not fall back to seeing everything.
         raise bad_request(f"{SCOPE_HEADER} must be 'public' when set")
     return value == "public"
+
+
+def owner_of(request: Request) -> Optional[str]:
+    """The user a job request acts for (X-Ambient-Owner), or None for an admin.
+
+    The header is not a credential: whoever holds the full key may leave it out.
+    It is how Studio, which knows who is asking, keeps one user's jobs apart from
+    another's and from the shared ones."""
+    value = (request.headers.get(OWNER_HEADER) or "").strip()
+    if not value:
+        return None
+    if getattr(getattr(request, "state", None), "read_only", False):
+        raise APIError(403, "forbidden", f"{OWNER_HEADER} needs the full key")
+    if not _OWNER.match(value):
+        raise bad_request(f"{OWNER_HEADER} must be 1-128 letters, digits or _.:- and start with a letter or digit")
+    return value
+
+
+async def public_video_ids(request: Request, video_ids: list[str]) -> None:
+    """404 for the first video that is not in a public collection: what a user
+    (an owner) may name in a job, whatever scope the request is in."""
+    public = await public_collection_ids(request)
+    store = request.app.state.store
+    for video_id in video_ids:
+        rec = await store.get_file(video_id)
+        if rec is None or rec.get("collection_id") not in public:
+            raise not_found("video", video_id)
 
 
 def is_public(collection: Optional[dict]) -> bool:

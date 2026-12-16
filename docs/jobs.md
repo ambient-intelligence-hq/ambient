@@ -90,6 +90,37 @@ videos is fixed when the run starts.
 Results stay in the job tables. Each output carries `_session` (the session
 that produced it) and `_tokens`.
 
+### Users' jobs (owners)
+
+A request to `/v1/jobs` that sends `X-Ambient-Owner: <user id>` acts for that
+user. Studio sends it for anyone who is not an admin; only the full key may
+send it, and it is not a credential (whoever holds the key can leave it out).
+Without it a request is an admin's and works in the shared space, as before.
+
+- **Everything is the owner's.** Recipes, samples, runs, step rows and call
+  records carry `owner` (`''` for the shared space). Names are unique per
+  owner, so two users' recipes of the same name do not collide. A user sees,
+  pauses, retries and compares only their own runs and reads only their own
+  rows and calls; any other id answers 404. Admins see every run, each with
+  its `owner`.
+- **Rows are reused only within an owner.** A step reuses the rows an
+  identical step already made for the same owner, never another's. Step
+  hashes stay the same for everyone; the owner is part of the row's key. So a
+  row a user's relay made up never reaches another user's run or an admin's,
+  and a user's run pays for its own rows.
+- **Public videos only.** Every video, collection and sample a user names
+  (runs, samples, tries) must be in a public collection, else 404. Agent
+  steps open their sessions in the public scope.
+- **Their own relay.** A user's run and tries go through the relay whose id
+  is the user's id (`relay_id` defaults to it; any other is refused), never
+  the server's key.
+- **No code steps** (403 `code_steps_not_allowed`): they run Python on the
+  server, which suits the operator's own manifests only, until code steps run
+  in a sandbox. Filters (`rows: <step> where ...`) are not code and work.
+  Only manifests can be saved for a user.
+- **No publishing.** A user's run, trial or full, writes no annotation layer;
+  its rows stay with the run.
+
 ### Runs on a user's own key (relay)
 
 `"relay_id": "<id>"` on a manifest run sends its model calls through a relay
