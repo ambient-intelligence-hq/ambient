@@ -1,8 +1,14 @@
 "use client";
 
 import { ArrowRightIcon } from "lucide-react";
-import { type MouseEvent, useCallback, useState } from "react";
-import useSWR from "swr";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import useSWR, { useSWRConfig } from "swr";
 import { Chip, CornerBox, Eyebrow } from "@/components/ds";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -64,6 +70,29 @@ export function RunDetail({
     run.manifest ? jobsPath(`runs/${run.id}/steps`) : null,
     { refreshInterval: running ? RUN_POLL_MS : 0 }
   );
+  const { mutate } = useSWRConfig();
+
+  // The list is read on its own clock. When it sees the run change (an agent
+  // resumed or cancelled it), read the run again: a run that is not running
+  // is not polled here.
+  const reread = live.mutate;
+  useEffect(() => {
+    if (listed.status !== undefined && listed.updated_at !== undefined) {
+      reread();
+    }
+  }, [listed.status, listed.updated_at, reread]);
+
+  // When the run's state changes, its steps, rows and videos change one last
+  // time after polling stops: read them once more.
+  const lastStatus = useRef(run.status);
+  useEffect(() => {
+    if (lastStatus.current === run.status) {
+      return;
+    }
+    lastStatus.current = run.status;
+    const prefix = jobsPath(`runs/${run.id}/`);
+    mutate((key) => typeof key === "string" && key.startsWith(prefix));
+  }, [mutate, run.id, run.status]);
   const [tab, setTab] = useState<DetailTab>(initialTab);
   const [videoFilter, setVideoFilter] = useState<string | null>(null);
   const [callId, setCallId] = useState<string | null>(null);

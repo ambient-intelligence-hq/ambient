@@ -18,7 +18,8 @@ import { maxBudgetUsd } from "@/lib/mcp/jobs";
 const RUN = /^runs\/(run_[A-Za-z0-9]+)$/;
 const RUN_PART = /^runs\/run_[A-Za-z0-9]+\/(steps|rows|items)$/;
 const CALL = /^calls\/call_[A-Za-z0-9]+$/;
-const RECIPE = /^recipes\/[a-z0-9][a-z0-9-]*$/;
+// The engine's recipe names (_NAME in ambient/server/routes/jobs.py).
+const RECIPE = /^recipes\/[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const ACTION = /^runs\/(run_[A-Za-z0-9]+)\/(pause|resume|cancel|retry)$/;
 
 function engineError(error: unknown) {

@@ -5,6 +5,7 @@
 
 import "server-only";
 import { EngineError, engineFetch } from "@/lib/ambient/engine";
+import { mergeRunLists } from "./shape";
 import type {
   JobRecipe,
   JobRun,
@@ -81,8 +82,12 @@ export type RunsQuery = {
   limit?: number;
 };
 
-// The recent runs, each with its progress (the list route has none), the name
-// of the collection it ran on, and whether it is a manifest run.
+// The most open runs read besides the recent ones.
+const OPEN_LIMIT = 200;
+
+// The recent runs, and every running or paused run however old (they still
+// spend, or wait on someone), each with its progress (the list route has
+// none), the name of the collection it ran on, and whether it is a manifest run.
 export async function listRuns(
   query: RunsQuery,
   actorId: string
@@ -91,12 +96,23 @@ export async function listRuns(
   if (query.status) {
     params.set("status", query.status);
   }
-  const [list, names] = await Promise.all([
-    jobsJson("GET", `/runs?${params}`, actorId) as Promise<{ data: JobRun[] }>,
+  const read = (q: string) =>
+    jobsJson("GET", `/runs?${q}`, actorId) as Promise<{ data: JobRun[] }>;
+  const open = query.status
+    ? []
+    : ["running", "paused"].map((status) =>
+        read(
+          new URLSearchParams({ limit: String(OPEN_LIMIT), status }).toString()
+        )
+      );
+  const [recent, names, ...opened] = await Promise.all([
+    read(params.toString()),
     collectionNames(actorId),
+    ...open,
   ]);
+  const runs = mergeRunLists(recent.data, ...opened.map((o) => o.data));
   const data = await Promise.all(
-    list.data.map(async (run): Promise<RunSummary | null> => {
+    runs.map(async (run): Promise<RunSummary | null> => {
       try {
         const [detail, manifest] = await Promise.all([
           jobsJson("GET", `/runs/${run.id}`, actorId) as Promise<JobRunDetail>,

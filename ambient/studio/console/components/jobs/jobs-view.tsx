@@ -110,10 +110,15 @@ export function JobsView({
         title="Jobs"
       />
 
-      {error ? (
-        <ErrorState message={error} />
-      ) : runs ? (
+      {runs ? (
         <>
+          {/* A failed re-read keeps what was read last, and says so. */}
+          {error ? (
+            <ErrorState
+              message={error}
+              title="The latest could not be read. This is what was read before; it will try again."
+            />
+          ) : null}
           <SummaryCells summary={summary} />
           <div className="flex flex-wrap items-center gap-3">
             <Tabs onValueChange={pickFilter} value={filter}>
@@ -170,6 +175,8 @@ export function JobsView({
             </div>
           </div>
         </>
+      ) : error ? (
+        <ErrorState message={error} title="The jobs could not be read." />
       ) : (
         <>
           <Skeleton className="h-[104px] rounded-none" />
@@ -262,12 +269,12 @@ function EngineKey({ status }: { status?: EngineStatus | null }) {
   );
 }
 
-function ErrorState({ message }: { message: string }) {
+function ErrorState({ message, title }: { message: string; title: string }) {
   return (
     <div className="flex items-start gap-2.5 border border-line bg-panel px-4 py-3.5 text-[13px]">
       <AlertCircleIcon className="mt-0.5 size-4 shrink-0 text-bad" />
       <div>
-        <div className="font-medium">The jobs could not be read.</div>
+        <div className="font-medium">{title}</div>
         <div className="mt-0.5 font-ds-mono text-[12px] text-muted-foreground">
           {message}
         </div>

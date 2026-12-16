@@ -9,6 +9,7 @@ import {
   fmtDuration,
   fmtUsd,
   manifestFiles,
+  mergeRunLists,
   outputText,
   parseBudget,
   retryOf,
@@ -152,6 +153,21 @@ describe("filters and summary", () => {
     assert.ok(Math.abs(s.spentToday - 0.55) < 1e-9);
     assert.equal(s.videosDone, 19);
     assert.equal(s.videosFailed, 1);
+  });
+});
+
+describe("mergeRunLists", () => {
+  it("adds older open runs to the recent ones, once each, newest first", () => {
+    const recent = [
+      { created_at: "2026-12-16T10:00:00Z", id: "c" },
+      { created_at: "2026-12-15T10:00:00Z", id: "b" },
+    ];
+    const running = [{ created_at: "2026-12-01T10:00:00Z", id: "old" }];
+    const paused = [{ created_at: "2026-12-15T10:00:00Z", id: "b" }];
+    assert.deepEqual(
+      mergeRunLists(recent, running, paused).map((r) => r.id),
+      ["c", "b", "old"]
+    );
   });
 });
 

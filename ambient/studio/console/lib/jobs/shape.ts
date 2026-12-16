@@ -124,6 +124,21 @@ export function runView(run: JobRunDetail): RunView {
   };
 }
 
+// Runs from several reads of the list, each once, newest first.
+export function mergeRunLists<T extends { id: string; created_at: string }>(
+  ...lists: T[][]
+): T[] {
+  const byId = new Map<string, T>();
+  for (const run of lists.flat()) {
+    if (!byId.has(run.id)) {
+      byId.set(run.id, run);
+    }
+  }
+  return [...byId.values()].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)
+  );
+}
+
 export type StatusFilter = "all" | "running" | "attention" | "done";
 
 export function matchesStatus(
