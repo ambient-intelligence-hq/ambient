@@ -44,8 +44,8 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
-from ambient.server.scope import (check_file, check_session, is_public, public_collection_ids, public_only,
-                                  require_scope_allows)
+from ambient.server.scope import (check_file, check_session, is_public, owner_of, public_collection_ids,
+                                  public_only, require_scope_allows)
 from ambient.server.endpoints import check_base_url
 from ambient.server.file_cleanup import purge_file
 from ambient.server.errors import APIError, bad_request, conflict, not_found
@@ -779,7 +779,9 @@ def _mode_from_agent(agent_rec: dict, metadata: dict) -> str:
     return _mode_from_tools(agent_rec.get("tools")) or "agent"
 
 
-async def build_session_record(body: dict, store) -> dict:
+async def build_session_record(body: dict, store, owner: Optional[str] = None) -> dict:
+    """`owner`: the user the session is for (X-Ambient-Owner). Their session
+    always runs on their own relay, on their key, and is theirs alone."""
     agent_rec = await _resolve_agent_ref(body.get("agent") or DEFAULT_AGENT_ID, store)
     if agent_rec is None:
         raise bad_request("session.agent must reference an existing agent (call agents.create first)")
@@ -805,6 +807,10 @@ async def build_session_record(body: dict, store) -> dict:
     if meta.get("mode") is not None and meta["mode"] not in _MODES:
         raise bad_request(f"metadata.mode must be 'agent' or 'fast', got {meta['mode']!r}")
     relay_id = meta.get("relay_id")
+    if owner:
+        if relay_id is not None and relay_id != owner:
+            raise APIError(403, "forbidden", "a user's sessions go through their own relay only")
+        relay_id = owner
     if relay_id is not None:
         # The session's model calls go through this user's relay, on their key,
         # with the model they chose (metadata.model; else the agent's).
@@ -859,6 +865,7 @@ async def build_session_record(body: dict, store) -> dict:
         "base_url": None if relay_id else agent_rec.get("base_url"),
         "api_key": None if relay_id else agent_rec.get("api_key"),
         "relay_id": relay_id,
+        "owner": owner,
         "title": body.get("title"),
         "metadata": body.get("metadata") or {},
         "permission_policy": {"type": "always_allow", "tools": None},
@@ -898,8 +905,10 @@ async def _require_allowed(broker: Any, record: dict) -> None:
 async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     store = request.app.state.store
     broker = request.app.state.broker
-    record = await build_session_record(body, store)
-    await check_session(request, record)
+    owner = owner_of(request)
+    record = await build_session_record(body, store, owner=owner)
+    # A user's session covers public videos only, whatever scope the request is in.
+    await check_session(request, record, public=True if owner else None)
     await _require_allowed(broker, record)
     await store.create_session(record)
 
@@ -948,7 +957,9 @@ async def list_sessions(request: Request, limit: int = Query(50)) -> dict:
     """List sessions (newest first) so Studio can show real, server-side history
     across browsers/reinstalls instead of localStorage. Not part of the Managed
     Agents SDK surface; Studio-facing."""
-    recs = await request.app.state.store.list_sessions(limit=limit)
+    owner = owner_of(request)
+    # A user (X-Ambient-Owner) lists only their own sessions.
+    recs = await request.app.state.store.list_sessions(limit=limit, **({"owner": owner} if owner else {}))
     return {"data": [_session_resource(r) for r in recs], "has_more": False}
 
 
@@ -1065,7 +1076,7 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
             raise not_found("session", session_id)
         record = await store.append_event(session_id, "user.message", {"content": text})
         # A public-scope caller can lower the session's caps but not raise them.
-        ceiling = run_caps.public_ceiling() if public_only(request) else None
+        ceiling = run_caps.public_ceiling() if public_only(request) or session_record.get("owner") else None
         runner.run_caller = usage_log.caller(request, session_record)
         await runner.submit_user_message(text, output_structure=output_structure,
                                          caps_ceiling=ceiling)

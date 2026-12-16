@@ -263,9 +263,11 @@ class OwnerSessionTest(unittest.IsolatedAsyncioTestCase):
         from ambient.jobs.manifest_services import build_services
 
         seen: list[tuple[str, str]] = []
+        owners: dict[str, str] = {}
 
         def handle(req: httpx.Request) -> httpx.Response:
             seen.append((req.url.path, req.headers.get("x-ambient-scope") or ""))
+            owners[req.url.path] = req.headers.get("x-ambient-owner") or ""
             if req.url.path.endswith("/agents"):
                 return httpx.Response(200, json={"id": "agt_1"})
             if req.url.path.endswith("/sessions"):
@@ -278,12 +280,102 @@ class OwnerSessionTest(unittest.IsolatedAsyncioTestCase):
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://engine/v1")
         svc = build_services(None, None, None, None, engine=lambda: client)
-        await svc.agent("vid_pub_0", "Make a record", {"type": "object"}, {"public": True, "relay_id": A})
+        await svc.agent("vid_pub_0", "Make a record", {"type": "object"}, {"public": True, "relay_id": A, "owner": A})
         scopes = dict(seen)
         self.assertEqual(scopes["/v1/agents"], "")                 # the definition is made outside it
         self.assertEqual(scopes["/v1/sessions"], "public")
         self.assertEqual(scopes["/v1/sessions/ses_1/events"], "public")
+        self.assertEqual(owners["/v1/sessions"], A)              # and the session is theirs
+        self.assertEqual(owners["/v1/agents"], "")
         await client.aclose()
+
+
+class _Request:
+    def __init__(self, headers=None, store=None, index=None, session_id=None, read_only=False):
+        from types import SimpleNamespace
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.app = SimpleNamespace(state=SimpleNamespace(store=store, index=index))
+        self.path_params = {"session_id": session_id} if session_id else {}
+        self.state = SimpleNamespace(read_only=read_only)
+        self.method, self.scope = "GET", {}
+
+
+class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        from tests.test_sdk_compat import _FakeAgentStore, _FakeRequest
+        from ambient.server.routes import managed_agents as ma
+        self.ma = ma
+        self.store = _FakeAgentStore()
+        self.agent = await ma.create_agent(_FakeRequest(self.store), {"name": "n", "model": "vision/model"})
+
+    async def test_a_users_session_is_theirs_and_on_their_relay(self):
+        from ambient.server import relay
+        from ambient.server.errors import APIError
+        body = {"agent": self.agent["id"], "metadata": {"video_id": "vid_pub_0"}}
+        with mock.patch.object(relay, "check_session_model", return_value=None):
+            rec = await self.ma.build_session_record(body, self.store, owner=A)
+            self.assertEqual((rec["owner"], rec["relay_id"]), (A, A))
+            with self.assertRaises(APIError) as ctx:
+                await self.ma.build_session_record(
+                    {**body, "metadata": {**body["metadata"], "relay_id": B}}, self.store, owner=A)
+            self.assertEqual(ctx.exception.status_code, 403)
+        rec = await self.ma.build_session_record(body, self.store)
+        self.assertIsNone(rec["owner"])                                # an admin's, as before
+
+    async def test_only_its_owner_reaches_a_users_session(self):
+        from ambient.server.errors import APIError
+        from ambient.server.scope import require_scope_allows
+
+        class Sessions:
+            async def get_session(self, sid):
+                return {"session_id": sid, "owner": A, "video_id": "vid_pub_0"} if sid == "ses_a" else None
+        with self.assertRaises(APIError) as ctx:
+            await require_scope_allows(_Request({"x-ambient-owner": B}, Sessions(), session_id="ses_a"))
+        self.assertEqual(ctx.exception.status_code, 404)
+        await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), session_id="ses_a"))
+        await require_scope_allows(_Request({}, Sessions(), session_id="ses_a"))          # an admin
+        with self.assertRaises(APIError) as ctx:
+            await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), read_only=True))
+        self.assertEqual(ctx.exception.status_code, 403)                # the read key may not act for a user
+
+    async def test_a_users_session_covers_public_videos_only(self):
+        from ambient.server.errors import APIError
+        from ambient.server.scope import check_session
+        req = _Request({"x-ambient-owner": A}, _Files(), _Index())
+        await check_session(req, {"video_id": "vid_pub_0"}, public=True)
+        for record in ({"video_id": "vid_priv_0"}, {"video_ids": ["vid_pub_0", "vid_priv_1"]},
+                       {"collection_id": "col_priv"}):
+            with self.assertRaises(APIError, msg=record):
+                await check_session(req, record, public=True)
+        await check_session(req, {"collection_id": "col_pub"}, public=True)
+
+
+class BatchedCheckTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_long_list_is_checked_a_batch_at_a_time(self):
+        from ambient.server.errors import APIError
+        from ambient.server.scope import public_video_ids
+
+        class Store(_Files):
+            def __init__(self):
+                self.batches = []
+
+            async def collections_of(self, ids):
+                self.batches.append(len(ids))
+                return {i: ("col_pub" if i.startswith("vid_pub_") else "col_priv") for i in ids
+                        if i.startswith(("vid_pub_", "vid_priv_"))}
+
+            async def get_file(self, video_id):
+                raise AssertionError("looked up one at a time")
+        store = Store()
+        ids = [f"vid_pub_{i}" for i in range(12000)]
+        await public_video_ids(_Request({}, store, _Index()), ids)
+        self.assertEqual(store.batches, [5000, 5000, 2000])
+        with self.assertRaises(APIError):
+            await public_video_ids(_Request({}, Store(), _Index()), ids[:10] + ["vid_priv_3"])
+        with self.assertRaises(APIError):
+            await public_video_ids(_Request({}, Store(), _Index()), ["nope"])
+        # A store without the batch lookup still works, one video at a time.
+        await public_video_ids(_Request({}, _Files(), _Index()), ["vid_pub_1"])
 
 
 if __name__ == "__main__":

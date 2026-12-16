@@ -278,6 +278,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
             # A user's session is in the public scope: public videos only, and the
             # per-run ceilings members have. The agent definition is made without it.
             scoped = {"x-ambient-scope": "public"} if options.get("public") else {}
+            if options.get("owner"):
+                scoped["x-ambient-owner"] = options["owner"]
             resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta}, headers=scoped)
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]

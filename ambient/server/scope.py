@@ -81,15 +81,27 @@ def owner_of(request: Request) -> Optional[str]:
     return value
 
 
+# Videos looked up per query when checking a long list.
+_CHECK_BATCH = 5000
+
+
 async def public_video_ids(request: Request, video_ids: list[str]) -> None:
     """404 for the first video that is not in a public collection: what a user
-    (an owner) may name in a job, whatever scope the request is in."""
+    (an owner) may name in a job, whatever scope the request is in. Long lists
+    are looked up a batch at a time, not one video at a time."""
     public = await public_collection_ids(request)
     store = request.app.state.store
-    for video_id in video_ids:
-        rec = await store.get_file(video_id)
-        if rec is None or rec.get("collection_id") not in public:
-            raise not_found("video", video_id)
+    batched = getattr(store, "collections_of", None)
+    for i in range(0, len(video_ids), _CHECK_BATCH):
+        chunk = video_ids[i:i + _CHECK_BATCH]
+        if batched is not None:
+            found = await batched(chunk)
+        else:
+            found = {v: (rec or {}).get("collection_id") for v in chunk
+                     if (rec := await store.get_file(v)) is not None}
+        for video_id in chunk:
+            if video_id not in found or found[video_id] not in public:
+                raise not_found("video", video_id)
 
 
 def is_public(collection: Optional[dict]) -> bool:
@@ -97,7 +109,14 @@ def is_public(collection: Optional[dict]) -> bool:
 
 
 async def require_scope_allows(request: Request) -> None:
-    """Router dependency: refuse routes a public-scope caller may not use."""
+    """Router dependency: refuse routes a public-scope caller may not use, and
+    sessions of another user to a caller acting for one (X-Ambient-Owner)."""
+    owner = owner_of(request)
+    session_id = request.path_params.get("session_id")
+    if owner and session_id:
+        record = await request.app.state.store.get_session(session_id)
+        if record is None or record.get("owner") != owner:
+            raise not_found("session", session_id)
     if not public_only(request):
         return
     route = request.scope.get("route")
@@ -158,9 +177,17 @@ async def check_files(request: Request, file_ids: list[str]) -> None:
             raise not_found("file", file_id)
 
 
-async def check_session(request: Request, record: dict) -> None:
-    """A public-scope caller may only use a session over public videos."""
-    if not public_only(request):
+async def check_session(request: Request, record: dict, public: Optional[bool] = None) -> None:
+    """A public-scope caller may only use a session over public videos.
+    `public=True` holds any caller to that (a user's session)."""
+    if public and not public_only(request):
+        if record.get("collection_id"):
+            if not is_public(await _collection(request, record["collection_id"])):
+                raise not_found("collection", record["collection_id"])
+        else:
+            await public_video_ids(request, list(record.get("video_ids") or [record.get("video_id") or ""]))
+        return
+    if not (public_only(request) if public is None else public):
         return
     if record.get("collection_id"):
         col = await _collection(request, record["collection_id"])

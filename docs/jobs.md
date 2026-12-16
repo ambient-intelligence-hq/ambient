@@ -121,6 +121,19 @@ Without it a request is an admin's and works in the shared space, as before.
 - **No publishing.** A user's run, trial or full, writes no annotation layer;
   its rows stay with the run.
 
+Sessions take the same header. A session created with `X-Ambient-Owner` is
+that user's (`owner` on the session): it covers public videos only, always
+runs on the user's own relay (`metadata.relay_id` defaults to their id; any
+other is refused), and its runs are held to the per-run ceilings members
+have. Only its owner reaches it (another user gets 404); a user's
+`GET /v1/sessions` lists only their own; admins, who send no owner, see
+every session. The header narrows jobs and sessions only: for the read routes
+Studio sends `X-Ambient-Scope: public` with it, as for any member, and for
+`/v1/jobs`, which the public scope does not reach, the owner header alone.
+
+A long list of videos is checked a batch of 5000 at a time, in one query
+each, not one video at a time.
+
 ### Runs on a user's own key (relay)
 
 `"relay_id": "<id>"` on a manifest run sends its model calls through a relay

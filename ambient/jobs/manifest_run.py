@@ -678,6 +678,7 @@ class _VideoRun:
                 options["relay_id"] = self.relay_id
             if self.owner:
                 options["public"] = True      # a user's session sees public videos only
+                options["owner"] = self.owner  # and is theirs
             slots = self._agent_slots.setdefault(step.id, asyncio.Semaphore(step.at_once))
         else:
             options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
