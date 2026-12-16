@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomBytes } from "node:crypto";
 import {
   accessMode,
   isGithubLoginAllowed,
@@ -18,12 +19,19 @@ import {
 } from "@/lib/ambient/engine";
 import {
   addQuotaUse,
+  countResultPages,
+  createResultPage,
   findAccessToken,
+  getResultPage,
+  listResultFeedback,
   removeQuotaUse,
+  replaceResultPage,
   touchAccessToken,
 } from "@/lib/db/queries";
 import { type Bucket, isLimited, quotaSubject } from "@/lib/quota";
 import { takeQuota } from "@/lib/quota-server";
+import { NEW_PAGE_VISIBILITY } from "@/lib/results/visibility";
+import { type JobEngine, type JobTool, jobToolNamed } from "./jobs";
 import {
   framesAllowed,
   mcpLimit,
@@ -122,13 +130,14 @@ async function engineJson(
   caller: McpCaller,
   method: "GET" | "POST",
   path: string,
-  body?: unknown
+  body?: unknown,
+  scope: EngineScope = caller.scope
 ) {
   const res = await engineFetch(
     method,
     path,
     body === undefined ? undefined : JSON.stringify(body),
-    caller.scope,
+    scope,
     caller.userId,
     "mcp"
   );
@@ -137,6 +146,31 @@ async function engineJson(
     throw new EngineError(res.status, `engine ${method} ${path}`, raw);
   }
   return raw ? JSON.parse(raw) : null;
+}
+
+// How long a question waits its turn when the engine is answering another one
+// for this person, or is at its limit.
+const QUEUE_MS = Math.min(ASK_TIMEOUT_MS, 300_000);
+
+// Send the question, waiting while the engine says it is busy. Agents send
+// several questions at once; the engine answers one per person at a time.
+async function sendWhenFree(sessionId: string, question: string) {
+  const giveUpAt = Date.now() + QUEUE_MS;
+  for (;;) {
+    try {
+      // biome-ignore lint/performance/noAwaitInLoops: one try after another until the engine is free
+      return await sendUserMessage(sessionId, question);
+    } catch (error) {
+      const busy =
+        error instanceof EngineError &&
+        error.status === 429 &&
+        (error.code === "run_in_progress" || error.code === "busy");
+      if (!busy || Date.now() + 4000 > giveUpAt) {
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
 }
 
 // Ask the Ambient agent and wait for the whole answer.
@@ -156,7 +190,7 @@ async function ask(
     caller.userId,
     "mcp"
   );
-  const { seq } = await sendUserMessage(session.id, question);
+  const { seq } = await sendWhenFree(session.id, question);
   const abort = AbortSignal.timeout(ASK_TIMEOUT_MS);
   let answer = "";
   let deltas = "";
@@ -222,7 +256,11 @@ async function fetchImage(
   }
 }
 
-function envFor(caller: McpCaller): ToolEnv {
+// How many results pages one person may keep.
+const pagesAllowed = () =>
+  Math.max(1, Number(process.env.MCP_RESULT_PAGES_PER_USER) || 100);
+
+function envFor(caller: McpCaller, origin: string): ToolEnv {
   const limited = isLimited(caller.role);
   const subject = quotaSubject(caller.userId, null);
   const free = { ok: true as const, refund: async () => undefined };
@@ -243,6 +281,44 @@ function envFor(caller: McpCaller): ToolEnv {
     },
     fetchImage,
     framesAllowed,
+    publicGet: (path) => engineJson(caller, "GET", path, undefined, "public"),
+    readFeedback: async (pageId) => {
+      const page = await getResultPage(pageId);
+      return page && page.userId === caller.userId
+        ? await listResultFeedback(pageId)
+        : null;
+    },
+    saveResults: async (title, content, replaceId) => {
+      if (replaceId) {
+        return (await replaceResultPage(replaceId, caller.userId, {
+          content,
+          title,
+        }))
+          ? { id: replaceId, ok: true, url: `${origin}/r/${replaceId}` }
+          : {
+              message:
+                "You have no page with that page_id. Leave page_id out to make a new page.",
+              ok: false,
+            };
+      }
+      const limit = pagesAllowed();
+      if ((await countResultPages(caller.userId)) >= limit) {
+        return {
+          message: `You already have ${limit} pages, the most one person can keep. Pass the page_id of one to replace it, or ask the person to delete some on the Studio's Connect page.`,
+          ok: false,
+        };
+      }
+      const id = randomBytes(16).toString("base64url");
+      await createResultPage({
+        content,
+        id,
+        title,
+        tokenId: caller.tokenId,
+        userId: caller.userId,
+        visibility: NEW_PAGE_VISIBILITY,
+      });
+      return { id, ok: true, url: `${origin}/r/${id}` };
+    },
     takeFrames: async (n) => {
       const limit = mcpLimit("framesPerDay");
       if (limit === 0) {
@@ -277,8 +353,13 @@ export async function callTool(
   caller: McpCaller,
   sessionId: string | null,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  origin: string
 ): Promise<ToolResult> {
+  const jobTool = caller.role === "admin" ? jobToolNamed(name) : undefined;
+  if (jobTool) {
+    return await callJobTool(caller, sessionId, jobTool, args);
+  }
   const tool = toolNamed(name);
   if (!tool) {
     return {
@@ -290,7 +371,7 @@ export async function callTool(
   let status = "ok";
   let summary: Record<string, unknown> = {};
   try {
-    const out = await tool.run(args, envFor(caller));
+    const out = await tool.run(args, envFor(caller, origin));
     ({ summary } = out);
     status = out.isError ? String(out.summary.error ?? "error") : "ok";
     return { content: out.content, isError: out.isError };
@@ -307,6 +388,67 @@ export async function callTool(
       status,
       token_id: caller.tokenId,
       tool: name,
+      user_id: caller.userId,
+    }).catch(() => undefined);
+  }
+}
+
+// The engine with the full key, whatever the caller's scope: job routes are
+// closed to the public scope. Only callJobTool uses it, for admins. (Not
+// engineJson with scope undefined: an undefined argument takes its default,
+// the caller's scope.)
+async function jobJson(
+  caller: McpCaller,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown
+) {
+  const res = await engineFetch(
+    method,
+    path,
+    body === undefined ? undefined : JSON.stringify(body),
+    undefined,
+    caller.userId,
+    "mcp"
+  );
+  const raw = await res.text();
+  if (!res.ok) {
+    throw new EngineError(res.status, `engine ${method} ${path}`, raw);
+  }
+  return raw ? JSON.parse(raw) : null;
+}
+
+// A job tool, for an admin: the engine's /v1/jobs routes with the full key.
+async function callJobTool(
+  caller: McpCaller,
+  sessionId: string | null,
+  tool: JobTool,
+  args: Record<string, unknown>
+): Promise<ToolResult> {
+  const jobs: JobEngine = {
+    get: (path) => jobJson(caller, "GET", path),
+    post: (path, body) => jobJson(caller, "POST", path, body ?? {}),
+  };
+  const started = Date.now();
+  let status = "ok";
+  let summary: Record<string, unknown> = {};
+  try {
+    const out = await tool.run(args, jobs);
+    ({ summary } = out);
+    status = out.isError ? String(out.summary.error ?? "error") : "ok";
+    return { content: out.content, isError: out.isError };
+  } catch (error) {
+    status = "failed";
+    throw error;
+  } finally {
+    logToolCall({
+      arguments: tool.logArgs ? tool.logArgs(args) : args,
+      latency_ms: Date.now() - started,
+      result: summary,
+      session_id: sessionId,
+      status,
+      token_id: caller.tokenId,
+      tool: tool.name,
       user_id: caller.userId,
     }).catch(() => undefined);
   }

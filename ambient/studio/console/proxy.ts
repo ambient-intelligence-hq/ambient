@@ -28,6 +28,12 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  // The sealed frame of a results page is asked for without the viewer's
+  // sign-in; the route checks the key the page gave it (lib/results).
+  if (request.method === "GET" && RESULT_FRAME.test(pathname)) {
+    return NextResponse.next();
+  }
+
   // Terms, privacy and attributions can be read by anyone, signed in or not.
   if (request.method === "GET" && isLegalPage(pathname)) {
     return NextResponse.next();
@@ -98,15 +104,19 @@ export async function proxy(request: NextRequest) {
 // What someone who is not signed in may request when visitors are allowed:
 // the visitor pages, and the read-only calls those pages make. The routes
 // behind them ask the engine for public collections only.
+const RESULT_FRAME = /^\/r\/[A-Za-z0-9_-]{16,32}\/frame$/;
 const INDEX_API = "/api/ambient/index/";
 // A video's bytes and its still images.
 const FILE_CONTENT = /^\/api\/ambient\/files\/[^/]+\/(content|thumbnail)$/;
+// How many people said what on a results page (no names).
+const PAGE_FEEDBACK = /^\/api\/results\/[A-Za-z0-9_-]{16,32}\/feedback$/;
 
 function isVisitorRequest(method: string, pathname: string): boolean {
   if (
     method === "GET" &&
     (isVisitorPage(pathname) ||
       FILE_CONTENT.test(pathname) ||
+      PAGE_FEEDBACK.test(pathname) ||
       pathname === "/api/quota")
   ) {
     return true;

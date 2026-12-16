@@ -54,6 +54,8 @@ export class EngineError extends Error {
   // The engine's own error code and sentence, when the body carried them
   // ({"detail":{"error":{"code","message"}}}), e.g. "paused".
   code?: string;
+  // The engine's error details, e.g. a manifest's problems.
+  details?: Record<string, unknown>;
   engineMessage?: string;
   constructor(status: number, message: string, body?: string) {
     super(message);
@@ -65,6 +67,9 @@ export class EngineError extends Error {
       }
       if (typeof err?.message === "string") {
         this.engineMessage = err.message;
+      }
+      if (err?.details && typeof err.details === "object") {
+        this.details = err.details;
       }
     } catch {
       // Not JSON: the status and the raw text are all there is.

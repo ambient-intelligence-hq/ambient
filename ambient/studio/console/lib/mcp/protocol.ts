@@ -5,6 +5,7 @@
 // This file is the message handling only; who is calling, limits and logging
 // are in lib/mcp/server.ts.
 
+import { JOB_MANUAL, JOB_TOOLS } from "./jobs";
 import { MANUAL, TOOLS } from "./tools";
 
 export const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -41,7 +42,36 @@ export type Handlers = {
     name: string,
     args: Record<string, unknown>
   ) => Promise<ToolResult>;
+  // Admins also get the job tools, which spend money on the server's account.
+  admin?: boolean;
 };
+
+const READ_ONLY = { openWorldHint: false, readOnlyHint: true };
+// Job tools start and stop work and write annotation layers.
+const WRITES = {
+  destructiveHint: false,
+  openWorldHint: false,
+  readOnlyHint: false,
+};
+
+function listed(admin: boolean) {
+  return [
+    ...TOOLS.map((t) => ({
+      annotations: READ_ONLY,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      name: t.name,
+    })),
+    ...(admin
+      ? JOB_TOOLS.map((t) => ({
+          annotations: t.readOnly ? READ_ONLY : WRITES,
+          description: t.description,
+          inputSchema: t.inputSchema,
+          name: t.name,
+        }))
+      : []),
+  ];
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -75,7 +105,7 @@ export async function handleMessage(
       const asked = isObject(params) ? params.protocolVersion : undefined;
       return ok({
         capabilities: { tools: { listChanged: false } },
-        instructions: MANUAL,
+        instructions: handlers.admin ? `${MANUAL}\n\n${JOB_MANUAL}` : MANUAL,
         protocolVersion:
           typeof asked === "string" && PROTOCOL_VERSIONS.includes(asked)
             ? asked
@@ -86,18 +116,14 @@ export async function handleMessage(
     case "ping":
       return ok({});
     case "tools/list":
-      return ok({
-        tools: TOOLS.map((t) => ({
-          annotations: { openWorldHint: false, readOnlyHint: true },
-          description: t.description,
-          inputSchema: t.inputSchema,
-          name: t.name,
-        })),
-      });
+      return ok({ tools: listed(Boolean(handlers.admin)) });
     case "tools/call": {
       const name = isObject(params) ? params.name : undefined;
       const args = isObject(params) ? params.arguments : undefined;
-      if (typeof name !== "string" || !TOOLS.some((t) => t.name === name)) {
+      if (
+        typeof name !== "string" ||
+        !listed(Boolean(handlers.admin)).some((t) => t.name === name)
+      ) {
         return rpcError(id, -32_602, `Unknown tool: ${String(name)}`);
       }
       if (args !== undefined && !isObject(args)) {
@@ -124,4 +150,67 @@ export async function handleMessage(
     default:
       return rpcError(id, -32_601, `Method not found: ${method}`);
   }
+}
+
+// An answer that takes minutes, sent as an event stream: something goes down
+// the wire at once and then every `beatMs`, and the answer is the last event.
+// Clients give up on a request that stays silent (Claude Code after a minute),
+// while the model behind the tool is still working. With a `progressToken`
+// from the request the beats are progress notifications, which also restart a
+// client's own per-request clock; without one they are comments.
+export function streamAnswer(
+  work: Promise<RpcResponse | null>,
+  opts: { beatMs?: number; progressToken?: number | string } = {}
+): ReadableStream<Uint8Array> {
+  const enc = new TextEncoder();
+  let beat: ReturnType<typeof setInterval> | undefined;
+  let ticks = 0;
+  return new ReadableStream({
+    cancel() {
+      clearInterval(beat);
+    },
+    start(controller) {
+      const send = (text: string) => {
+        try {
+          controller.enqueue(enc.encode(text));
+        } catch {
+          // The client went away: there is no one to tell.
+        }
+      };
+      const tick = () => {
+        ticks += 1;
+        send(
+          opts.progressToken === undefined
+            ? ": working\n\n"
+            : `event: message\ndata: ${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/progress",
+                params: {
+                  message: "Still working",
+                  progress: ticks,
+                  progressToken: opts.progressToken,
+                },
+              })}\n\n`
+        );
+      };
+      send(": working\n\n");
+      beat = setInterval(tick, opts.beatMs ?? 15_000);
+      work
+        .then(
+          (answer) => answer,
+          () => null
+        )
+        .then((answer) => {
+          clearInterval(beat);
+          if (answer) {
+            send(`event: message\ndata: ${JSON.stringify(answer)}\n\n`);
+          }
+          try {
+            controller.close();
+          } catch {
+            // Already closed by the client.
+          }
+        });
+    },
+  });
 }

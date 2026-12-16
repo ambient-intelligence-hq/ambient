@@ -1,5 +1,6 @@
 import { withBotId } from "botid/next/config";
 import type { NextConfig } from "next";
+import { HOLDER_POLICY } from "./lib/results/frame";
 
 const basePath = process.env.IS_DEMO === "1" ? "/demo" : "";
 
@@ -20,6 +21,14 @@ const nextConfig: NextConfig = {
     : {}),
   cacheComponents: true,
   devIndicators: false,
+  // A results page may hold a frame with an agent's own HTML. That frame may
+  // only ever show this site (lib/results/frame.ts).
+  headers: async () => [
+    {
+      headers: [{ key: "Content-Security-Policy", value: HOLDER_POLICY }],
+      source: "/r/:id",
+    },
+  ],
   // Self-contained server build (.next/standalone: server.js + only the
   // node_modules it traces) for the Docker image. No effect on `next dev`.
   output: "standalone",

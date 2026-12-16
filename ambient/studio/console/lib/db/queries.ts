@@ -20,6 +20,7 @@ import type { ArtifactKind } from "@/components/chat/artifact";
 import type { VisibilityType } from "@/components/chat/visibility-selector";
 import { planTurnAssistantSave } from "../ambient/turn";
 import { ChatbotError } from "../errors";
+import type { ResultContent } from "../mcp/results";
 import { generateUUID } from "../utils";
 import {
   accessToken,
@@ -31,6 +32,8 @@ import {
   document,
   message,
   quotaUsage,
+  resultFeedback,
+  resultPage,
   type Suggestion,
   stream,
   suggestion,
@@ -987,4 +990,150 @@ export async function touchAccessToken(id: string): Promise<void> {
   } catch {
     /* best-effort */
   }
+}
+
+// ---- results pages ----------------------------------------------------------
+const RESULT_COLUMNS = {
+  createdAt: resultPage.createdAt,
+  id: resultPage.id,
+  title: resultPage.title,
+  updatedAt: resultPage.updatedAt,
+  visibility: resultPage.visibility,
+};
+
+export async function getResultPage(id: string) {
+  const [row] = await db.select().from(resultPage).where(eq(resultPage.id, id));
+  return row ?? null;
+}
+
+export async function countResultPages(userId: string): Promise<number> {
+  const [row] = await db
+    .select({ n: count() })
+    .from(resultPage)
+    .where(eq(resultPage.userId, userId));
+  return row?.n ?? 0;
+}
+
+export async function createResultPage(values: {
+  content: ResultContent;
+  id: string;
+  title: string;
+  tokenId: string | null;
+  userId: string;
+  visibility: string;
+}): Promise<void> {
+  await db.insert(resultPage).values(values);
+}
+
+// Change who may open a page, only if it is that person's. Leaves updatedAt
+// alone: the page's contents did not change.
+export async function setResultVisibility(
+  id: string,
+  userId: string,
+  visibility: string
+): Promise<boolean> {
+  const rows = await db
+    .update(resultPage)
+    .set({ visibility })
+    .where(and(eq(resultPage.id, id), eq(resultPage.userId, userId)))
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
+}
+
+// Replace a page's contents, only if it is that person's. Returns whether
+// there was such a page.
+export async function replaceResultPage(
+  id: string,
+  userId: string,
+  values: { content: ResultContent; title: string }
+): Promise<boolean> {
+  const rows = await db
+    .update(resultPage)
+    .set({ ...values, updatedAt: new Date() })
+    .where(and(eq(resultPage.id, id), eq(resultPage.userId, userId)))
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
+}
+
+// One person's pages, newest first.
+export function listResultPages(userId: string, limit = 200) {
+  return db
+    .select(RESULT_COLUMNS)
+    .from(resultPage)
+    .where(eq(resultPage.userId, userId))
+    .orderBy(desc(resultPage.updatedAt))
+    .limit(limit);
+}
+
+// Everyone's pages with who owns each (admins).
+export function listAllResultPages(limit = 500) {
+  return db
+    .select({
+      ...RESULT_COLUMNS,
+      owner: sql<string>`coalesce(${user.githubLogin}, ${user.email})`,
+    })
+    .from(resultPage)
+    .innerJoin(user, eq(resultPage.userId, user.id))
+    .orderBy(desc(resultPage.updatedAt))
+    .limit(limit);
+}
+
+// Delete a page. With `userId`, only if it is that person's.
+export async function deleteResultPage(
+  id: string,
+  userId?: string
+): Promise<boolean> {
+  const rows = await db
+    .delete(resultPage)
+    .where(
+      and(
+        eq(resultPage.id, id),
+        userId ? eq(resultPage.userId, userId) : undefined
+      )
+    )
+    .returning({ id: resultPage.id });
+  return rows.length > 0;
+}
+
+// ---- feedback on results pages ----------------------------------------------
+export async function saveResultFeedback(values: {
+  comment?: string;
+  itemId: string;
+  pageId: string;
+  userId: string;
+  verdict: string;
+}) {
+  const now = new Date();
+  await db
+    .insert(resultFeedback)
+    .values({ ...values, comment: values.comment ?? null, updatedAt: now })
+    .onConflictDoUpdate({
+      set: {
+        comment: values.comment ?? null,
+        updatedAt: now,
+        verdict: values.verdict,
+      },
+      target: [
+        resultFeedback.pageId,
+        resultFeedback.itemId,
+        resultFeedback.userId,
+      ],
+    });
+}
+
+// Everything said about a page, newest first. No names: who said it is kept,
+// not handed out.
+export function listResultFeedback(pageId: string, limit = 2000) {
+  return db
+    .select({
+      comment: resultFeedback.comment,
+      itemId: resultFeedback.itemId,
+      updatedAt: resultFeedback.updatedAt,
+      userId: resultFeedback.userId,
+      verdict: resultFeedback.verdict,
+    })
+    .from(resultFeedback)
+    .where(eq(resultFeedback.pageId, pageId))
+    .orderBy(desc(resultFeedback.updatedAt))
+    .limit(limit);
 }
