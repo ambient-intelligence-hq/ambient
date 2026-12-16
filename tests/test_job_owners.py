@@ -388,6 +388,40 @@ class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
         await check_session(req, {"collection_id": "col_pub"}, public=True)
 
 
+class RelayNamingTest(unittest.IsolatedAsyncioTestCase):
+    """Only a relay's own user, or an admin, may send a session to it."""
+
+    async def asyncSetUp(self) -> None:
+        from types import SimpleNamespace
+        from ambient.server.routes import managed_agents as ma
+        self.app = FastAPI()
+        self.app.include_router(ma.router)
+        self.app.state.store = SimpleNamespace()          # never reached: refused first
+        self.app.state.broker = SimpleNamespace(redis=None)
+        self.patches = [mock.patch.object(settings, "member_key_secret", SECRET),
+                        mock.patch.object(settings, "api_key_read", "read-key")]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self) -> None:
+        for p in self.patches:
+            p.stop()
+
+    async def status(self, headers, relay_id):
+        body = {"metadata": {"video_id": "vid_pub_0", "relay_id": relay_id}}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
+                                     base_url="http://t/v1") as c:
+            return (await c.post("/sessions", json=body, headers=headers)).status_code
+
+    async def test_the_public_scope_cannot_name_a_relay(self):
+        self.assertEqual(await self.status({"x-api-key": "read-key"}, B), 403)
+        self.assertEqual(await self.status({"x-api-key": settings.api_key, "x-ambient-scope": "public"}, B), 403)
+        # (A member naming another member's relay: OwnedSessionTest.)
+        # Their own relay, or an admin's choice, gets past this check (and fails later on the fake store).
+        self.assertNotEqual(await self.status(member_headers(A), A), 403)
+        self.assertNotEqual(await self.status({"x-api-key": settings.api_key}, B), 403)
+
+
 class BatchedCheckTest(unittest.IsolatedAsyncioTestCase):
     async def test_a_long_list_is_checked_a_batch_at_a_time(self):
         from ambient.server.errors import APIError

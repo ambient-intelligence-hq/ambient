@@ -909,6 +909,11 @@ async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> 
     store = request.app.state.store
     broker = request.app.state.broker
     owner = owner_of(request)
+    if (body.get("metadata") or {}).get("relay_id") is not None and not owner and public_only(request):
+        # A relay spends its user's money: only that user (their member key) or
+        # an admin may send a session's calls to it, never the read key or the
+        # public scope, which speak for no one in particular.
+        raise APIError(403, "forbidden", "only a relay's own user, or an admin, can send a session to it")
     record = await build_session_record(body, store, owner=owner)
     # A user's session covers public videos only, whatever scope the request is in.
     await check_session(request, record, public=True if owner else None)
