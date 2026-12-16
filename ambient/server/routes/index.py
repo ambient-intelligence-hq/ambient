@@ -5,6 +5,7 @@ or body values, never as path segments.
 """
 from __future__ import annotations
 
+import json
 import logging
 import statistics
 import time
@@ -632,6 +633,85 @@ async def delete_file_annotations(file_id: str, layer: str, request: Request) ->
     await _file_or_404(request, file_id)
     n = await _index(request).delete_annotations(file_id, layer)
     return {"type": "annotation_layer_deleted", "video_id": file_id, "layer": layer, "annotations": n}
+
+
+_DETAIL_SAMPLE_ROWS = 25
+_DETAIL_MAX_LAYERS = 100
+
+
+def _short(value: Any, limit: int = 200) -> Any:
+    """A value small enough to show as an example."""
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "…"
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False)
+        return value if len(text) <= limit else text[:limit] + "…"
+    return value
+
+
+def _type_name(value: Any) -> str:
+    return ("null" if value is None else "boolean" if isinstance(value, bool) else
+            "number" if isinstance(value, (int, float)) else "string" if isinstance(value, str) else
+            "array" if isinstance(value, list) else "object")
+
+
+async def _layer_details(idx, *, collection_id: Optional[str] = None,
+                         video_id: Optional[str] = None) -> list[dict]:
+    """Each annotation layer with what a few of its rows hold: how they are
+    placed in time, the fields of their data and one row as an example."""
+    out = []
+    for layer in (await idx.annotation_layers(collection_id=collection_id, video_id=video_id))[:_DETAIL_MAX_LAYERS]:
+        rows = [annotation_view(r) for r in await idx.sample_annotations(
+            layer["layer"], collection_id=collection_id, video_id=video_id, limit=_DETAIL_SAMPLE_ROWS)]
+        fields: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            for k, v in r["data"].items():
+                f = fields.setdefault(k, {"name": k, "types": [], "rows": 0, "example": _short(v, 80)})
+                f["rows"] += 1
+                if _type_name(v) not in f["types"]:
+                    f["types"].append(_type_name(v))
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+        sample = None
+        if rows:
+            first = rows[0]
+            sample = {"video_id": first["video_id"], "kind": first["kind"], "start": first["start"],
+                      "end": first["end"], "text": _short(first["text"], 300),
+                      "data": {k: _short(v) for k, v in first["data"].items()}}
+        out.append({**layer, "rows_looked_at": len(rows), "kinds": kinds,
+                    "with_text": sum(1 for r in rows if r["text"]),
+                    "fields": sorted(fields.values(), key=lambda f: f["name"]),
+                    "written_by": rows[0]["source"] if rows else {}, "sample": sample})
+    return out
+
+
+@router.get("/collections/{collection_id}/details")
+async def collection_details(collection_id: str, request: Request) -> dict:
+    """What there is to know about a collection in one answer: what it is, how
+    it was indexed, how long its videos are, the metadata they carry and every
+    annotation layer with its fields and a sample row."""
+    rec = await _get_collection_or_404(request, collection_id)
+    view = await _collection_view(request, rec)
+    files = await request.app.state.store.find_files(collection_id=rec["id"], limit=100000)
+    lengths = sorted(float(f["duration"]) for f in files if f.get("duration"))
+    return {"type": "dataset_details", "collection": view,
+            "video_lengths_s": {"known": len(lengths), "shortest": lengths[0] if lengths else None,
+                                "median": round(statistics.median(lengths), 1) if lengths else None,
+                                "longest": lengths[-1] if lengths else None},
+            "metadata": metadata_summary([f.get("metadata") or {} for f in files], max_values=5),
+            "layers": await _layer_details(_index(request), collection_id=rec["id"])}
+
+
+@router.get("/files/{file_id}/details")
+async def file_details(file_id: str, request: Request) -> dict:
+    """The same for one video: what it is and the annotation layers it has."""
+    f = await _file_or_404(request, file_id)
+    return {"type": "dataset_details",
+            "video": {"video_id": f["video_id"], "filename": f.get("filename"), "duration_s": f.get("duration"),
+                      "collection_id": f.get("collection_id"), "metadata": f.get("metadata") or {},
+                      "index_status": f.get("index_status"), "segments_count": f.get("segments_count")},
+            "layers": await _layer_details(_index(request), video_id=file_id)}
 
 
 @router.get("/collections/{collection_id}/annotation_layers")

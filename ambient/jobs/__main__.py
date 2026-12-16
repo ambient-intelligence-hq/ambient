@@ -92,9 +92,12 @@ def _manifest_command(args: argparse.Namespace) -> int:
             print(f"  {where or '(manifest)'}: {what}", file=sys.stderr)
         return 1
     print(f"{manifest.name}  version {manifest.version}  hash {manifest.hash[:12]}")
-    print(f"  source layer  {manifest.source_layer}")
+    src = manifest.source
+    print("  source        " + (f"layer {src['layer']}" if "layer" in src else
+                                "each video" if "video" in src else f"windows of {src['windows']:g}s"))
     for s in manifest.steps:
-        what = s.model if s.uses == "model" else f"{s.entry_path}:{s.entry_function}"
+        what = (s.model if s.uses == "model" else s.model or "the engine's agent" if s.uses == "agent"
+                else f"{s.entry_path}:{s.entry_function}")
         rows = s.rows_from + (" (filtered)" if s.where is not None else "")
         extra = f"  -> publishes {s.publish}" if s.publish else ""
         print(f"  {s.id:<12} {s.uses:<5} {what:<28} rows from {rows:<20} {s.hash[:10]}{extra}")
@@ -194,7 +197,9 @@ async def main(argv: list[str] | None = None) -> int:
             run_id = await store.create_run(
                 rec["name"], rec["version"], sample["items"], concurrency=args.concurrency,
                 budget_usd=args.budget, kind=args.kind, source=f"sample:{args.sample}",
-                max_attempts=args.max_attempts, lease_seconds=args.lease_seconds, reuse=not args.no_reuse)
+                max_attempts=args.max_attempts, lease_seconds=args.lease_seconds,
+                # manifests reuse their work row by row, never a whole video (see the routes)
+                reuse=not args.no_reuse and rec["spec"].get("executor") != "manifest")
             print(run_id)
         elif args.cmd == "work":
             state = await work(store, args.run_id, tasks=args.tasks, stay_when_paused=args.stay)
