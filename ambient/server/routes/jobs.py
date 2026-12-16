@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 
 from ambient.config import settings
 from ambient.server import pricing
+from ambient.server import relay as relays
 from ambient.server.auth import require_api_key
 from ambient.jobs.manifest import ManifestError, load_manifest, recipe_spec
 from ambient.jobs.manifest.docs import list_topics, read_topic, topic_for
@@ -166,7 +167,11 @@ async def _run_resource(request: Request, run_id: str) -> dict:
 @router.post("/runs", status_code=201)
 async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     """Start a run. Body: `recipe` (and optional `version`), one of `sample` / `collection_id` / `items`,
-    and `kind`, `concurrency`, `budget_usd`, `max_attempts`, `reuse`."""
+    and `kind`, `concurrency`, `budget_usd`, `max_attempts`, `reuse`, `relay_id`.
+
+    `relay_id` sends the run's model calls through that relay, on its user's
+    key (/v1/relay): manifests with model steps only, for now. The run then
+    pauses (`needs_relay`) while no relay is connected and resumes by itself."""
     store = _jobs(request)
     rec = await store.get_recipe(_name(body.get("recipe"), "recipe"), body.get("version"))
     if rec is None:
@@ -187,6 +192,14 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         raise bad_request("max_attempts must be between 1 and 10")
     spec = rec["spec"]
     warnings = []
+    relay_id = body.get("relay_id")
+    if relay_id is not None:
+        try:
+            relay_id = relays.check_relay_id(relay_id)
+        except ValueError as exc:
+            raise bad_request(str(exc))
+        if spec.get("executor") != "manifest":
+            raise bad_request("relay_id is for manifest runs only")
     if spec.get("executor") == "engine":
         if budget <= 0:
             raise bad_request("budget_usd is required for a run that calls a model; the run pauses when it is reached")
@@ -204,8 +217,15 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
         if models and budget <= 0:
             raise bad_request("budget_usd is required for a manifest with model or agent steps; "
                               "the run pauses when it is reached")
+        if relay_id and any(st.uses == "agent" for st in manifest.steps):
+            raise bad_request("agent steps cannot run through a relay yet; this manifest has one")
         unpriced = [m for m in models if not pricing.is_priced(m)]
-        if unpriced:
+        if unpriced and relay_id:
+            # The budget protects the user's money here, not the server's, and
+            # providers like OpenRouter report each call's cost with the answer.
+            warnings.append(f"no price for {', '.join(unpriced)}: the budget counts the cost the provider "
+                            "reports with each answer, and nothing for calls where it reports none")
+        elif unpriced:
             raise bad_request(
                 f"no price for {', '.join(unpriced)}, so this run's budget could not count their calls. "
                 "Prices are the operator's to set: MODEL_PRICES on the server, as JSON "
@@ -223,8 +243,18 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
             pass
     run_id = await store.create_run(
         rec["name"], rec["version"], items, concurrency=concurrency, budget_usd=budget, kind=kind,
-        source=source, max_attempts=max_attempts, reuse=reuse)
+        source=source, max_attempts=max_attempts, reuse=reuse, relay_id=relay_id)
+    if relay_id and not await _relay_connected(request, relay_id):
+        warnings.append("no relay is connected for this relay_id: the run waits (paused, needs_relay) "
+                        "and starts by itself when one connects")
     return {**await _run_resource(request, run_id), "warnings": warnings}
+
+
+async def _relay_connected(request: Request, relay_id: str) -> bool:
+    broker = getattr(request.app.state, "broker", None)
+    if getattr(broker, "redis", None) is None:
+        return False
+    return await relays.connected(broker, relay_id)
 
 
 @router.get("/runs")
@@ -401,9 +431,16 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
     row_id = body.get("row_id")
     if row_id is not None and not isinstance(row_id, str):
         raise bad_request("row_id must be a string")
+    relay_id = body.get("relay_id")
+    if relay_id is not None:
+        try:
+            relay_id = relays.check_relay_id(relay_id)
+        except ValueError as exc:
+            raise bad_request(str(exc))
     from ambient.jobs.executors import ItemError
     try:
-        out = await svc._manifest_executor().probe(spec, video_id, step, row_id=row_id, call=bool(body.get("call")))
+        out = await svc._manifest_executor().probe(spec, video_id, step, row_id=row_id, call=bool(body.get("call")),
+                                                   relay_id=relay_id)
     except ItemError as exc:
         if exc.kind == "missing":
             raise not_found("video", video_id)
@@ -490,7 +527,8 @@ async def retry_run(run_id: str, request: Request, body: dict[str, Any] = Body(d
     manifest = ((rec or {}).get("spec") or {}).get("executor") == "manifest"
     new_id = await store.create_run(
         run["recipe_name"], run["recipe_version"], failed, concurrency=concurrency, budget_usd=budget,
-        kind=run["kind"], source=f"retry:{run_id}", max_attempts=run["max_attempts"], reuse=not manifest)
+        kind=run["kind"], source=f"retry:{run_id}", max_attempts=run["max_attempts"], reuse=not manifest,
+        relay_id=run.get("relay_id"))
     return await _run_resource(request, new_id)
 
 

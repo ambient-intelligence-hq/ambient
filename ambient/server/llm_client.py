@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import AsyncIterator, Optional
+from typing import Any, AsyncIterator, Optional
+from urllib.parse import urlparse
 
 import aiohttp
 
@@ -35,42 +36,23 @@ class _RetryableStatus(Exception):
     pass
 
 
-async def stream_chat_completion(
-    *,
-    model: str,
-    messages: list[dict],
-    tools: list[dict],
-    max_tokens: int = 16000,
-    reasoning_enabled: bool = True,
-    base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-    timeout: int = 300,
-    response_format: Optional[dict] = None,
-    extra_body: Optional[dict] = None,
-) -> AsyncIterator[dict]:
-    endpoint = (base_url or settings.agent_base_url or settings.llm_base_url or "").rstrip("/")
-    api_key = api_key or settings.agent_api_key or settings.llm_api_key
-    if not endpoint:
-        raise ValueError(
-            f"No LLM base_url configured for model {model!r}: set AGENT_BASE_URL/LLM_BASE_URL "
-            "in .env (loaded relative to the repo root), or set base_url on the agent record. "
-            "Without it the endpoint resolves to a bare '/chat/completions', which is not a valid URL."
-        )
-    if not endpoint.endswith("/chat/completions"):
-        endpoint = f"{endpoint}/chat/completions"
-
-    body = {
+def _request_body(endpoint: str, *, model: str, messages: list[dict], tools: list[dict], max_tokens: int,
+                  reasoning_enabled: bool, response_format: Optional[dict], extra_body: Optional[dict],
+                  stream: bool) -> dict:
+    """The chat-completions body, shaped for the provider at `endpoint`."""
+    body: dict[str, Any] = {
         "model": model,
         "max_tokens": max_tokens,
         "messages": messages,
-        "stream": True,
+        "stream": stream,
+    }
+    if stream:
         # Ask the provider to include a final usage chunk in the stream so the
         # runner can attribute token/cost to the session. `stream_options` is the
         # OpenAI-native switch; `usage.include` is OpenRouter's (which also returns
         # the actual USD cost). Sending both maximizes coverage, except to strict
         # hosted APIs that reject unknown fields.
-        "stream_options": {"include_usage": True},
-    }
+        body["stream_options"] = {"include_usage": True}
     service = classify_service(endpoint)
     strict = service in _STRICT_SERVICES
     if service == "openai":
@@ -97,6 +79,115 @@ async def stream_chat_completion(
         # Passthrough for provider-specific params (e.g. vLLM chat_template_kwargs
         # to toggle a thinking model). Callers own compatibility.
         body.update(extra_body)
+    return body
+
+
+def _as_chunk(answer: dict) -> dict:
+    """A whole (non-streamed) chat-completions answer, as the one stream chunk
+    `assemble_assistant_message` folds: the message as a delta, its finish
+    reason, and the usage."""
+    choices = []
+    for i, choice in enumerate(answer.get("choices") or []):
+        msg = choice.get("message") or {}
+        delta: dict[str, Any] = {"role": "assistant"}
+        if msg.get("content") is not None:
+            delta["content"] = msg["content"]
+        thinking = msg.get("reasoning") or msg.get("reasoning_content")
+        if isinstance(thinking, str) and thinking:
+            delta["reasoning"] = thinking
+        calls = []
+        for n, tc in enumerate(msg.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            args = fn.get("arguments")
+            calls.append({"index": n, "id": tc.get("id"), "type": "function",
+                          "function": {"name": fn.get("name"),
+                                       "arguments": args if isinstance(args, str) else json.dumps(args or {})}})
+        if calls:
+            delta["tool_calls"] = calls
+        choices.append({"index": choice.get("index", i), "delta": delta,
+                        "finish_reason": choice.get("finish_reason")})
+    chunk: dict[str, Any] = {"choices": choices}
+    for key in ("id", "model", "created", "provider"):
+        if answer.get(key) is not None:
+            chunk[key] = answer[key]
+    if isinstance(answer.get("usage"), dict):
+        chunk["usage"] = answer["usage"]
+    return chunk
+
+
+async def _through_relay(relay: Any, *, model: str, messages: list[dict], tools: list[dict], max_tokens: int,
+                         reasoning_enabled: bool, timeout: int, response_format: Optional[dict],
+                         extra_body: Optional[dict]) -> AsyncIterator[dict]:
+    from ambient.server.relay import NeedsRelay
+
+    details = await relay.info()
+    if details is None:
+        raise NeedsRelay(f"no relay is connected for {relay.relay_id}")
+    # Shape the request for the provider the relay calls; with none reported, a
+    # plain body any OpenAI-compatible server takes.
+    endpoint = (details.get("provider_base_url") or "relay").rstrip("/")
+    body = _request_body(endpoint, model=model, messages=messages, tools=tools, max_tokens=max_tokens,
+                         reasoning_enabled=reasoning_enabled, response_format=response_format,
+                         extra_body=extra_body, stream=False)
+    where = urlparse(endpoint).netloc or "the relay's provider"
+    logger.info("LLM call to %s through relay %s", model, relay.relay_id)
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        got = await relay.call(body, timeout=timeout + 30)
+        status, answer = got["status"], got["body"]
+        if status == 200 and isinstance(answer, dict):
+            if answer.get("error") and not answer.get("choices"):
+                raise RuntimeError(f"error from {where}: {json.dumps(answer['error'])[:500]}")
+            yield _as_chunk(answer)
+            return
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        msg = f"HTTP {status} from {where} (through the relay): {str(text)[:500]}"
+        if status not in _RETRY_STATUS or attempt == len(_RETRY_DELAYS):
+            raise RuntimeError(msg)
+        delay = _RETRY_DELAYS[attempt]
+        logger.warning("relayed call to %s failed (%s); retry %d in %.0fs", model, msg[:200], attempt + 1, delay)
+        await asyncio.sleep(delay)
+
+
+async def stream_chat_completion(
+    *,
+    model: str,
+    messages: list[dict],
+    tools: list[dict],
+    max_tokens: int = 16000,
+    reasoning_enabled: bool = True,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: int = 300,
+    response_format: Optional[dict] = None,
+    extra_body: Optional[dict] = None,
+    relay: Any = None,
+) -> AsyncIterator[dict]:
+    """`relay` (an `ambient.server.relay.Channel`) sends the request through the
+    user's relay instead of to the server's provider: the body is shaped for
+    the provider the relay reported, no key is attached, and the whole answer
+    comes back as one chunk. Raises the relay's errors (NeedsRelay,
+    RelayTimeout, RelayRefused)."""
+    if relay is not None:
+        async for chunk in _through_relay(relay, model=model, messages=messages, tools=tools,
+                                          max_tokens=max_tokens, reasoning_enabled=reasoning_enabled,
+                                          timeout=timeout, response_format=response_format,
+                                          extra_body=extra_body):
+            yield chunk
+        return
+    endpoint = (base_url or settings.agent_base_url or settings.llm_base_url or "").rstrip("/")
+    api_key = api_key or settings.agent_api_key or settings.llm_api_key
+    if not endpoint:
+        raise ValueError(
+            f"No LLM base_url configured for model {model!r}: set AGENT_BASE_URL/LLM_BASE_URL "
+            "in .env (loaded relative to the repo root), or set base_url on the agent record. "
+            "Without it the endpoint resolves to a bare '/chat/completions', which is not a valid URL."
+        )
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = f"{endpoint}/chat/completions"
+
+    body = _request_body(endpoint, model=model, messages=messages, tools=tools, max_tokens=max_tokens,
+                         reasoning_enabled=reasoning_enabled, response_format=response_format,
+                         extra_body=extra_body, stream=True)
 
     headers = {
         "Content-Type": "application/json",

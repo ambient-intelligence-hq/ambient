@@ -90,6 +90,45 @@ videos is fixed when the run starts.
 Results stay in the job tables. Each output carries `_session` (the session
 that produced it) and `_tokens`.
 
+### Runs on a user's own key (relay)
+
+`"relay_id": "<id>"` on a manifest run sends its model calls through a relay
+the user runs, which adds their key and calls their provider. The engine puts
+each request on that relay's queue in Redis and waits for the answer; it
+never sees the key. The routes, full key only and closed to the public scope:
+
+| Route | |
+|---|---|
+| `POST /v1/relay/{relay_id}/hello` | What the relay calls: `provider_base_url`, `models`, `spend_cap_usd`, `spent_usd`, `client`, `version`. Other fields are dropped. |
+| `POST /v1/relay/{relay_id}/next` | Waits up to `wait` seconds (25 at most) for a request: `{id, path, body}`, or 204. |
+| `POST /v1/relay/{relay_id}/answer` | `{id, status, body}` as the provider answered, `{id, refused}`, or `{id, error}`. |
+| `GET /v1/relay/{relay_id}` | Connected or not, last seen, requests waiting, what it reported. |
+
+How such a run differs:
+
+- **No relay, no run.** With none connected the run pauses
+  (`pause_reason: "needs_relay"`) and starts again by itself when one
+  connects. A relay counts as gone 40 s after it last asked for work or said
+  hello; a call waiting on a relay that went away ends at once and its video
+  waits with the run.
+- **Requests are shaped for the relay's provider** (`provider_base_url`), and
+  frames are fitted to that provider's limits. Answers come back whole, not
+  streamed.
+- **Money**: the daily spend cap does not apply and the cost is not added to
+  today's spend. The run's budget counts the cost the provider reports with
+  each answer, else the price list, else $0; a model the price list lacks is
+  a warning, not a refusal. The pause switch still applies.
+- **Refusals**: a relay may refuse a call (its own spend cap, a model it does
+  not allow). The row fails as `relay_refused` with the relay's reason and is
+  not tried again in that run.
+- **Not yet**: agent steps (a run with one is refused), and runs other than
+  manifests.
+
+`integrations/key_relay.py` is a minimal relay for development: the key from
+`RELAY_PROVIDER_API_KEY`, a spend cap, an allowed-model list and a local log
+of every call. It talks to these routes with the engine's key; the relay
+people install talks to Studio with their own token instead.
+
 ## Settings
 
 | Setting | Default | |

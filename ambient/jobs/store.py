@@ -96,6 +96,8 @@ CREATE INDEX IF NOT EXISTS job_step_rows_video_idx ON job_step_rows(step_hash, v
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS start_s DOUBLE PRECISION;
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS end_s DOUBLE PRECISION;
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS call_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- Set when the run's model calls go through a user's relay (on their key).
+ALTER TABLE job_runs ADD COLUMN IF NOT EXISTS relay_id TEXT;
 CREATE TABLE IF NOT EXISTS job_calls (
     call_id TEXT PRIMARY KEY,
     step_hash TEXT NOT NULL,
@@ -330,7 +332,7 @@ class JobStore:
                          concurrency: int = 4, budget_usd: float = 0.0, kind: str = "trial",
                          source: Optional[str] = None, max_attempts: int = 3,
                          lease_seconds: float = 120, retry_seconds: float = 2,
-                         reuse: bool = True) -> str:
+                         reuse: bool = True, relay_id: Optional[str] = None) -> str:
         """Start a run over `items`. The list is frozen here.
 
         With `reuse`, an item this recipe version already finished in an earlier
@@ -345,10 +347,10 @@ class JobStore:
         async with self._pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO job_runs(id, recipe_name, recipe_version, kind, source, concurrency, current_limit,"
-                " budget_usd, max_attempts, lease_seconds, retry_seconds)"
-                " VALUES ($1,$2,$3,$4,$5,$6,$6::int,$7,$8,$9,$10)",
+                " budget_usd, max_attempts, lease_seconds, retry_seconds, relay_id)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$6::int,$7,$8,$9,$10,$11)",
                 run_id, recipe_name, recipe_version, kind, source, concurrency, float(budget_usd),
-                max_attempts, float(lease_seconds), float(retry_seconds))
+                max_attempts, float(lease_seconds), float(retry_seconds), relay_id)
             await conn.executemany(
                 "INSERT INTO job_items(run_id, item_id, position) VALUES ($1, $2, $3)",
                 [(run_id, item, i) for i, item in enumerate(items)])

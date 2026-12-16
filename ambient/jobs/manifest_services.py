@@ -139,10 +139,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
 
         return await asyncio.to_thread(work)
 
-    def fit(model_id: str, frame_list: list[Any]) -> list[Any]:
+    def fit(model_id: str, frame_list: list[Any], base_url: Optional[str] = None) -> list[Any]:
         # Stay inside what this model takes in one request (measured per provider).
+        # `base_url`: the provider a relay calls, when the run goes through one.
         from ambient import media_budget as mb
-        budget = mb.budget_for(settings.llm_base_url, model_id)
+        budget = mb.budget_for(base_url or settings.llm_base_url, model_id)
         return fit_frames(frame_list, budget.images, int(budget.inline_bytes * 0.9) if budget.inline_bytes else None)
 
     async def model(model_id: str, text: str, frame_list: list[Any], schema: dict[str, Any],
@@ -151,9 +152,17 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         from ambient.llm import construct_payload, normalize_usage
         from ambient.server.errors import APIError
         from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
+        from ambient.server import relay as relays
         from ambient.server.pricing import estimate_cost
 
-        if broker is not None:
+        # A run on a user's relay calls their provider with their key: the daily
+        # cap (which guards the server's account) does not apply to it, and its
+        # cost is not added to today's spend. The pause switch still applies.
+        channel = relays.Channel(broker, options["relay_id"]) if options.get("relay_id") else None
+        if channel is not None:
+            if (await spend.status(broker))["paused"]:
+                raise ModelCallError("engine_paused", "the engine is paused")
+        elif broker is not None:
             try:
                 await spend.require_runs_allowed(broker)
             except APIError as exc:
@@ -179,10 +188,17 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     response_format=build_response_format("answer", schema),
                     reasoning_enabled=thinking,
                     max_tokens=int(options.get("max_tokens") or 4000), extra_body=extra or None,
-                    base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=180):
+                    base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=180,
+                    relay=channel):
                 chunks.append(chunk)
         except asyncio.CancelledError:
             raise
+        except relays.NeedsRelay as exc:
+            raise ModelCallError("needs_relay", str(exc)) from None
+        except relays.RelayRefused as exc:
+            raise ModelCallError("relay_refused", f"the relay refused the call: {exc}") from None
+        except relays.RelayTimeout as exc:
+            raise ModelCallError("timeout", str(exc)) from None
         except Exception as exc:  # noqa: BLE001 - classified for the job
             raise ModelCallError(_kind(exc), f"{type(exc).__name__}: {str(exc)[:400]}") from None
         message, finish, _tools, reasoning, usage = assemble_assistant_message(chunks)
@@ -191,7 +207,7 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         if cost is None and norm:
             cost = estimate_cost(model_id, norm)
         cost = float(cost or 0.0)
-        if broker is not None and cost:
+        if broker is not None and cost and channel is None:
             try:
                 await spend.add(broker, cost)
             except Exception:  # noqa: BLE001 - the cap is best-effort, the answer is not
@@ -333,4 +349,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
 
-    return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model, publish=publish)
+    async def relay_info(relay_id: str) -> Optional[dict[str, Any]]:
+        from ambient.server import relay as relays
+        if getattr(broker, "redis", None) is None:
+            return None
+        return await relays.info(broker, relay_id)
+
+    return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model,
+                    publish=publish, relay=relay_info)

@@ -6,6 +6,7 @@ from ambient.config import settings
 from ambient.server.broker import Broker
 from ambient.server.ingest import IngestWorker
 from ambient.server.routes import admin, health, index as index_routes, jobs as jobs_routes, managed_agents
+from ambient.server.routes import relay as relay_routes
 from ambient.server.routes.managed_agents import seed_defaults
 from ambient.server.store import Store
 import logging
@@ -102,5 +103,7 @@ app.include_router(index_routes.router)
 app.include_router(admin.router)
 # Jobs: recipes, samples and runs over many videos.
 app.include_router(jobs_routes.router)
+# Relay channel: model calls on a user's own key, through a relay they run.
+app.include_router(relay_routes.router)
 # No same-origin UI is served here: the Studio console (ambient/studio/console) is
 # the single UI and deploys separately, talking to these /v1 routes over the API.
