@@ -27,6 +27,7 @@ import {
   parseSSE,
   sendUserMessage,
 } from "@/lib/ambient/engine";
+import type { EngineScope } from "@/lib/ambient/engine-auth";
 import { setTurnAnchor } from "@/lib/ambient/session-map";
 
 type AmbientOpts = {
@@ -45,6 +46,11 @@ type AmbientOpts = {
   // Resume only: replay the run that starts after this engine seq (from the turn
   // anchor). Without it the engine falls back to its latest run.
   afterSeq?: number;
+  // Who the turn is for (engineScopeFor, lib/auth-guard.ts): the session is
+  // made, written to and read with it. Resume leaves it out: the resume route
+  // has already checked the viewer may see the chat, and reads its session as
+  // Studio.
+  engineScope?: EngineScope;
 };
 
 // Carried on the finish part's providerMetadata.ambient and copied onto the
@@ -208,7 +214,12 @@ export function createAmbientModel(modelId: string): LanguageModelV2 {
               if (!ambient.videoId) {
                 throw new Error("no video selected (ambient.videoId missing)");
               }
-              const s = await createSession(ambient.videoId, ambient.mode ?? "agent");
+              const s = await createSession(
+                ambient.videoId,
+                ambient.mode ?? "agent",
+                undefined,
+                ambient.engineScope
+              );
               sessionId = s.id;
             }
 
@@ -226,7 +237,7 @@ export function createAmbientModel(modelId: string): LanguageModelV2 {
                 await setTurnAnchor(anchorFor.chatId, { ...turn, state: "pending" });
               }
               try {
-                const sent = await sendUserMessage(sessionId, text);
+                const sent = await sendUserMessage(sessionId, text, ambient.engineScope);
                 runAfterSeq = Math.max(0, Number(sent.seq) - 1);
               } catch (err) {
                 if (anchorFor && turn) {
@@ -262,7 +273,8 @@ export function createAmbientModel(modelId: string): LanguageModelV2 {
                 sessionId,
                 abort ?? undefined,
                 lastEventId,
-                runAfterSeq
+                runAfterSeq,
+                ambient.engineScope
               );
               if (!resp.body) throw new Error("engine stream had no body");
 

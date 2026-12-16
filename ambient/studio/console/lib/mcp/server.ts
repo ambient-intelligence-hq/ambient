@@ -78,13 +78,14 @@ export async function authenticate(
   }
   return {
     role,
-    // Public collections only, an admin's token included: a token sits in
-    // config files and gets pasted around. MCP_ADMIN_SEES_PRIVATE=1 lets an
+    // The token's owner, with their member key: public collections only, an
+    // admin's token included (a token sits in config files and gets pasted
+    // around), and their sessions are theirs. MCP_ADMIN_SEES_PRIVATE=1 lets an
     // admin's token see what the admin sees.
     scope:
       role === "admin" && process.env.MCP_ADMIN_SEES_PRIVATE === "1"
         ? undefined
-        : "public",
+        : { member: row.userId },
     tokenId: row.id,
     userId: row.userId,
   };
@@ -154,12 +155,12 @@ const QUEUE_MS = Math.min(ASK_TIMEOUT_MS, 300_000);
 
 // Send the question, waiting while the engine says it is busy. Agents send
 // several questions at once; the engine answers one per person at a time.
-async function sendWhenFree(sessionId: string, question: string) {
+async function sendWhenFree(sessionId: string, question: string, scope: EngineScope) {
   const giveUpAt = Date.now() + QUEUE_MS;
   for (;;) {
     try {
       // biome-ignore lint/performance/noAwaitInLoops: one try after another until the engine is free
-      return await sendUserMessage(sessionId, question);
+      return await sendUserMessage(sessionId, question, scope);
     } catch (error) {
       const busy =
         error instanceof EngineError &&
@@ -190,7 +191,7 @@ async function ask(
     caller.userId,
     "mcp"
   );
-  const { seq } = await sendWhenFree(session.id, question);
+  const { seq } = await sendWhenFree(session.id, question, caller.scope);
   const abort = AbortSignal.timeout(ASK_TIMEOUT_MS);
   let answer = "";
   let deltas = "";
@@ -203,7 +204,8 @@ async function ask(
       session.id,
       abort,
       lastEventId,
-      Math.max(0, seq - 1)
+      Math.max(0, seq - 1),
+      caller.scope
     );
     if (!resp.body) {
       break;

@@ -31,7 +31,9 @@ export async function mediaUrlFor(
   fetchUrl: typeof getFileUrl = getFileUrl,
   now: () => number = Date.now
 ): Promise<string | null> {
-  const key = `${scope ?? "full"}:${id}`;
+  // Every caller but an admin sees the same thing (public data), so one entry
+  // serves members and visitors alike.
+  const key = `${scope === undefined ? "full" : "public"}:${id}`;
   const hit = cache.get(key);
   if (hit && hit.until > now()) {
     return hit.url;
