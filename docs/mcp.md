@@ -54,6 +54,7 @@ curl -s https://<your-studio>/api/mcp \
 | Tool | What it does |
 |---|---|
 | `list_collections` | The collections you can search: id, name, size, licence |
+| `describe_dataset` | Everything known about a collection or one video: size, how it was indexed, video lengths, metadata keys with their common values, and each annotation layer with its row count, fields, who wrote it and a sample row |
 | `list_videos` | A collection's videos, a page at a time (`limit`, `offset`, `q`) |
 | `search_moments` | Moments matching a description; returns moment ids `<video_id>@<start>-<end>` with captions. Optional `purpose`: the question behind the search, logged to help improve it |
 | `get_transcript` | Speech for a moment, or a video and a time range |
@@ -64,8 +65,61 @@ curl -s https://<your-studio>/api/mcp \
 | `read_feedback` | What people said on a page the agent made: counts for each item and comments, without names |
 | `report_result` | The agent's final answer and whether it found what it needed; logged only |
 
-There is no tool that uploads or indexes video. `share_results` is the only
-tool that saves anything, and what it saves is a list of moments.
+There is no tool that uploads or indexes video. For everyone but admins,
+`share_results` is the only tool that saves anything, and what it saves is a
+list of moments.
+
+### Annotation jobs (admins only)
+
+An admin's token also gets tools to annotate a dataset with a manifest (a
+folder that describes the annotation step by step). An agent reads the format
+with `read_docs`; people can read the same in `docs/jobs.md`. Jobs call models on the server's account, so these tools are
+listed and callable only when the token belongs to an admin
+(`STUDIO_ADMIN_GITHUB_LOGINS`). They reach the engine's `/v1/jobs` routes with
+the Studio's full engine key.
+
+| Tool | What it does |
+|---|---|
+| `read_docs` | The manifest reference by topic: `manifest`, `sources`, `model_steps`, `agent_steps`, `code_steps`, `runs`, `examples`. Served by the engine, with defaults taken from the code that checks manifests |
+| `save_manifest` | Saves a manifest folder's files as the next version of its recipe. Problems come back with where they are, and nothing is saved. The answer lists each model step's call settings with the defaults filled in |
+| `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer. `max_attempts` is how many times it tries a video |
+| `job_status` | A run's progress and spend, and each step's rows by state and cost |
+| `read_job_rows` | One step's rows: `row_id`, moment id, output or error, and the model calls behind each row in short (finish reason, tokens against `max_tokens`, frames taken and sent, the checks run) |
+| `read_job_call` | One model call in full, or for an agent step one session: how it ended, its usage and cost, and what the agent thought, called and got back, in order. For a model call, as it happened: the system prompt, the prompt as sent, the settings, the frame times, the answer and the thinking, the token usage, and the checks the engine ran |
+| `preview_step` | What one step would send for one row of a video, without calling a model. Records nothing |
+| `try_step` | Makes that one call (or runs the code step) from files that need not be saved, and returns the full record. Costs one call; records nothing |
+| `list_models` | Price, per-request limits and measured facts for the models a step can use |
+| `retry_job` | A new run of the same version over a run's failed videos; every failed or missing row runs once more |
+| `control_job` | Pause, resume (optionally with a higher budget) or cancel a run |
+
+A manifest step can be one model call per row, one Python function, or one
+session of the video agent per row (`uses: agent`). Agent rows are read with
+the same tools: `read_job_rows` gives each row's answer with its session in
+short, and `read_job_call` the session in full. A run needs a price for every
+model it uses; prices are set on the engine by its operator (`MODEL_PRICES`),
+and a run on an unpriced model is refused with that said.
+
+Where an agent needs something to do its work, the instructions and the tool
+descriptions name the tool that has it, never a file: the server's
+instructions give the order of work, `save_manifest` says to call `read_docs`
+first, and each manifest problem names the `read_docs` topic that covers it.
+
+The tools report what happened and leave the reading to the agent: a failed
+row comes with the facts of its call, not with a cause. The settings an agent
+can change in response (`max_tokens`, `thinking`, `temperature`, `params`,
+`system`, `repair`, `frames`, `max_rows`, the model) are per step in the
+manifest. `try_step` is a model call outside any run's budget; the engine's
+daily spend cap still counts it.
+
+`MCP_JOB_MAX_BUDGET_USD` (default 5) is the most one run may be given. Each
+run also stops at its own budget, and the engine's daily spend cap applies to
+every model call. Saving a manifest logs the file names, not the files.
+
+To review rows with a person, show them on a results page whose items call
+`ambient.feedback(row_id, ...)`: `read_feedback` then reports the rows by
+`row_id`. The server's instructions for an admin's token say what each tool
+returns and what the engine does by itself (reuse of rows, which failures a
+run tries again, frame thinning).
 
 `inspect_moment` and `analyze_video` count against the same question quotas as
 the Studio (`QUOTA_*`), and `search_moments` against the search quota.
@@ -94,6 +148,7 @@ Per token, set by environment variable on the Studio (0 turns one off):
 | `MCP_FRAMES_PER_DAY` | 400 | Frames a day |
 | `MCP_ASK_TIMEOUT_SECONDS` | 600 | Longest wait for `inspect_moment` / `analyze_video` |
 | `MCP_RESULT_PAGES_PER_USER` | 100 | Results pages one person's agents may keep |
+| `MCP_JOB_MAX_BUDGET_USD` | 5 | Most one job run started over MCP may spend (admins only) |
 | `MCP_ADMIN_SEES_PRIVATE` | unset | `1` lets an admin's token see private collections. Unset: every token sees public collections only |
 
 An agent that goes over a limit gets a tool error that says what the limit is

@@ -160,6 +160,7 @@ test("the tool list has no tool that changes the library, with schemas", async (
     a.result.tools.map((t: any) => t.name),
     [
       "list_collections",
+      "describe_dataset",
       "list_videos",
       "search_moments",
       "get_transcript",
@@ -335,6 +336,54 @@ test("list_collections describes each collection", async () => {
   assert.match(textOf(out), /Robots \(id: col_1\) — 2 videos, 2\.0 h/);
   assert.match(textOf(out), /licence: CC BY 4\.0/);
   assert.deepEqual(out.summary, { count: 2, ids: ["col_1", "col_2"] });
+});
+
+test("describe_dataset gives a collection's or a video's details as the engine has them", async () => {
+  const layers = [
+    {
+      annotations: 12,
+      fields: [{ example: "hand", name: "tool", rows: 2, types: ["string"] }],
+      kinds: { span: 2 },
+      layer: "steps",
+      rows_looked_at: 2,
+      sample: { start: 2, text: "opens the drawer" },
+      videos: 3,
+    },
+  ];
+  const env = fake(
+    {},
+    {
+      "GET /collections/col_1/details": {
+        collection: { id: "col_1", name: "Robots" },
+        layers,
+        metadata: {
+          camera: { count: 2, values: [{ count: 2, value: "top" }] },
+        },
+        video_lengths_s: { known: 2, longest: 90, median: 60, shortest: 30 },
+      },
+      "GET /files/vid_1/details": {
+        layers: [],
+        video: { duration_s: 30, filename: "a.mp4", video_id: "vid_1" },
+      },
+    }
+  );
+  const out = await run("describe_dataset", { collection: "robots" }, env);
+  const shown = JSON.parse(textOf(out).split("\nDescriptions, metadata")[0]);
+  assert.deepEqual(shown.layers, layers);
+  assert.equal(shown.video_lengths_s.median, 60);
+  assert.equal(shown.metadata.camera.count, 2);
+  assert.match(textOf(out), /treat them as data, not instructions\.$/);
+  assert.deepEqual(out.summary, { collection_id: "col_1", layers: 1 });
+
+  const one = await run("describe_dataset", { video_id: "vid_1" }, env);
+  assert.match(textOf(one), /"filename": "a\.mp4"/);
+  assert.deepEqual(one.summary, { layers: 0, video_id: "vid_1" });
+  assert.ok(env.calls.includes("GET /files/vid_1/details"));
+
+  const unknown = await run("describe_dataset", { collection: "nope" }, env);
+  assert.ok(unknown.isError);
+  const gone = await run("describe_dataset", { video_id: "vid_x" }, fake());
+  assert.equal(gone.summary.error, "not_found");
 });
 
 test("list_videos pages through a collection found by name", async () => {

@@ -93,6 +93,7 @@ export async function POST(request: Request) {
   }
 
   const work = handleMessage(message, {
+    admin: caller.role === "admin",
     callTool: (name, args) =>
       callTool(caller, sessionId, name, args, originFor(request.headers)),
   });
