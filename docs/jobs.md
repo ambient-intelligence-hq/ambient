@@ -26,6 +26,7 @@ All routes need the full API key and are closed to the public scope.
 | `GET` | `/v1/jobs/runs?status=` | Recent runs. |
 | `GET` | `/v1/jobs/runs/{id}` | Progress, spend, cost and time per item, failures by kind. |
 | `GET` | `/v1/jobs/runs/{id}/items?state=&after=&limit=` | Each item's output, cost, attempts and error. |
+| `GET` | `/v1/jobs/runs/{id}/recipe` | The recipe version the run used, from its owner's space (for an admin looking at a member's run). |
 | `POST` | `/v1/jobs/runs/{id}/pause` | Stop taking new items; items in flight finish. |
 | `POST` | `/v1/jobs/runs/{id}/resume` | Carry on. `{"budget_usd"}` raises the budget first. |
 | `POST` | `/v1/jobs/runs/{id}/cancel` | End the run. |

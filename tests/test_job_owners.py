@@ -138,6 +138,12 @@ class OwnerApiTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.b.post(f"/runs/{rid}/{action}")).status_code, 404, action)
         self.assertEqual([x["id"] for x in (await self.b.get("/runs")).json()["data"]], [])
         self.assertIn(rid, [x["id"] for x in (await self.a.get("/runs")).json()["data"]])
+        # The recipe a run used, from its owner's space: the admin's own space has none.
+        self.assertEqual((await self.admin.get("/recipes/r")).status_code, 404)
+        rec = await self.admin.get(f"/runs/{rid}/recipe")
+        self.assertEqual((rec.status_code, rec.json()["owner"], rec.json()["name"]), (200, A, "r"))
+        self.assertEqual((await self.a.get(f"/runs/{rid}/recipe")).status_code, 200)
+        self.assertEqual((await self.b.get(f"/runs/{rid}/recipe")).status_code, 404)
         everyone = {x["id"]: x["owner"] for x in (await self.admin.get("/runs")).json()["data"]}
         self.assertEqual(everyone.get(rid), A)
         self.assertEqual((await self.admin.get(f"/runs/{rid}")).status_code, 200)

@@ -322,6 +322,21 @@ async def get_run(run_id: str, request: Request) -> dict:
     return await _run_resource(request, run_id)
 
 
+@router.get("/runs/{run_id}/recipe")
+async def run_recipe(run_id: str, request: Request) -> dict:
+    """The recipe version a run used, from its owner's space: what an admin's
+    page needs for a member's run, whose recipe `GET /recipes/{name}` (the
+    caller's own space) would not find."""
+    store = _jobs(request)
+    run = await store.get_run(run_id, owner_of(request))
+    if run is None:
+        raise not_found("run", run_id)
+    rec = await store.get_recipe(run["recipe_name"], run["recipe_version"], run.get("owner") or "")
+    if rec is None:
+        raise not_found("recipe", f"{run['recipe_name']}@{run['recipe_version']}")
+    return {"type": "job_recipe", **_plain(rec)}
+
+
 @router.get("/runs/{run_id}/items")
 async def list_items(run_id: str, request: Request, state: Optional[str] = Query(None),
                      after: int = Query(-1), limit: int = Query(100, ge=1, le=1000)) -> dict:
