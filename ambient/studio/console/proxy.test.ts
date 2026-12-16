@@ -100,6 +100,12 @@ describe("github access", () => {
     assert.equal(target(settings), "/");
     const create = await proxy(await request("/library/new", "b@x.io", "bob"));
     assert.equal(target(create), "/library");
+    const jobs = await proxy(await request("/jobs", "b@x.io", "bob"));
+    assert.equal(target(jobs), "/");
+    const run = await proxy(
+      await request("/jobs?run=run_abc", "b@x.io", "bob")
+    );
+    assert.equal(target(run), "/");
   });
 
   it("lets members into the rest", async () => {

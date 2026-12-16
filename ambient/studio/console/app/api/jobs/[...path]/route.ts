@@ -1,0 +1,110 @@
+import { type NextRequest, NextResponse } from "next/server";
+import { EngineError } from "@/lib/ambient/engine";
+import { requireRole } from "@/lib/auth-guard";
+import { getRun, jobsJson, listRuns } from "@/lib/jobs/server";
+import { maxBudgetUsd } from "@/lib/mcp/jobs";
+
+// /api/jobs/<engine path>: the jobs page's way to the engine's /v1/jobs routes,
+// for admins only (a run calls models on the server's account). Only what the
+// page reads and the four run actions are let through; anything else is a 404.
+//
+//   GET  /api/jobs/runs                 the recent runs, each with its progress
+//   GET  /api/jobs/runs/run_1           one run
+//   GET  /api/jobs/runs/run_1/steps     ... /rows, /items (query passed on)
+//   GET  /api/jobs/calls/call_1         one call record
+//   GET  /api/jobs/recipes/name?version=3
+//   POST /api/jobs/runs/run_1/pause     ... /resume, /cancel, /retry
+
+const RUN = /^runs\/(run_[A-Za-z0-9]+)$/;
+const RUN_PART = /^runs\/run_[A-Za-z0-9]+\/(steps|rows|items)$/;
+const CALL = /^calls\/call_[A-Za-z0-9]+$/;
+const RECIPE = /^recipes\/[a-z0-9][a-z0-9-]*$/;
+const ACTION = /^runs\/(run_[A-Za-z0-9]+)\/(pause|resume|cancel|retry)$/;
+
+function engineError(error: unknown) {
+  if (error instanceof EngineError) {
+    return NextResponse.json(
+      { code: error.code, error: error.engineMessage ?? error.message },
+      { status: error.status }
+    );
+  }
+  return NextResponse.json(
+    { error: `engine unreachable: ${(error as Error).message}` },
+    { status: 502 }
+  );
+}
+
+type Params = { params: Promise<{ path: string[] }> };
+
+export async function GET(request: NextRequest, { params }: Params) {
+  const guard = await requireRole("admin");
+  if (!guard.ok) {
+    return guard.response;
+  }
+  const joined = (await params).path.join("/");
+  const actor = guard.user.id;
+  const { search } = request.nextUrl;
+  try {
+    if (joined === "runs") {
+      const status = request.nextUrl.searchParams.get("status") ?? undefined;
+      const page = await listRuns({ status }, actor);
+      return NextResponse.json({ ...page, max_budget_usd: maxBudgetUsd() });
+    }
+    const run = RUN.exec(joined);
+    if (run) {
+      return NextResponse.json(await getRun(run[1], actor));
+    }
+    if (RUN_PART.test(joined) || CALL.test(joined) || RECIPE.test(joined)) {
+      return NextResponse.json(
+        await jobsJson("GET", `/${joined}${search}`, actor)
+      );
+    }
+  } catch (error) {
+    return engineError(error);
+  }
+  return NextResponse.json({ error: "not found" }, { status: 404 });
+}
+
+export async function POST(request: NextRequest, { params }: Params) {
+  const guard = await requireRole("admin");
+  if (!guard.ok) {
+    return guard.response;
+  }
+  const joined = (await params).path.join("/");
+  const action = ACTION.exec(joined);
+  if (!action) {
+    return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+  const [, runId, verb] = action;
+  let body: Record<string, unknown> = {};
+  if (verb === "resume" || verb === "retry") {
+    const sent = (await request.json().catch(() => ({}))) as {
+      budget_usd?: unknown;
+    };
+    if (sent.budget_usd !== undefined && sent.budget_usd !== null) {
+      const budget = Number(sent.budget_usd);
+      if (!(Number.isFinite(budget) && budget > 0)) {
+        return NextResponse.json(
+          { error: "budget_usd must be a positive number" },
+          { status: 400 }
+        );
+      }
+      // The same ceiling the MCP job tools keep to.
+      if (budget > maxBudgetUsd()) {
+        return NextResponse.json(
+          { error: `budget_usd may be at most $${maxBudgetUsd()} for one run` },
+          { status: 400 }
+        );
+      }
+      body = { budget_usd: budget };
+    }
+  }
+  try {
+    return NextResponse.json(
+      await jobsJson("POST", `/runs/${runId}/${verb}`, guard.user.id, body),
+      { status: verb === "retry" ? 201 : 200 }
+    );
+  } catch (error) {
+    return engineError(error);
+  }
+}

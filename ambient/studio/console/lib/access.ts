@@ -76,6 +76,7 @@ export function engineKeyProblem(): string | null {
 const ADMIN_PAGES: [prefix: string, fallback: string][] = [
   ["/settings", "/"],
   ["/library/new", "/library"],
+  ["/jobs", "/"],
 ];
 
 export function adminPageFallback(pathname: string): string | null {
