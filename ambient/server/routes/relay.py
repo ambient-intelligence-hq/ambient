@@ -1,10 +1,10 @@
 """The relay channel: how a relay on the user's machine takes model requests
 and returns answers (ambient/server/relay.py).
 
-Full key only, closed to the public scope: a relay does not call these
-directly. Studio does, for the user its own token belongs to, with that
-user's id as `relay_id`, so one user's relay can never take or answer
-another's requests.
+A relay does not call these directly. Studio does, for the user its own token
+belongs to, with that user's member key: a member reaches only the relay whose
+id is their own, so one user's relay can never take or answer another's
+requests. The full key reaches any relay; the read key none.
 """
 from __future__ import annotations
 
@@ -15,15 +15,20 @@ from fastapi import APIRouter, Body, Depends, Request, Response
 from ambient.server import relay
 from ambient.server.auth import require_api_key
 from ambient.server.errors import APIError, bad_request, not_found
-from ambient.server.scope import public_only
+from ambient.server.scope import owner_of, public_only
 
 
-async def _full_key_only(request: Request) -> None:
+async def _own_relay_only(request: Request) -> None:
+    owner = owner_of(request)
+    if owner:
+        if request.path_params.get("relay_id") != owner:
+            raise not_found("relay", str(request.path_params.get("relay_id")))
+        return
     if public_only(request):
         raise APIError(403, "forbidden", "this route is not available in the public scope")
 
 
-router = APIRouter(prefix="/v1/relay", dependencies=[Depends(require_api_key), Depends(_full_key_only)])
+router = APIRouter(prefix="/v1/relay", dependencies=[Depends(require_api_key), Depends(_own_relay_only)])
 
 
 def _broker(request: Request) -> Any:

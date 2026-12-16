@@ -18,10 +18,7 @@ from fastapi import Request
 from ambient.server.errors import APIError, bad_request, not_found
 
 SCOPE_HEADER = "x-ambient-scope"
-# Who a job request acts for: a user id from Studio. Only the full key may send
-# it; without it the request is an admin's, in the shared space.
-OWNER_HEADER = "x-ambient-owner"
-_OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
 VISIBILITIES = ("private", "public")
 
 # (method, route path) pairs a public-scope caller may use. Anything else that
@@ -54,9 +51,10 @@ _ALLOWED = {
 
 
 def public_only(request: Request) -> bool:
-    # The read key (ambient/server/auth.py) is always in the public scope,
-    # whatever the header says.
-    if getattr(getattr(request, "state", None), "read_only", False):
+    # The read key and member keys (ambient/server/auth.py) are always in the
+    # public scope, whatever the header says.
+    state = getattr(request, "state", None)
+    if getattr(state, "read_only", False) or getattr(state, "owner", None):
         return True
     value = (request.headers.get(SCOPE_HEADER) or "").strip().lower()
     if value and value != "public":
@@ -66,19 +64,10 @@ def public_only(request: Request) -> bool:
 
 
 def owner_of(request: Request) -> Optional[str]:
-    """The user a job request acts for (X-Ambient-Owner), or None for an admin.
-
-    The header is not a credential: whoever holds the full key may leave it out.
-    It is how Studio, which knows who is asking, keeps one user's jobs apart from
-    another's and from the shared ones."""
-    value = (request.headers.get(OWNER_HEADER) or "").strip()
-    if not value:
-        return None
-    if getattr(getattr(request, "state", None), "read_only", False):
-        raise APIError(403, "forbidden", f"{OWNER_HEADER} needs the full key")
-    if not _OWNER.match(value):
-        raise bad_request(f"{OWNER_HEADER} must be 1-128 letters, digits or _.:- and start with a letter or digit")
-    return value
+    """The user a request acts for, or None for an admin (or the read key).
+    Set only by a member key that matches that user (ambient/server/auth.py),
+    so it cannot be claimed with a header alone."""
+    return getattr(getattr(request, "state", None), "owner", None)
 
 
 # Videos looked up per query when checking a long list.
@@ -120,7 +109,10 @@ async def require_scope_allows(request: Request) -> None:
     if not public_only(request):
         return
     route = request.scope.get("route")
-    if (request.method, getattr(route, "path", None)) not in _ALLOWED:
+    path = getattr(route, "path", None)
+    # A member also reaches their own jobs (filtered to them in routes/jobs.py).
+    member_route = bool(owner) and isinstance(path, str) and path.startswith("/v1/jobs")
+    if (request.method, path) not in _ALLOWED and not member_route:
         raise APIError(403, "forbidden", "this route is not available in the public scope")
     session_id = request.path_params.get("session_id")
     if session_id:

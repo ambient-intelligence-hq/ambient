@@ -198,6 +198,10 @@ class Settings(BaseSettings):
     # public collections and their videos, search and sessions over them, no
     # changes. For a front end that serves people who are not admins.
     api_key_read: str | None = None
+    # Secret shared with Studio for members' keys. A request for a user carries
+    # their id in X-Ambient-Owner and, as its key, HMAC-SHA256(this secret, id)
+    # in hex (ambient/server/auth.py). Unset: no member requests, admins only.
+    member_key_secret: str | None = None
     server_host: str = "127.0.0.1"
     server_port: int = 8080
     server_db_path: str = "ambient_server.sqlite"

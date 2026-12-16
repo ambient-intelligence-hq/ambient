@@ -24,6 +24,14 @@ from ambient.server.routes import jobs as jobs_routes
 from tests.test_manifest_runs import EGO, Fakes
 
 PG = os.environ.get("TEST_DATABASE_URL") or settings.database_url
+SECRET = "test-member-secret-0123456789abcdef0123456789"
+
+
+def member_headers(owner: str) -> dict:
+    """What Studio sends for a user: their id and their member key."""
+    from ambient.server.auth import member_key
+    with mock.patch.object(settings, "member_key_secret", SECRET):
+        return {"x-api-key": member_key(owner), "x-ambient-owner": owner}
 FAKE = {"executor": "fake", "fake": {"seconds": 0.02}}
 A, B = "user-a", "user-b"
 
@@ -80,17 +88,18 @@ class OwnerApiTest(unittest.IsolatedAsyncioTestCase):
             await self.svc.start()
         self.prices = mock.patch.object(settings, "model_prices", '{"some-model": {"input_per_mtok": 1, "output_per_mtok": 1}}')
         self.prices.start()
+        self.secret = mock.patch.object(settings, "member_key_secret", SECRET)
+        self.secret.start()
 
         def client(owner=None):
-            headers = {"x-api-key": settings.api_key}
-            if owner:
-                headers["x-ambient-owner"] = owner
+            headers = member_headers(owner) if owner else {"x-api-key": settings.api_key}
             return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://t/v1/jobs",
                                      headers=headers)
         self.admin, self.a, self.b = client(), client(A), client(B)
 
     async def asyncTearDown(self) -> None:
         self.prices.stop()
+        self.secret.stop()
         for c in (self.admin, self.a, self.b):
             await c.aclose()
         await self.svc.stop()
@@ -161,11 +170,22 @@ class OwnerApiTest(unittest.IsolatedAsyncioTestCase):
                                                  "relay_id": B})
         self.assertEqual(other.status_code, 403)                  # never someone else's relay
 
-    async def test_the_owner_header_is_checked(self):
-        bad = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://t/v1/jobs",
-                                headers={"x-api-key": settings.api_key, "x-ambient-owner": "has space"})
-        self.assertEqual((await bad.get("/runs")).status_code, 400)
-        await bad.aclose()
+    async def test_who_a_request_is_for_comes_from_its_key(self):
+        async def status(headers):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                         base_url="http://t/v1/jobs", headers=headers) as c:
+                return (await c.get("/runs")).status_code
+        a_key = member_headers(A)["x-api-key"]
+        self.assertEqual(await status({"x-api-key": a_key}), 401)                          # no user named
+        self.assertEqual(await status({"x-api-key": a_key, "x-ambient-owner": B}), 401)    # another user's key
+        self.assertEqual(await status({"x-api-key": settings.api_key, "x-ambient-owner": A}), 403)
+        self.assertEqual(await status({"x-api-key": a_key, "x-ambient-owner": A}), 200)
+        with mock.patch.object(settings, "api_key_read", "read-key"):
+            self.assertEqual(await status({"x-api-key": "read-key", "x-ambient-owner": A}), 403)
+        with mock.patch.object(settings, "member_key_secret", "another-secret-0123456789abcdef0123"):
+            self.assertEqual(await status({"x-api-key": a_key, "x-ambient-owner": A}), 401)   # rotated
+        with mock.patch.object(settings, "member_key_secret", None):
+            self.assertEqual(await status({"x-api-key": a_key, "x-ambient-owner": A}), 401)   # none set
 
 
 class OwnerRowsTest(unittest.IsolatedAsyncioTestCase):
@@ -264,10 +284,12 @@ class OwnerSessionTest(unittest.IsolatedAsyncioTestCase):
 
         seen: list[tuple[str, str]] = []
         owners: dict[str, str] = {}
+        keys: dict[str, str] = {}
 
         def handle(req: httpx.Request) -> httpx.Response:
             seen.append((req.url.path, req.headers.get("x-ambient-scope") or ""))
             owners[req.url.path] = req.headers.get("x-ambient-owner") or ""
+            keys[req.url.path] = req.headers.get("x-api-key") or ""
             if req.url.path.endswith("/agents"):
                 return httpx.Response(200, json={"id": "agt_1"})
             if req.url.path.endswith("/sessions"):
@@ -278,15 +300,19 @@ class OwnerSessionTest(unittest.IsolatedAsyncioTestCase):
                 {"type": "agent.message", "content": [{"type": "text", "text": json.dumps({"ok": True})}]},
                 {"type": "session.status_idle", "stop_reason": "end_turn", "usage": {}}]})
 
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://engine/v1")
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://engine/v1",
+                                   headers={"x-api-key": "the-full-key"})
         svc = build_services(None, None, None, None, engine=lambda: client)
-        await svc.agent("vid_pub_0", "Make a record", {"type": "object"}, {"public": True, "relay_id": A, "owner": A})
-        scopes = dict(seen)
-        self.assertEqual(scopes["/v1/agents"], "")                 # the definition is made outside it
-        self.assertEqual(scopes["/v1/sessions"], "public")
-        self.assertEqual(scopes["/v1/sessions/ses_1/events"], "public")
-        self.assertEqual(owners["/v1/sessions"], A)              # and the session is theirs
+        with mock.patch.object(settings, "member_key_secret", SECRET):
+            await svc.agent("vid_pub_0", "Make a record", {"type": "object"},
+                            {"public": True, "relay_id": A, "owner": A})
+        # The session is opened, used and read with the user's member key: theirs,
+        # and in the public scope. The agent definition is made without it.
+        self.assertEqual(owners["/v1/sessions"], A)
+        self.assertEqual(owners["/v1/sessions/ses_1/events"], A)
+        self.assertEqual(keys["/v1/sessions"], member_headers(A)["x-api-key"])
         self.assertEqual(owners["/v1/agents"], "")
+        self.assertNotEqual(keys["/v1/agents"], keys["/v1/sessions"])
         await client.aclose()
 
 
@@ -296,8 +322,10 @@ class _Request:
         self.headers = {k.lower(): v for k, v in (headers or {}).items()}
         self.app = SimpleNamespace(state=SimpleNamespace(store=store, index=index))
         self.path_params = {"session_id": session_id} if session_id else {}
-        self.state = SimpleNamespace(read_only=read_only)
-        self.method, self.scope = "GET", {}
+        # As require_api_key leaves it after a member key for that user.
+        self.state = SimpleNamespace(read_only=read_only, owner=self.headers.get("x-ambient-owner"))
+        self.method = "GET"
+        self.scope = {"route": SimpleNamespace(path="/v1/sessions/{session_id}")} if session_id else {}
 
 
 class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
@@ -326,17 +354,14 @@ class OwnedSessionTest(unittest.IsolatedAsyncioTestCase):
         from ambient.server.errors import APIError
         from ambient.server.scope import require_scope_allows
 
-        class Sessions:
+        class Sessions(_Files):
             async def get_session(self, sid):
                 return {"session_id": sid, "owner": A, "video_id": "vid_pub_0"} if sid == "ses_a" else None
         with self.assertRaises(APIError) as ctx:
-            await require_scope_allows(_Request({"x-ambient-owner": B}, Sessions(), session_id="ses_a"))
+            await require_scope_allows(_Request({"x-ambient-owner": B}, Sessions(), _Index(), session_id="ses_a"))
         self.assertEqual(ctx.exception.status_code, 404)
-        await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), session_id="ses_a"))
-        await require_scope_allows(_Request({}, Sessions(), session_id="ses_a"))          # an admin
-        with self.assertRaises(APIError) as ctx:
-            await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), read_only=True))
-        self.assertEqual(ctx.exception.status_code, 403)                # the read key may not act for a user
+        await require_scope_allows(_Request({"x-ambient-owner": A}, Sessions(), _Index(), session_id="ses_a"))
+        await require_scope_allows(_Request({}, Sessions(), _Index(), session_id="ses_a"))          # an admin
 
     async def test_a_users_session_covers_public_videos_only(self):
         from ambient.server.errors import APIError
@@ -376,6 +401,37 @@ class BatchedCheckTest(unittest.IsolatedAsyncioTestCase):
             await public_video_ids(_Request({}, Store(), _Index()), ["nope"])
         # A store without the batch lookup still works, one video at a time.
         await public_video_ids(_Request({}, _Files(), _Index()), ["vid_pub_1"])
+
+
+class MemberKeyTest(unittest.TestCase):
+    def test_keys_are_per_user_and_the_secret_is_checked_at_start(self):
+        from ambient.server.auth import api_key_config_error, member_key
+        with mock.patch.object(settings, "member_key_secret", SECRET):
+            self.assertNotEqual(member_key(A), member_key(B))
+            self.assertEqual(member_key(A), member_key(A))
+        with mock.patch.object(settings, "member_key_secret", None):
+            with self.assertRaises(RuntimeError):
+                member_key(A)
+        with mock.patch.multiple(settings, api_key="k" * 40, api_key_read=None, member_key_secret="short"):
+            self.assertIn("at least 32", api_key_config_error())
+        with mock.patch.multiple(settings, api_key="k" * 40, api_key_read=None, member_key_secret="k" * 40):
+            self.assertIn("must differ", api_key_config_error())
+        with mock.patch.multiple(settings, api_key="k" * 40, api_key_read=None, member_key_secret=SECRET):
+            self.assertIsNone(api_key_config_error())
+
+
+class MemberRelayTest(unittest.IsolatedAsyncioTestCase):
+    async def test_a_member_reaches_only_their_own_relay(self):
+        from types import SimpleNamespace
+        from ambient.server.routes import relay as relay_routes
+        app = FastAPI()
+        app.include_router(relay_routes.router)
+        app.state.broker = SimpleNamespace(redis=None)
+        with mock.patch.object(settings, "member_key_secret", SECRET):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t/v1/relay",
+                                         headers=member_headers(A)) as c:
+                self.assertEqual((await c.get(f"/{B}")).status_code, 404)
+                self.assertEqual((await c.get(f"/{A}")).status_code, 503)   # theirs (this test has no Redis)
 
 
 if __name__ == "__main__":

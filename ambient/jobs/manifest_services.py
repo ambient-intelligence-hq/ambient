@@ -279,7 +279,12 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
             # per-run ceilings members have. The agent definition is made without it.
             scoped = {"x-ambient-scope": "public"} if options.get("public") else {}
             if options.get("owner"):
-                scoped["x-ambient-owner"] = options["owner"]
+                # Made with that user's member key, like any request for them.
+                from ambient.server.auth import member_key
+                try:
+                    scoped = {"x-api-key": member_key(options["owner"]), "x-ambient-owner": options["owner"]}
+                except RuntimeError as exc:
+                    raise ModelCallError("unavailable", str(exc)) from None
             resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta}, headers=scoped)
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]

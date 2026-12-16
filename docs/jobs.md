@@ -92,10 +92,22 @@ that produced it) and `_tokens`.
 
 ### Users' jobs (owners)
 
-A request to `/v1/jobs` that sends `X-Ambient-Owner: <user id>` acts for that
-user. Studio sends it for anyone who is not an admin; only the full key may
-send it, and it is not a credential (whoever holds the key can leave it out).
-Without it a request is an admin's and works in the shared space, as before.
+A request made with a **member key** acts for one user. It names the user in
+`X-Ambient-Owner: <user id>` and its API key is
+`HMAC-SHA256(MEMBER_KEY_SECRET, <user id>)` in hex, which Studio computes for
+the signed-in user. The engine checks the key against the named user:
+
+| Key | `X-Ambient-Owner` | The request |
+|---|---|---|
+| `API_KEY` | absent | an admin's, in the shared space, as before |
+| `API_KEY` or `API_KEY_READ` | present | refused (403): the server's keys never act for a user |
+| a member key | absent, or another user | refused (401) |
+| a member key | the user it was made for | that user's, in the public scope |
+
+So a member request can never run as an admin's: leaving the header out
+fails, it does not fall back to the shared space. A leaked member key reaches
+only that user's jobs and sessions. Rotating `MEMBER_KEY_SECRET` ends every
+member key at once; with it unset there are no member requests at all.
 
 - **Everything is the owner's.** Recipes, samples, runs, step rows and call
   records carry `owner` (`''` for the shared space). Names are unique per
@@ -121,15 +133,16 @@ Without it a request is an admin's and works in the shared space, as before.
 - **No publishing.** A user's run, trial or full, writes no annotation layer;
   its rows stay with the run.
 
-Sessions take the same header. A session created with `X-Ambient-Owner` is
-that user's (`owner` on the session): it covers public videos only, always
+Sessions work the same way. A session created with a member key is that
+user's (`owner` on the session): it covers public videos only, always
 runs on the user's own relay (`metadata.relay_id` defaults to their id; any
 other is refused), and its runs are held to the per-run ceilings members
 have. Only its owner reaches it (another user gets 404); a user's
 `GET /v1/sessions` lists only their own; admins, who send no owner, see
-every session. The header narrows jobs and sessions only: for the read routes
-Studio sends `X-Ambient-Scope: public` with it, as for any member, and for
-`/v1/jobs`, which the public scope does not reach, the owner header alone.
+every session. A member key is always in the public scope: it reads public
+collections and their videos, searches them, runs sessions over them and
+reaches that user's own `/v1/jobs` and `/v1/relay/{their id}`; nothing else
+(not the admin routes, not other users' relays).
 
 A long list of videos is checked a batch of 5000 at a time, in one query
 each, not one video at a time.
