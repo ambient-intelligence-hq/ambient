@@ -40,10 +40,14 @@ def _catalog() -> dict[str, dict]:
     return out
 
 
-@lru_cache(maxsize=1)
 def _overrides() -> dict[str, dict]:
-    """MODEL_PRICES, as per-token prices in the catalogue's shape."""
-    raw = (settings.model_prices or "").strip()
+    """MODEL_PRICES, as per-token prices in the catalogue's shape. Read from
+    settings on every call, so a changed value is never answered from the cache."""
+    return _parse_overrides((settings.model_prices or "").strip())
+
+
+@lru_cache(maxsize=8)
+def _parse_overrides(raw: str) -> dict[str, dict]:
     if not raw:
         return {}
     try:
