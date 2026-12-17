@@ -220,26 +220,38 @@ export function NewCollectionPage() {
     setEpisodes("");
   }, [uri]);
 
-  // Durations to price: every listed video at the source's average, or the
-  // uploads' real durations, or unknown YouTube lengths (the engine assumes 2 min).
-  const durations = useMemo((): (number | null)[] | null => {
+  // What to price: uploads by their real durations, YouTube links as unknown
+  // lengths (the engine assumes 2 min), a listed source by its video count and
+  // total footage (a large dataset has far too many videos to send one by one).
+  const pricing = useMemo((): {
+    count: number;
+    body: Pick<EstimateRequest, "durations" | "videos" | "total_seconds">;
+  } | null => {
     if (source === "upload") {
-      return files.length ? files.map((f) => f.duration) : null;
+      return files.length
+        ? {
+            body: { durations: files.map((f) => f.duration) },
+            count: files.length,
+          }
+        : null;
     }
     if (source === "youtube") {
-      return links.length ? links.map(() => null) : null;
+      return links.length
+        ? { body: { durations: links.map(() => null) }, count: links.length }
+        : null;
     }
     const p = preview.data;
     if (!p || p.counts.listed === 0) {
       return null;
     }
-    return new Array(p.counts.listed).fill(
-      p.estimate.duration_s / p.counts.listed
-    );
+    return {
+      body: { total_seconds: p.estimate.duration_s, videos: p.counts.listed },
+      count: p.counts.listed,
+    };
   }, [source, files, links, preview.data]);
   const priceBody = useDebounced(
-    durations
-      ? JSON.stringify({ durations, index: addTo ? undefined : recipe })
+    pricing
+      ? JSON.stringify({ ...pricing.body, index: addTo ? undefined : recipe })
       : null,
     350
   );
@@ -253,7 +265,7 @@ export function NewCollectionPage() {
     { keepPreviousData: true, revalidateOnFocus: false }
   );
 
-  const count = durations?.length ?? 0;
+  const count = pricing?.count ?? 0;
   const footage = price.data?.estimate.duration_s ?? 0;
   const cost = price.data?.estimate.cost_usd;
   const ready =
@@ -907,8 +919,12 @@ function SourcePreview({
                   {preview.detected}
                 </StatusPill>
               ) : null}
+              {preview.counts.complete === false ? "At least " : ""}
               {plural(preview.counts.listed, "video")},{" "}
-              {formatDuration(preview.estimate.duration_s)} of footage.
+              {formatDuration(preview.estimate.duration_s)} of footage
+              {preview.counts.complete === false
+                ? ". The preview stopped counting here; the import lists every video."
+                : "."}
             </>
           ) : (
             "No videos found here. Check the path and the file pattern."

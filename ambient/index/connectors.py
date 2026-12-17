@@ -45,6 +45,7 @@ def video_id_for(ref: SourceRef, collection_id: Optional[str] = None) -> str:
 
 class Connector:
     schemes: tuple[str, ...] = ()
+    detected: Optional[str] = None  # the source's format, once listed (shown in import previews)
 
     def list(self, uri: str, *, glob: Optional[str] = None, limit: Optional[int] = None,
              options: Optional[dict] = None) -> AsyncIterator[SourceRef]:  # pragma: no cover
@@ -52,6 +53,21 @@ class Connector:
 
     async def open(self, ref: SourceRef) -> SourceHandle:  # pragma: no cover
         raise NotImplementedError
+
+
+def _hf_api():
+    from huggingface_hub import HfApi
+    return HfApi()
+
+
+def _take(it, n: int) -> list:
+    """Up to ``n`` items from an iterator (run in a thread: each page is a request)."""
+    out = []
+    for item in it:
+        out.append(item)
+        if len(out) >= n:
+            break
+    return out
 
 
 def _local_path(uri: str) -> str:
@@ -164,9 +180,12 @@ class LeRobotConnector(Connector):
             if root:
                 files = sorted(globlib.glob(os.path.join(root, "meta", "episodes", "*", "*.parquet")))
             else:
-                from huggingface_hub import list_repo_files
-                rels = sorted(f for f in list_repo_files(self.repo_id, repo_type="dataset", revision=self.revision)
-                              if f.startswith("meta/episodes/") and f.endswith(".parquet"))
+                # Only the episodes folder: listing the whole repo takes minutes on
+                # large datasets (tens of thousands of video files).
+                rels = sorted(e.path for e in _hf_api().list_repo_tree(
+                    self.repo_id, path_in_repo="meta/episodes", recursive=True,
+                    repo_type="dataset", revision=self.revision)
+                    if e.path.endswith(".parquet"))
                 files = [self._fetch(None, r) for r in rels]
             rows: list[dict] = []
             for f in files:
@@ -180,6 +199,73 @@ class LeRobotConnector(Connector):
                 if line.strip():
                     rows.append(json.loads(line))
         return rows
+
+    def _tasks(self, root: Optional[str], info: dict) -> list[str]:
+        """The dataset's task texts, from its small tasks file (no episodes read)."""
+        version = str(info.get("codebase_version", "v2.1"))
+        try:
+            if version.startswith("v3"):
+                import pyarrow.parquet as pq
+                tbl = pq.read_table(self._fetch(root, "meta/tasks.parquet"))
+                for name in ("task", "__index_level_0__", *tbl.column_names):
+                    if name in tbl.column_names:
+                        values = tbl.column(name).to_pylist()
+                        if values and all(isinstance(v, str) for v in values):
+                            return values
+                return []
+            out = []
+            with open(self._fetch(root, "meta/tasks.jsonl")) as fh:
+                for line in fh:
+                    if line.strip():
+                        task = json.loads(line).get("task")
+                        if isinstance(task, str):
+                            out.append(task)
+            return out
+        except Exception:  # noqa: BLE001 - a preview without task names is still a preview
+            log.info("no task list for %s", self.repo_id or root)
+            return []
+
+    async def overview(self, uri: str, options: Optional[dict] = None) -> Optional[dict]:
+        """What the dataset holds, from ``meta/info.json`` (and its tasks file)
+        alone: video count, footage, cameras, tasks. Seconds even for datasets
+        with tens of thousands of episodes. None when the preview narrows by
+        episode or task, which needs the episode list (``list``)."""
+        options = options or {}
+        if options.get("episodes") or options.get("tasks"):
+            return None
+        root = None if self.repo_id else _local_path(uri)
+        if root:
+            return None  # a local copy may be partial: only list() knows what is on disk
+        with open(await asyncio.to_thread(self._fetch, root, "meta/info.json")) as fh:
+            info = json.load(fh)
+        version = str(info.get("codebase_version", "v2.1"))
+        video_keys = [k for k, v in (info.get("features") or {}).items() if (v or {}).get("dtype") == "video"]
+        want_cams = options.get("cameras")
+        if want_cams:
+            video_keys = [k for k in video_keys if k in want_cams or k.split(".")[-1] in want_cams]
+        episodes = int(info.get("total_episodes") or 0)
+        fps = float(info.get("fps") or 0)
+        frames = float(info.get("total_frames") or 0)
+        if not episodes or not fps or not frames:
+            return None
+        tasks = await asyncio.to_thread(self._tasks, root, info)
+        cams = [k.split(".")[-1] for k in video_keys]
+        dataset = self.repo_id
+        videos = episodes * len(video_keys)
+        metadata = {
+            "dataset": {"count": videos, "distinct": 1, "values": [{"value": dataset, "count": videos}]},
+            "episode_index": {"count": videos, "distinct": episodes,
+                              "values": [{"value": str(i), "count": len(video_keys)} for i in range(min(50, episodes))]},
+        }
+        if cams:
+            metadata["camera"] = {"count": videos, "distinct": len(cams),
+                                  "values": [{"value": c, "count": episodes} for c in cams]}
+        if tasks:
+            # How many episodes each task has is in the episode list, not read here.
+            metadata["task"] = {"count": None, "distinct": len(tasks),
+                                "values": [{"value": t, "count": None} for t in tasks[:500]]}
+        return {"detected": f"LeRobot {version}", "videos": videos,
+                "seconds_per_video": frames / fps / episodes, "metadata": metadata}
 
     async def list(self, uri, *, glob=None, limit=None, options=None):
         root = None if self.repo_id else _local_path(uri)
@@ -258,25 +344,51 @@ class HFConnector(Connector):
             repo, revision = repo.split("@", 1)
         return repo, sub, revision
 
-    async def list(self, uri, *, glob=None, limit=None, options=None):
-        from huggingface_hub import list_repo_files
+    @staticmethod
+    def _is_lerobot(repo: str, revision: Optional[str]) -> bool:
+        # One request for the one file that marks a LeRobot dataset, instead of
+        # listing the whole repo to look for it.
+        return _hf_api().file_exists(repo, "meta/info.json", repo_type="dataset", revision=revision)
+
+    async def overview(self, uri: str, options: Optional[dict] = None) -> Optional[dict]:
         repo, sub, revision = self._repo(uri)
-        files = await asyncio.to_thread(list_repo_files, repo, repo_type="dataset", revision=revision)
-        if "meta/info.json" in files and not sub:
-            async for ref in LeRobotConnector(repo, revision).list(uri, glob=glob, limit=limit, options=options):
+        if sub or not await asyncio.to_thread(self._is_lerobot, repo, revision):
+            return None
+        return await LeRobotConnector(repo, revision).overview(uri, options)
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        repo, sub, revision = self._repo(uri)
+        if not sub and await asyncio.to_thread(self._is_lerobot, repo, revision):
+            inner = LeRobotConnector(repo, revision)
+            async for ref in inner.list(uri, glob=glob, limit=limit, options=options):
+                self.detected = inner.detected
                 yield ref
+            self.detected = inner.detected
             return
+        if sub.lower().endswith(VIDEO_EXTS):
+            yield SourceRef(uri=f"hf://datasets/{repo}/{sub}", source_type="hf", filename=os.path.basename(sub),
+                            meta={"dataset": repo, "path": sub})
+            return
+        # Only the folder asked for, read a page at a time, so a preview or a
+        # limit stops early instead of waiting for the whole repo to be listed.
+        entries = iter(_hf_api().list_repo_tree(repo, path_in_repo=sub or None, recursive=True,
+                                                repo_type="dataset", revision=revision))
         n = 0
-        for f in sorted(files):
-            if not f.lower().endswith(VIDEO_EXTS) or (sub and not f.startswith(sub)):
-                continue
-            if glob and not fnmatch.fnmatch(f, glob):
-                continue
-            yield SourceRef(uri=f"hf://datasets/{repo}/{f}", source_type="hf", filename=os.path.basename(f),
-                            meta={"dataset": repo, "path": f})
-            n += 1
-            if limit and n >= limit:
+        while True:
+            batch = await asyncio.to_thread(_take, entries, 500)
+            if not batch:
                 return
+            for e in batch:
+                f = getattr(e, "path", "")
+                if not f.lower().endswith(VIDEO_EXTS) or getattr(e, "size", None) is None:
+                    continue  # folders have no size
+                if glob and not fnmatch.fnmatch(f, glob):
+                    continue
+                yield SourceRef(uri=f"hf://datasets/{repo}/{f}", source_type="hf", filename=os.path.basename(f),
+                                size_bytes=getattr(e, "size", None), meta={"dataset": repo, "path": f})
+                n += 1
+                if limit and n >= limit:
+                    return
 
     async def open(self, ref):
         repo, sub, revision = self._repo(ref.uri)

@@ -5,6 +5,7 @@ or body values, never as path segments.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import statistics
@@ -338,17 +339,28 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
     if runner is None:
         raise APIError(503, "index_disabled", "the video index is disabled")
     has_uri = isinstance(body.get("uri"), str) and body["uri"].strip()
-    if not has_uri and not isinstance(body.get("durations"), list):
-        raise bad_request("uri (file://, s3://, r2://, gs://, hf://, lerobot://) or durations "
-                          "(seconds per video, null where unknown) is required")
-    if not has_uri and len(body["durations"]) > 10000:
-        raise bad_request("at most 10000 durations")
+    if not has_uri and body.get("videos") is not None:
+        videos, total = body.get("videos"), body.get("total_seconds")
+        if not isinstance(videos, int) or isinstance(videos, bool) or not 0 <= videos <= 5_000_000:
+            raise bad_request("videos must be a whole number from 0 to 5000000")
+        if total is not None and (not isinstance(total, (int, float)) or isinstance(total, bool) or total < 0):
+            raise bad_request("total_seconds must be a number of seconds")
+    elif not has_uri and not isinstance(body.get("durations"), list):
+        raise bad_request("uri (file://, s3://, r2://, gs://, hf://, lerobot://), durations "
+                          "(seconds per video, null where unknown), or videos and total_seconds is required")
+    elif not has_uri and len(body["durations"]) > 10000:
+        raise bad_request("at most 10000 durations; for more, send videos and total_seconds")
     if has_uri:
         # A preview lists the source too, so it follows the same rule as an import.
         check_import_source(body["uri"].strip())
     _clean_index(body.get("index"))
     try:
-        return await runner.preview(body)
+        return await asyncio.wait_for(runner.preview(body), PREVIEW_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        raise APIError(504, "preview_timeout",
+                       f"reading this source took over {PREVIEW_TIMEOUT_SECONDS:g} s, so there is no preview. "
+                       "Narrow it to a folder or a file pattern, or start the import: it lists the "
+                       "whole source in the background.") from None
     except LookupError:
         raise not_found("collection", str(body.get("collection_id")))
     except ValueError as exc:
@@ -360,6 +372,38 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
         raise bad_request(
             f"this engine cannot read that source: the Python package "
             f"'{exc.name}' is not installed (install the 'index' extra)")
+    except Exception as exc:
+        hub = _hub_error(exc)
+        if hub:
+            raise hub from exc
+        raise
+
+
+# Longer than a preview's own listing budget (indexing.PREVIEW_SECONDS), for
+# the requests that come before and after the listing.
+PREVIEW_TIMEOUT_SECONDS = 45.0
+
+
+def _hub_error(exc: Exception) -> Optional[APIError]:
+    """A Hugging Face error as an answer the form can show, or None."""
+    try:
+        from huggingface_hub.errors import (GatedRepoError, HfHubHTTPError,
+                                            RepositoryNotFoundError, RevisionNotFoundError)
+    except ImportError:
+        return None
+    if isinstance(exc, GatedRepoError):
+        return bad_request("this Hugging Face dataset is gated: accept its terms on huggingface.co "
+                           "and give the engine a token (HF_TOKEN)")
+    if isinstance(exc, RepositoryNotFoundError):
+        return bad_request("no such Hugging Face dataset, or it is private (the engine needs HF_TOKEN for it)")
+    if isinstance(exc, RevisionNotFoundError):
+        return bad_request("that revision of the Hugging Face dataset does not exist")
+    if isinstance(exc, HfHubHTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        why = ("it is limiting requests; set HF_TOKEN on the engine for a higher limit" if status == 429
+               else error_text(exc)[:300])
+        return APIError(502, "source_error", f"Hugging Face did not answer: {why}")
+    return None
 
 
 @router.get("/index/capabilities")
