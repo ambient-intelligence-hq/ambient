@@ -3,7 +3,8 @@ import { engineFetch } from "@/lib/ambient/engine";
 import { roleNeeded } from "@/lib/ambient/index-access";
 import { clientIp, isLimited, quotaSubject } from "@/lib/quota";
 import { takeQuota } from "@/lib/quota-server";
-import { engineScopeFor, requireRole, requireViewer } from "@/lib/auth-guard";
+import { engineScopeFor } from "@/lib/ambient/engine-auth";
+import { requireRole, requireViewer } from "@/lib/auth-guard";
 
 // /api/ambient/index/<engine path> — the browser's way to the engine's video-index
 // routes (collections, imports, search, moments) without seeing the engine key.

@@ -640,7 +640,8 @@ Studio settings:
 | `POSTGRES_URL` | Studio database (created on first start) |
 | `AUTH_SECRET` | Session encryption (`openssl rand -base64 32`) |
 | `ENGINE_URL`, `ENGINE_API_KEY` | How the Studio reaches the engine (server-side only) |
-| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for members use it instead of `ENGINE_API_KEY` |
+| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for signed-out visitors use it instead of `ENGINE_API_KEY` (and for members while `MEMBER_KEY_SECRET` is unset) |
+| `MEMBER_KEY_SECRET` | The engine's `MEMBER_KEY_SECRET`, the same value. When set, every call made for a signed-in member (the website, chat and the MCP) carries that member's own key, so their sessions and jobs are theirs and only public data is reachable; the full key is used for admins only. Set it on the engine first: an engine without it refuses member keys |
 | `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. `github` signs in with GitHub only, with member and admin roles. Unset = guest sessions |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |

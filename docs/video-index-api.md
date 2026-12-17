@@ -82,8 +82,9 @@ public collections and their videos, and can't change the library:
 On the full key (`API_KEY`) the header narrows one request and is not a
 credential: whoever holds that key can leave it out. Set `API_KEY_READ` to get
 the credential form: every request made with that key is in the public scope,
-with or without the header. The Studio uses it for members when
-`ENGINE_API_KEY_READ` is set.
+with or without the header. The Studio uses it for signed-out visitors when
+`ENGINE_API_KEY_READ` is set. For signed-in members it uses member keys when
+`MEMBER_KEY_SECRET` is set: see `docs/jobs.md` ("Users' jobs").
 
 ### File (extended)
 
