@@ -139,10 +139,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
 
         return await asyncio.to_thread(work)
 
-    def fit(model_id: str, frame_list: list[Any]) -> list[Any]:
+    def fit(model_id: str, frame_list: list[Any], base_url: Optional[str] = None) -> list[Any]:
         # Stay inside what this model takes in one request (measured per provider).
+        # `base_url`: the provider a relay calls, when the run goes through one.
         from ambient import media_budget as mb
-        budget = mb.budget_for(settings.llm_base_url, model_id)
+        budget = mb.budget_for(base_url or settings.llm_base_url, model_id)
         return fit_frames(frame_list, budget.images, int(budget.inline_bytes * 0.9) if budget.inline_bytes else None)
 
     async def model(model_id: str, text: str, frame_list: list[Any], schema: dict[str, Any],
@@ -151,9 +152,17 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         from ambient.llm import construct_payload, normalize_usage
         from ambient.server.errors import APIError
         from ambient.server.llm_client import assemble_assistant_message, stream_chat_completion
+        from ambient.server import relay as relays
         from ambient.server.pricing import estimate_cost
 
-        if broker is not None:
+        # A run on a user's relay calls their provider with their key: the daily
+        # cap (which guards the server's account) does not apply to it, and its
+        # cost is not added to today's spend. The pause switch still applies.
+        channel = relays.Channel(broker, options["relay_id"]) if options.get("relay_id") else None
+        if channel is not None:
+            if (await spend.status(broker))["paused"]:
+                raise ModelCallError("engine_paused", "the engine is paused")
+        elif broker is not None:
             try:
                 await spend.require_runs_allowed(broker)
             except APIError as exc:
@@ -179,10 +188,17 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     response_format=build_response_format("answer", schema),
                     reasoning_enabled=thinking,
                     max_tokens=int(options.get("max_tokens") or 4000), extra_body=extra or None,
-                    base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=180):
+                    base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=180,
+                    relay=channel):
                 chunks.append(chunk)
         except asyncio.CancelledError:
             raise
+        except relays.NeedsRelay as exc:
+            raise ModelCallError("needs_relay", str(exc)) from None
+        except relays.RelayRefused as exc:
+            raise ModelCallError("relay_refused", f"the relay refused the call: {exc}") from None
+        except relays.RelayTimeout as exc:
+            raise ModelCallError("timeout", str(exc)) from None
         except Exception as exc:  # noqa: BLE001 - classified for the job
             raise ModelCallError(_kind(exc), f"{type(exc).__name__}: {str(exc)[:400]}") from None
         message, finish, _tools, reasoning, usage = assemble_assistant_message(chunks)
@@ -191,7 +207,7 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         if cost is None and norm:
             cost = estimate_cost(model_id, norm)
         cost = float(cost or 0.0)
-        if broker is not None and cost:
+        if broker is not None and cost and channel is None:
             try:
                 await spend.add(broker, cost)
             except Exception:  # noqa: BLE001 - the cap is best-effort, the answer is not
@@ -235,6 +251,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                                 "thinking": None, "model": None, "model_requests": 0, "tool_calls": 0,
                                 "trace": [], "trace_cut": False, "checks": []}
 
+        codes: set[str] = set()      # error codes the session reported
+
         def note(entry: dict[str, Any]) -> None:
             if len(call["trace"]) < MAX_TRACE_ENTRIES:
                 call["trace"].append(entry)
@@ -252,22 +270,36 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     resp = await client.post("/agents", json=body)
                     _raise_for(resp, "creating the agent")
                     agent_ids[key] = resp.json()["id"]
-            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": {
-                "video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
-                "max_seconds_per_run": int(limit)}})
+            meta = {"video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
+                    "max_seconds_per_run": int(limit)}
+            if options.get("relay_id"):
+                # The session's model calls go through the run's relay, on its user's key.
+                meta["relay_id"] = options["relay_id"]
+            # A user's session is in the public scope: public videos only, and the
+            # per-run ceilings members have. The agent definition is made without it.
+            scoped = {"x-ambient-scope": "public"} if options.get("public") else {}
+            if options.get("owner"):
+                # Made with that user's member key, like any request for them.
+                from ambient.server.auth import member_key
+                try:
+                    scoped = {"x-api-key": member_key(options["owner"]), "x-ambient-owner": options["owner"]}
+                except RuntimeError as exc:
+                    raise ModelCallError("unavailable", str(exc)) from None
+            resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta}, headers=scoped)
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]
             send = {"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}],
                     "output_structure": schema}
             for _ in range(120):
-                resp = await client.post(f"/sessions/{session_id}/events", json=send)
+                resp = await client.post(f"/sessions/{session_id}/events", json=send, headers=scoped)
                 if resp.status_code != 409:     # 409: the session is still starting
                     break
                 await asyncio.sleep(0.5)
             _raise_for(resp, "sending the prompt")
             after = 0
             while True:
-                resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after})
+                resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after},
+                                        headers=scoped)
                 _raise_for(resp, "reading the session")
                 page = resp.json()
                 after = page.get("last_seq", after)
@@ -283,7 +315,10 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     elif kind == "agent.tool_result":
                         note({"type": "tool_result", "is_error": bool(ev.get("is_error")), "text": _cut(words)})
                     elif kind == "session.error":
-                        note({"type": "error", "text": _cut(str((ev.get("error") or {}).get("message") or ""))})
+                        err = ev.get("error") or {}
+                        if err.get("code"):
+                            codes.add(err["code"])
+                        note({"type": "error", "text": _cut(str(err.get("message") or ""))})
                     elif kind == "span.model_request_end":
                         call["model_requests"] += 1
                         call["model"] = ev.get("model") or call["model"]
@@ -314,6 +349,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         call["seconds"] = round(time.monotonic() - began, 2)
         errors = "; ".join(e["text"] for e in call["trace"] if e["type"] == "error")
         if call["finish_reason"] == "error":
+            # The relay went away, or declined a call: kinds the run reacts to.
+            if "needs_relay" in codes:
+                raise fail("needs_relay", f"the relay went away during the session: {errors}", cost)
+            if "relay_refused" in codes:
+                raise fail("relay_refused", f"the relay refused a call: {errors}", cost)
             raise fail("server", f"the session ended with an error: {errors or 'no message'}", cost)
         if not call["answer"]:
             raise fail("no_answer", f"the session ended ({call['finish_reason']}) without an answer", cost)
@@ -333,4 +373,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
 
-    return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model, publish=publish)
+    async def relay_info(relay_id: str) -> Optional[dict[str, Any]]:
+        from ambient.server import relay as relays
+        if getattr(broker, "redis", None) is None:
+            return None
+        return await relays.info(broker, relay_id)
+
+    return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model,
+                    publish=publish, relay=relay_info)

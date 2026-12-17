@@ -91,11 +91,19 @@ class JobService:
             await asyncio.sleep(max(0.2, settings.jobs_poll_seconds))
 
     async def tick(self) -> None:
-        # A run the engine put on hold starts again once the engine allows runs.
+        # A run the engine put on hold starts again once the engine allows runs;
+        # one waiting for its relay, once that relay is connected (and the
+        # engine is not paused: the daily cap does not apply to relayed runs).
         held = [r for r in await self.store.list_runs("paused", 200) if r.get("pause_reason") in HOLD]
-        if held and (await spend.status(self.broker))["runs_allowed"]:
+        if held:
+            st = await spend.status(self.broker)
             for run in held:
-                await self.store.set_status(run["id"], "running")
+                if run["pause_reason"] == "needs_relay":
+                    ready = not st["paused"] and await self._relay_connected(run.get("relay_id"))
+                else:
+                    ready = st["runs_allowed"]
+                if ready:
+                    await self.store.set_status(run["id"], "running")
         for run in await self.store.list_runs("running", 200):
             task = self._runs.get(run["id"])
             if task is None or task.done():
@@ -103,9 +111,19 @@ class JobService:
         for run_id in [k for k, t in self._runs.items() if t.done()]:
             self._runs.pop(run_id, None)
 
+    async def _relay_connected(self, relay_id: Optional[str]) -> bool:
+        if not relay_id or getattr(self.broker, "redis", None) is None:
+            return False
+        from ambient.server import relay
+        try:
+            return await relay.connected(self.broker, relay_id)
+        except Exception:  # noqa: BLE001 - try again on the next check
+            log.exception("jobs: could not check relay %s", relay_id)
+            return False
+
     async def _work(self, run: dict) -> None:
         try:
-            recipe = await self.store.get_recipe(run["recipe_name"], run["recipe_version"])
+            recipe = await self.store.get_recipe(run["recipe_name"], run["recipe_version"], owner=run.get("owner") or "")
             spec = (recipe or {}).get("spec") or {}
             on_engine = spec.get("executor") == "engine"
             if spec.get("executor") == "manifest":

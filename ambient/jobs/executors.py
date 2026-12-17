@@ -13,9 +13,10 @@ from typing import Any, Protocol
 
 # Kinds worth another attempt; anything else fails the item at once.
 RETRYABLE = {"rate_limit", "timeout", "server", "error", "rows_failed"}
-# The engine is refusing every run (daily spend cap, or an admin paused it): the
-# item goes back untouched and the whole run pauses with this as its reason.
-HOLD = {"spend_cap", "engine_paused"}
+# The engine is refusing every run (daily spend cap, or an admin paused it), or
+# the run's relay is not connected: the item goes back untouched and the whole
+# run pauses with this as its reason. It resumes by itself when that clears.
+HOLD = {"spend_cap", "engine_paused", "needs_relay"}
 
 
 class ItemError(Exception):
