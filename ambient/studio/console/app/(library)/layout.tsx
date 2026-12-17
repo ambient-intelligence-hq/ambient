@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Toaster } from "sonner";
 import { AppSidebar } from "@/components/chat/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { jobsAllowed } from "@/lib/access";
 import { legalLinksOn } from "@/lib/legal";
 import { auth } from "../(auth)/auth";
 
@@ -26,7 +27,11 @@ async function LibraryShell({ children }: { children: React.ReactNode }) {
 
   return (
     <SidebarProvider defaultOpen={!isCollapsed}>
-      <AppSidebar legalLinks={legalLinksOn()} user={session?.user} />
+      <AppSidebar
+        legalLinks={legalLinksOn()}
+        showJobs={jobsAllowed(session?.user?.role)}
+        user={session?.user}
+      />
       <SidebarInset className="min-h-dvh bg-sidebar">
         <Toaster
           position="top-center"

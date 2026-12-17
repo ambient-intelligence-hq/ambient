@@ -225,14 +225,10 @@ class ReservedSlotsTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ModelPricesTest(unittest.TestCase):
-    def tearDown(self) -> None:
-        pricing._overrides.cache_clear()
-
     def test_a_price_given_in_settings_is_used_for_a_model_the_catalogue_lacks(self):
         usage = {"input_tokens": 1_000_000, "output_tokens": 500_000}
         self.assertEqual(pricing.estimate_cost("nobody/unpriced-model", usage), 0.0)
         self.assertFalse(pricing.is_priced("nobody/unpriced-model"))
-        pricing._overrides.cache_clear()
         prices = json.dumps({"nobody/unpriced-model": {"input_per_mtok": 0.4, "output_per_mtok": 1.2}})
         with mock.patch.object(settings, "model_prices", prices):
             self.assertAlmostEqual(pricing.estimate_cost("nobody/unpriced-model", usage), 1.0)

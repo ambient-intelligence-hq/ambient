@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import {
   accessMode,
   isGithubLoginAllowed,
+  jobsAllowed,
   type Role,
   roleFor,
 } from "@/lib/access";
@@ -358,7 +359,9 @@ export async function callTool(
   args: Record<string, unknown>,
   origin: string
 ): Promise<ToolResult> {
-  const jobTool = caller.role === "admin" ? jobToolNamed(name) : undefined;
+  // The same rule as the jobs page (lib/access.ts): jobs spend on the server's
+  // key, so not for an open install, where every guest is an admin.
+  const jobTool = jobsAllowed(caller.role) ? jobToolNamed(name) : undefined;
   if (jobTool) {
     return await callJobTool(caller, sessionId, jobTool, args);
   }

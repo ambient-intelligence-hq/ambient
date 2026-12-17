@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  LayersIcon,
   LibraryIcon,
   LogInIcon,
   PanelLeftIcon,
@@ -22,6 +23,7 @@ import {
   SidebarHistory,
 } from "@/components/chat/sidebar-history";
 import { SidebarUserNav } from "@/components/chat/sidebar-user-nav";
+import { LegalLinks } from "@/components/legal/legal-links";
 import {
   Sidebar,
   SidebarContent,
@@ -36,7 +38,6 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { LegalLinks } from "@/components/legal/legal-links";
 import { NEW_CHAT_EVENT, startNewChat } from "@/lib/new-chat";
 import {
   AlertDialog,
@@ -55,12 +56,17 @@ const NAV = [
   { href: "/library", icon: LibraryIcon, label: "Library" },
   { href: "/search", icon: SearchIcon, label: "Search" },
 ];
+// Pages only admins who signed in see (the proxy and the page check too).
+const ADMIN_NAV = [{ href: "/jobs", icon: LayersIcon, label: "Jobs" }];
 
 export function AppSidebar({
   user,
   legalLinks = false,
+  showJobs = false,
 }: {
   user: User | undefined;
+  // The Jobs page, for an admin who signed in as one (lib/access.ts).
+  showJobs?: boolean;
   // Show "Terms · Privacy · Attributions" under the account (lib/legal.ts).
   legalLinks?: boolean;
 }) {
@@ -164,23 +170,25 @@ export function AppSidebar({
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 ) : null}
-                {NAV.map(({ href, label, icon: Icon }) => (
-                  <SidebarMenuItem key={href}>
-                    <SidebarMenuButton
-                      asChild
-                      className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground"
-                      isActive={
-                        pathname === href || pathname.startsWith(`${href}/`)
-                      }
-                      tooltip={label}
-                    >
-                      <Link href={href} onClick={closeMobile}>
-                        <Icon className="size-4" />
-                        <span>{label}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
+                {[...NAV, ...(showJobs ? ADMIN_NAV : [])].map(
+                  ({ href, label, icon: Icon }) => (
+                    <SidebarMenuItem key={href}>
+                      <SidebarMenuButton
+                        asChild
+                        className="h-8 rounded-lg text-[13px] text-sidebar-foreground/70 transition-colors duration-150 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground data-[active=true]:bg-sidebar-accent data-[active=true]:font-medium data-[active=true]:text-sidebar-foreground"
+                        isActive={
+                          pathname === href || pathname.startsWith(`${href}/`)
+                        }
+                        tooltip={label}
+                      >
+                        <Link href={href} onClick={closeMobile}>
+                          <Icon className="size-4" />
+                          <span>{label}</span>
+                        </Link>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                )}
                 {user ? (
                   <SidebarMenuItem>
                     <SidebarMenuButton
