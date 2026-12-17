@@ -4,6 +4,7 @@ Hub stands in for huggingface_hub, so nothing goes over the network."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import tempfile
@@ -15,6 +16,11 @@ from ambient.index import connectors
 from ambient.index.connectors import HFConnector, LeRobotConnector
 from ambient.index.types import IndexConfig
 from ambient.server import indexing
+
+
+# CI installs the engine without the optional "index" extra.
+HAS_PYARROW = importlib.util.find_spec("pyarrow") is not None
+HAS_HUB = importlib.util.find_spec("huggingface_hub") is not None
 
 
 class FakeHub:
@@ -53,6 +59,7 @@ INFO = {"codebase_version": "v3.0", "total_episodes": 1000, "total_frames": 1000
                      "action": {"dtype": "float32"}}}
 
 
+@unittest.skipUnless(HAS_PYARROW, "needs pyarrow (the index extra)")
 class LeRobotOnHub(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.mkdtemp()
@@ -152,6 +159,7 @@ class Preview(unittest.TestCase):
         self.assertAlmostEqual(p["estimate"]["duration_s"], 160000 * 150.0, delta=1)
 
 
+@unittest.skipUnless(HAS_HUB, "needs huggingface_hub (the index extra)")
 class HubErrors(unittest.TestCase):
     def test_hub_errors_become_answers(self) -> None:
         from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
