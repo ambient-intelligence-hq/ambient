@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { jobsAllowed } from "@/lib/access";
 import { handleMessage, rpcError, streamAnswer } from "@/lib/mcp/protocol";
 import {
   authenticate,
@@ -93,7 +94,8 @@ export async function POST(request: Request) {
   }
 
   const work = handleMessage(message, {
-    admin: caller.role === "admin",
+    // Job tools and their guide: only where jobs are allowed (lib/access.ts).
+    admin: jobsAllowed(caller.role),
     callTool: (name, args) =>
       callTool(caller, sessionId, name, args, originFor(request.headers)),
   });
