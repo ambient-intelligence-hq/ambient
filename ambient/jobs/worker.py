@@ -68,11 +68,17 @@ async def work(store: JobStore, run_id: str, *, executor: Optional[Executor] = N
     run = await store.get_run(run_id)
     if run is None:
         raise KeyError(run_id)
-    recipe = await store.get_recipe(run["recipe_name"], run["recipe_version"])
+    recipe = await store.get_recipe(run["recipe_name"], run["recipe_version"], owner=run.get("owner") or "")
     if recipe is None:
         raise KeyError(f"{run['recipe_name']}@{run['recipe_version']}")
     # The executor learns the run's kind (a trial does not publish its results).
     spec = {**recipe["spec"], "_run_kind": run.get("kind") or "trial"}
+    if run.get("relay_id"):
+        # Its model calls go through that user's relay, on their key.
+        spec["_relay_id"] = run["relay_id"]
+    if run.get("owner"):
+        # A user's run: its rows and calls are theirs, and it publishes nothing.
+        spec["_owner"] = run["owner"]
     executor = executor or build_executor(spec)
     outcome = {"state": "done"}
 

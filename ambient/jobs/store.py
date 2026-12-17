@@ -7,6 +7,13 @@
   job_step_rows one row per (manifest step, row): what the step answered for
                 that row. Keyed by the step's hash, so a later version of a
                 manifest finds the rows its unchanged steps already made.
+  job_calls     what was sent to a model and what came back, one record a call.
+
+Every table carries `owner`: '' for the shared work admins and the operator
+do, else the id of the user (from Studio) whose recipes, samples, runs, rows
+and call records they are. Names are unique per owner, and a row is reused
+only by a run of the same owner, so a user's rows (which their own relay may
+have made up) never reach anyone else's runs, and no one else's reach theirs.
 
 All timing uses the database clock, and every claim for a run takes that run's
 row lock first, so the concurrency limit and the budget hold across any number
@@ -96,6 +103,8 @@ CREATE INDEX IF NOT EXISTS job_step_rows_video_idx ON job_step_rows(step_hash, v
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS start_s DOUBLE PRECISION;
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS end_s DOUBLE PRECISION;
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS call_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- Set when the run's model calls go through a user's relay (on their key).
+ALTER TABLE job_runs ADD COLUMN IF NOT EXISTS relay_id TEXT;
 CREATE TABLE IF NOT EXISTS job_calls (
     call_id TEXT PRIMARY KEY,
     step_hash TEXT NOT NULL,
@@ -113,6 +122,28 @@ CREATE TABLE IF NOT EXISTS job_calls (
 );
 CREATE INDEX IF NOT EXISTS job_calls_step_idx ON job_calls(step_hash, video_id);
 CREATE INDEX IF NOT EXISTS job_calls_created_idx ON job_calls(created_at);
+-- Owners: '' is the shared space (admins, the operator); anything else is a user's.
+ALTER TABLE job_recipes ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_samples ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_runs ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+ALTER TABLE job_calls ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS job_runs_owner_idx ON job_runs(owner, created_at);
+DO $$
+DECLARE t text; cols text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['job_recipes', 'job_samples', 'job_step_rows'] LOOP
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = t::regclass AND i.indisprimary AND a.attname = 'owner') THEN
+      cols := CASE t WHEN 'job_recipes' THEN 'owner, name, version'
+                     WHEN 'job_samples' THEN 'owner, name'
+                     ELSE 'owner, step_hash, row_id' END;
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', t, t || '_pkey');
+      EXECUTE format('ALTER TABLE %I ADD PRIMARY KEY (%s)', t, cols);
+    END IF;
+  END LOOP;
+END $$;
 """
 
 _LOCK_ID = 7426002
@@ -157,37 +188,39 @@ class JobStore:
 
     # --- recipes and samples ---------------------------------------------
 
-    async def save_recipe(self, name: str, spec: dict[str, Any]) -> int:
-        """Store `spec` as the next version of `name`. Saving the latest spec again returns its version."""
+    async def save_recipe(self, name: str, spec: dict[str, Any], owner: str = "") -> int:
+        """Store `spec` as the next version of `name` (in `owner`'s space). Saving
+        the latest spec again returns its version."""
         async with self._pool.acquire() as conn, conn.transaction():
-            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"job_recipe:{name}")
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"job_recipe:{owner}:{name}")
             last = await conn.fetchrow(
-                "SELECT version, spec FROM job_recipes WHERE name=$1 ORDER BY version DESC LIMIT 1", name)
+                "SELECT version, spec FROM job_recipes WHERE owner=$1 AND name=$2 ORDER BY version DESC LIMIT 1",
+                owner, name)
             if last and last["spec"] == spec:
                 return last["version"]
             version = (last["version"] if last else 0) + 1
-            await conn.execute("INSERT INTO job_recipes(name, version, spec) VALUES ($1, $2, $3)",
-                               name, version, spec)
+            await conn.execute("INSERT INTO job_recipes(owner, name, version, spec) VALUES ($1, $2, $3, $4)",
+                               owner, name, version, spec)
             return version
 
-    async def get_recipe(self, name: str, version: Optional[int] = None) -> Optional[dict[str, Any]]:
+    async def get_recipe(self, name: str, version: Optional[int] = None, owner: str = "") -> Optional[dict[str, Any]]:
         if version is None:
             row = await self._pool.fetchrow(
-                "SELECT * FROM job_recipes WHERE name=$1 ORDER BY version DESC LIMIT 1", name)
+                "SELECT * FROM job_recipes WHERE owner=$1 AND name=$2 ORDER BY version DESC LIMIT 1", owner, name)
         else:
             row = await self._pool.fetchrow(
-                "SELECT * FROM job_recipes WHERE name=$1 AND version=$2", name, version)
+                "SELECT * FROM job_recipes WHERE owner=$1 AND name=$2 AND version=$3", owner, name, version)
         return dict(row) if row else None
 
     # --- step rows (manifests) ---------------------------------------------
 
-    async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]:
-        """The recorded rows of a step, by row id, for the ids asked."""
+    async def get_step_rows(self, step_hash: str, row_ids: list[str], owner: str = "") -> dict[str, dict[str, Any]]:
+        """The recorded rows of a step, by row id, for the ids asked: `owner`'s only."""
         if not row_ids:
             return {}
         rows = await self._pool.fetch(
-            "SELECT * FROM job_step_rows WHERE step_hash=$1 AND row_id = ANY($2::text[])",
-            step_hash, list(row_ids))
+            "SELECT * FROM job_step_rows WHERE owner=$3 AND step_hash=$1 AND row_id = ANY($2::text[])",
+            step_hash, list(row_ids), owner)
         return {r["row_id"]: dict(r) for r in rows}
 
     async def put_step_rows(self, rows: list[dict[str, Any]]) -> None:
@@ -201,9 +234,9 @@ class JobStore:
         await self._pool.executemany(
             """
             INSERT INTO job_step_rows(step_hash, row_id, video_id, step, manifest, state, output,
-                                      error_kind, error, cost_usd, start_s, end_s, call_ids)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-            ON CONFLICT (step_hash, row_id) DO UPDATE
+                                      error_kind, error, cost_usd, start_s, end_s, call_ids, owner)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            ON CONFLICT (owner, step_hash, row_id) DO UPDATE
                SET state=EXCLUDED.state, output=EXCLUDED.output, error_kind=EXCLUDED.error_kind,
                    error=EXCLUDED.error, cost_usd=job_step_rows.cost_usd + EXCLUDED.cost_usd,
                    attempts=job_step_rows.attempts + 1, updated_at=now(),
@@ -212,7 +245,7 @@ class JobStore:
             """,
             [(r["step_hash"], r["row_id"], r["video_id"], r["step"], r["manifest"], r["state"],
               r.get("output"), r.get("error_kind"), r.get("error"), float(r.get("cost_usd") or 0.0),
-              r.get("start"), r.get("end"), list(r.get("call_ids") or []))
+              r.get("start"), r.get("end"), list(r.get("call_ids") or []), r.get("owner") or "")
              for r in rows])
 
     async def put_calls(self, calls: list[dict[str, Any]]) -> None:
@@ -222,22 +255,26 @@ class JobStore:
         await self._pool.executemany(
             """
             INSERT INTO job_calls(call_id, step_hash, step, manifest, video_id, row_ids, model, request,
-                                  response, error, checks, cost_usd)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                  response, error, checks, cost_usd, owner)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             ON CONFLICT (call_id) DO NOTHING
             """,
             [(c["call_id"], c["step_hash"], c["step"], c["manifest"], c["video_id"], list(c.get("row_ids") or []),
               c.get("model"), c.get("request"), c.get("response"), c.get("error"), list(c.get("checks") or []),
-              float(c.get("cost_usd") or 0.0)) for c in calls])
+              float(c.get("cost_usd") or 0.0), c.get("owner") or "") for c in calls])
 
-    async def get_call(self, call_id: str) -> Optional[dict[str, Any]]:
-        row = await self._pool.fetchrow("SELECT * FROM job_calls WHERE call_id=$1", call_id)
+    async def get_call(self, call_id: str, owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """`owner` None: any owner's (admins); else only that owner's."""
+        row = await self._pool.fetchrow(
+            "SELECT * FROM job_calls WHERE call_id=$1 AND ($2::text IS NULL OR owner=$2)", call_id, owner)
         return dict(row) if row else None
 
-    async def get_calls(self, call_ids: list[str]) -> dict[str, dict[str, Any]]:
+    async def get_calls(self, call_ids: list[str], owner: Optional[str] = None) -> dict[str, dict[str, Any]]:
         if not call_ids:
             return {}
-        rows = await self._pool.fetch("SELECT * FROM job_calls WHERE call_id = ANY($1::text[])", list(call_ids))
+        rows = await self._pool.fetch(
+            "SELECT * FROM job_calls WHERE call_id = ANY($1::text[]) AND ($2::text IS NULL OR owner=$2)",
+            list(call_ids), owner)
         return {r["call_id"]: dict(r) for r in rows}
 
     async def prune_calls(self, days: float) -> int:
@@ -251,7 +288,9 @@ class JobStore:
 
     # Step rows of one run: rows of the run's videos under the given step hashes.
     # The same rows may have been made by an earlier run (and reused here).
-    _IN_RUN = "video_id IN (SELECT item_id FROM job_items WHERE run_id=$2)"
+    # Only rows of the run's owner: the ones that run made or reused.
+    _IN_RUN = ("video_id IN (SELECT item_id FROM job_items WHERE run_id=$2)"
+               " AND owner = (SELECT owner FROM job_runs WHERE id=$2)")
 
     async def run_step_counts(self, run_id: str, step_hashes: list[str]) -> dict[str, dict[str, Any]]:
         """step hash -> {state: rows, ..., "cost_usd": spent on those rows}."""
@@ -283,8 +322,8 @@ class JobStore:
         return [dict(r) for r in rows]
 
     async def list_step_rows(self, step_hash: str, *, video_id: Optional[str] = None,
-                             state: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
-        where, args = ["step_hash=$1"], [step_hash]
+                             state: Optional[str] = None, limit: int = 500, owner: str = "") -> list[dict[str, Any]]:
+        where, args = ["step_hash=$1", "owner=$2"], [step_hash, owner]
         if video_id:
             args.append(video_id)
             where.append(f"video_id=${len(args)}")
@@ -297,31 +336,32 @@ class JobStore:
             *args)
         return [dict(r) for r in rows]
 
-    async def step_row_counts(self, step_hashes: list[str]) -> dict[str, dict[str, int]]:
-        """step hash -> state -> rows."""
+    async def step_row_counts(self, step_hashes: list[str], owner: str = "") -> dict[str, dict[str, int]]:
+        """step hash -> state -> rows, of `owner`'s rows."""
         rows = await self._pool.fetch(
             "SELECT step_hash, state, COUNT(*) AS n FROM job_step_rows WHERE step_hash = ANY($1::text[])"
-            " GROUP BY step_hash, state", list(step_hashes))
+            " AND owner=$2 GROUP BY step_hash, state", list(step_hashes), owner)
         out: dict[str, dict[str, int]] = {}
         for r in rows:
             out.setdefault(r["step_hash"], {})[r["state"]] = int(r["n"])
         return out
 
-    async def save_sample(self, name: str, items: list[str], expected: Optional[dict[str, Any]] = None) -> None:
+    async def save_sample(self, name: str, items: list[str], expected: Optional[dict[str, Any]] = None,
+                          owner: str = "") -> None:
         """A sample's items are fixed once saved: versions are only comparable on the same items."""
         items = list(dict.fromkeys(items))
         if not items:
             raise ValueError("a sample needs at least one item")
-        old = await self.get_sample(name)
+        old = await self.get_sample(name, owner)
         if old and old["items"] != items:
             raise ValueError(f"sample {name!r} already exists with different items; use a new name")
         await self._pool.execute(
-            "INSERT INTO job_samples(name, items, expected) VALUES ($1, $2, $3) "
-            "ON CONFLICT (name) DO UPDATE SET expected = EXCLUDED.expected",
-            name, items, expected if expected is not None else (old or {}).get("expected") or {})
+            "INSERT INTO job_samples(owner, name, items, expected) VALUES ($1, $2, $3, $4) "
+            "ON CONFLICT (owner, name) DO UPDATE SET expected = EXCLUDED.expected",
+            owner, name, items, expected if expected is not None else (old or {}).get("expected") or {})
 
-    async def get_sample(self, name: str) -> Optional[dict[str, Any]]:
-        row = await self._pool.fetchrow("SELECT * FROM job_samples WHERE name=$1", name)
+    async def get_sample(self, name: str, owner: str = "") -> Optional[dict[str, Any]]:
+        row = await self._pool.fetchrow("SELECT * FROM job_samples WHERE owner=$1 AND name=$2", owner, name)
         return dict(row) if row else None
 
     # --- runs -------------------------------------------------------------
@@ -330,7 +370,7 @@ class JobStore:
                          concurrency: int = 4, budget_usd: float = 0.0, kind: str = "trial",
                          source: Optional[str] = None, max_attempts: int = 3,
                          lease_seconds: float = 120, retry_seconds: float = 2,
-                         reuse: bool = True) -> str:
+                         reuse: bool = True, relay_id: Optional[str] = None, owner: str = "") -> str:
         """Start a run over `items`. The list is frozen here.
 
         With `reuse`, an item this recipe version already finished in an earlier
@@ -345,10 +385,10 @@ class JobStore:
         async with self._pool.acquire() as conn, conn.transaction():
             await conn.execute(
                 "INSERT INTO job_runs(id, recipe_name, recipe_version, kind, source, concurrency, current_limit,"
-                " budget_usd, max_attempts, lease_seconds, retry_seconds)"
-                " VALUES ($1,$2,$3,$4,$5,$6,$6::int,$7,$8,$9,$10)",
+                " budget_usd, max_attempts, lease_seconds, retry_seconds, relay_id, owner)"
+                " VALUES ($1,$2,$3,$4,$5,$6,$6::int,$7,$8,$9,$10,$11,$12)",
                 run_id, recipe_name, recipe_version, kind, source, concurrency, float(budget_usd),
-                max_attempts, float(lease_seconds), float(retry_seconds))
+                max_attempts, float(lease_seconds), float(retry_seconds), relay_id, owner)
             await conn.executemany(
                 "INSERT INTO job_items(run_id, item_id, position) VALUES ($1, $2, $3)",
                 [(run_id, item, i) for i, item in enumerate(items)])
@@ -360,15 +400,18 @@ class JobStore:
                     FROM (
                         SELECT DISTINCT ON (pi.item_id) pi.item_id, pi.output, pi.seconds, pi.run_id
                         FROM job_items pi JOIN job_runs pr ON pr.id = pi.run_id
-                        WHERE pr.recipe_name=$2 AND pr.recipe_version=$3 AND pi.state='done' AND pi.run_id <> $1
+                        WHERE pr.recipe_name=$2 AND pr.recipe_version=$3 AND pr.owner=$4
+                          AND pi.state='done' AND pi.run_id <> $1
                         ORDER BY pi.item_id, pi.finished_at DESC
                     ) p
                     WHERE i.run_id=$1 AND i.item_id = p.item_id
-                    """, run_id, recipe_name, recipe_version)
+                    """, run_id, recipe_name, recipe_version, owner)
         return run_id
 
-    async def get_run(self, run_id: str) -> Optional[dict[str, Any]]:
-        row = await self._pool.fetchrow("SELECT * FROM job_runs WHERE id=$1", run_id)
+    async def get_run(self, run_id: str, owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """`owner` None: any owner's run (admins, the worker); else only that owner's."""
+        row = await self._pool.fetchrow(
+            "SELECT * FROM job_runs WHERE id=$1 AND ($2::text IS NULL OR owner=$2)", run_id, owner)
         return dict(row) if row else None
 
     async def set_status(self, run_id: str, status: str, reason: Optional[str] = None) -> bool:
@@ -498,12 +541,12 @@ class JobStore:
 
     # --- reading ----------------------------------------------------------
 
-    async def list_runs(self, status: Optional[str] = None, limit: int = 50) -> list[dict[str, Any]]:
-        if status:
-            rows = await self._pool.fetch(
-                "SELECT * FROM job_runs WHERE status=$1 ORDER BY created_at DESC LIMIT $2", status, limit)
-        else:
-            rows = await self._pool.fetch("SELECT * FROM job_runs ORDER BY created_at DESC LIMIT $1", limit)
+    async def list_runs(self, status: Optional[str] = None, limit: int = 50,
+                        owner: Optional[str] = None) -> list[dict[str, Any]]:
+        """`owner` None: every owner's runs (admins, the worker); else only that owner's."""
+        rows = await self._pool.fetch(
+            "SELECT * FROM job_runs WHERE ($1::text IS NULL OR status=$1) AND ($3::text IS NULL OR owner=$3)"
+            " ORDER BY created_at DESC LIMIT $2", status, limit, owner)
         return [dict(r) for r in rows]
 
     async def page_items(self, run_id: str, state: Optional[str] = None, after: int = -1,
@@ -517,8 +560,8 @@ class JobStore:
         rows = await self._pool.fetch("SELECT * FROM job_items WHERE run_id=$1 ORDER BY position", run_id)
         return [dict(r) for r in rows]
 
-    async def progress(self, run_id: str) -> Optional[dict[str, Any]]:
-        run = await self.get_run(run_id)
+    async def progress(self, run_id: str, owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+        run = await self.get_run(run_id, owner)
         if run is None:
             return None
         row = await self._pool.fetchrow(

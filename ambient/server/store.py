@@ -263,9 +263,11 @@ class Store:
                 )
                 return record
 
-    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+    async def list_sessions(self, limit: int = 50, owner: Optional[str] = None) -> list[dict[str, Any]]:
+        """Newest first. `owner`: only the sessions of that user (Studio's user id)."""
         rows = await self._pool.fetch(
-            "SELECT payload_json FROM sessions ORDER BY created_at DESC LIMIT $1", limit
+            "SELECT payload_json FROM sessions WHERE ($2::text IS NULL OR payload_json->>'owner' = $2)"
+            " ORDER BY created_at DESC LIMIT $1", limit, owner
         )
         return [json.loads(r["payload_json"]) for r in rows]
 
@@ -401,6 +403,15 @@ class Store:
 
     async def get_file(self, file_id: str | None) -> Optional[dict[str, Any]]:
         return await self._get_record("files", file_id)
+
+    async def collections_of(self, file_ids: list[str]) -> dict[str, Optional[str]]:
+        """file id -> its collection id, for the ids that exist, in one query."""
+        if not file_ids:
+            return {}
+        rows = await self._pool.fetch(
+            "SELECT id, payload_json->>'collection_id' AS collection_id FROM files WHERE id = ANY($1::text[])",
+            list(dict.fromkeys(file_ids)))
+        return {r["id"]: r["collection_id"] for r in rows}
 
     async def update_file(self, file_id: str, mutator) -> dict[str, Any]:
         """Read-modify-write a file record under a row lock.

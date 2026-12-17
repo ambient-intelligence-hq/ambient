@@ -26,6 +26,7 @@ All routes need the full API key and are closed to the public scope.
 | `GET` | `/v1/jobs/runs?status=` | Recent runs. |
 | `GET` | `/v1/jobs/runs/{id}` | Progress, spend, cost and time per item, failures by kind. |
 | `GET` | `/v1/jobs/runs/{id}/items?state=&after=&limit=` | Each item's output, cost, attempts and error. |
+| `GET` | `/v1/jobs/runs/{id}/recipe` | The recipe version the run used, from its owner's space (for an admin looking at a member's run). |
 | `POST` | `/v1/jobs/runs/{id}/pause` | Stop taking new items; items in flight finish. |
 | `POST` | `/v1/jobs/runs/{id}/resume` | Carry on. `{"budget_usd"}` raises the budget first. |
 | `POST` | `/v1/jobs/runs/{id}/cancel` | End the run. |
@@ -89,6 +90,124 @@ videos is fixed when the run starts.
 
 Results stay in the job tables. Each output carries `_session` (the session
 that produced it) and `_tokens`.
+
+### Users' jobs (owners)
+
+A request made with a **member key** acts for one user. It names the user in
+`X-Ambient-Owner: <user id>` and its API key is
+`HMAC-SHA256(MEMBER_KEY_SECRET, <user id>)` in hex, which Studio computes for
+the signed-in user. The engine checks the key against the named user:
+
+| Key | `X-Ambient-Owner` | The request |
+|---|---|---|
+| `API_KEY` | absent | an admin's, in the shared space, as before |
+| `API_KEY` or `API_KEY_READ` | present | refused (403): the server's keys never act for a user |
+| a member key | absent, or another user | refused (401) |
+| a member key | the user it was made for | that user's, in the public scope |
+
+So a member request can never run as an admin's: leaving the header out
+fails, it does not fall back to the shared space. A leaked member key reaches
+only that user's jobs and sessions. Rotating `MEMBER_KEY_SECRET` ends every
+member key at once; with it unset there are no member requests at all.
+
+- **Everything is the owner's.** Recipes, samples, runs, step rows and call
+  records carry `owner` (`''` for the shared space). Names are unique per
+  owner, so two users' recipes of the same name do not collide. A user sees,
+  pauses, retries and compares only their own runs and reads only their own
+  rows and calls; any other id answers 404. Admins see every run, each with
+  its `owner`.
+- **Rows are reused only within an owner.** A step reuses the rows an
+  identical step already made for the same owner, never another's. Step
+  hashes stay the same for everyone; the owner is part of the row's key. So a
+  row a user's relay made up never reaches another user's run or an admin's,
+  and a user's run pays for its own rows.
+- **Public videos only.** Every video, collection and sample a user names
+  (runs, samples, tries) must be in a public collection, else 404. Agent
+  steps open their sessions in the public scope.
+- **Their own relay.** A user's run and tries go through the relay whose id
+  is the user's id (`relay_id` defaults to it; any other is refused), never
+  the server's key.
+- **No code steps** (403 `code_steps_not_allowed`): they run Python on the
+  server, which suits the operator's own manifests only, until code steps run
+  in a sandbox. Filters (`rows: <step> where ...`) are not code and work.
+  Only manifests can be saved for a user.
+- **No publishing.** A user's run, trial or full, writes no annotation layer;
+  its rows stay with the run.
+
+Sessions work the same way. A session created with a member key is that
+user's (`owner` on the session): it covers public videos only, and its
+runs are held to the per-run ceilings members have. Whose key it runs on
+depends on `MEMBER_SESSIONS_NEED_RELAY`: off (the default, until members can
+run a relay), on the server's key under the daily cap, unless it asks for the
+user's relay (`metadata.relay_id` set to their id, as agent steps of their
+jobs do); on, always on the user's own relay. Any other relay is refused. Only its owner reaches it (another user gets 404); a user's
+`GET /v1/sessions` lists only their own; admins, who send no owner, see
+every session. A member key is always in the public scope: it reads public
+collections and their videos, searches them, runs sessions over them and
+reaches that user's own `/v1/jobs` and `/v1/relay/{their id}`; nothing else
+(not the admin routes, not other users' relays).
+
+A long list of videos is checked a batch of 5000 at a time, in one query
+each, not one video at a time.
+
+### Runs on a user's own key (relay)
+
+`"relay_id": "<id>"` on a manifest run sends its model calls through a relay
+the user runs, which adds their key and calls their provider. The engine puts
+each request on that relay's queue in Redis and waits for the answer; it
+never sees the key. The routes, full key only and closed to the public scope:
+
+| Route | |
+|---|---|
+| `POST /v1/relay/{relay_id}/hello` | What the relay calls: `provider_base_url`, `models`, `spend_cap_usd`, `spent_usd`, `client`, `version`. Other fields are dropped. |
+| `POST /v1/relay/{relay_id}/next` | Waits up to `wait` seconds (25 at most) for a request: `{id, path, body}`, or 204. |
+| `POST /v1/relay/{relay_id}/answer` | `{id, status, body}` as the provider answered, `{id, refused}`, or `{id, error}`. |
+| `GET /v1/relay/{relay_id}` | Connected or not, last seen, requests waiting, what it reported. |
+
+How such a run differs:
+
+- **No relay, no run.** With none connected the run pauses
+  (`pause_reason: "needs_relay"`) and starts again by itself when one
+  connects. A relay counts as gone 40 s after it last asked for work or said
+  hello; a call waiting on a relay that went away ends at once and its video
+  waits with the run.
+- **Requests are shaped for the relay's provider** (`provider_base_url`), and
+  frames are fitted to that provider's limits. Answers come back whole, not
+  streamed.
+- **Money**: the daily spend cap does not apply and the cost is not added to
+  today's spend. The run's budget counts the cost the provider reports with
+  each answer, else the price list, else $0; a model the price list lacks is
+  a warning, not a refusal. The pause switch still applies.
+- **Refusals**: a relay may refuse a call (its own spend cap, a model it does
+  not allow). The row fails as `relay_refused` with the relay's reason and is
+  not tried again in that run.
+- **Agent steps** open their sessions on the same relay (below). Each agent
+  step's model is checked when the run starts.
+- **Not yet**: runs other than manifests.
+
+Sessions take the relay the same way: `metadata.relay_id` on
+`POST /v1/sessions`, and optionally `metadata.model` for the model the user
+chose (else the agent's; `metadata.model` is refused without a relay). Every
+model call of the session goes through the relay: the agent loop, the final
+answer and fast mode. No video description is made for it. The agent's own
+`base_url` and key are not used. The model must be one the engine knows
+(models file or the OpenRouter catalog) that takes images or video, so the
+agent views clips itself and no tool calls a model of its own; and clips must
+go as links (`INLINE_CLIPS` off). Otherwise the session is refused. Sending a
+message while no relay is connected answers 503 `needs_relay`. A turn whose
+relay went away ends with a `session.error` of code `needs_relay` (or
+`relay_refused`). As for runs, the daily cap does not apply and the cost is
+not added to today's spend; run slots and per-run caps still do.
+
+Every session's tools and prompt now follow its own model
+(`ambient.tools.tools_for`), not only `AGENT_MODEL`'s, and only the tools it
+was offered run: a tool call naming any other is refused. A model the engine
+knows nothing about keeps `AGENT_MODEL`'s set, as before.
+
+`integrations/key_relay.py` is a minimal relay for development: the key from
+`RELAY_PROVIDER_API_KEY`, a spend cap, an allowed-model list and a local log
+of every call. It talks to these routes with the engine's key; the relay
+people install talks to Studio with their own token instead.
 
 ## Settings
 

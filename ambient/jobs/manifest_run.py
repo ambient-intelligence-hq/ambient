@@ -25,6 +25,7 @@ job can slow down or wait.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import logging
@@ -58,10 +59,16 @@ MAX_KEPT_CHARS = 20000
 # Set by the jobs worker from the run: only a "full" run publishes; a "trial"
 # run (a sample) keeps its rows in the job tables, out of search.
 RUN_KIND_KEY = "_run_kind"
+# Set by the jobs worker when the run goes through a user's relay: its model
+# calls are made there, on the user's key (ambient/server/relay.py).
+RELAY_ID_KEY = "_relay_id"
+# Set by the jobs worker for a user's run: rows and calls are theirs, nothing is
+# published, and agent sessions are in the public scope.
+OWNER_KEY = "_owner"
 MAX_SOURCE_ROWS = 20000
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}")
 # Errors that end the item so the whole job can react (slow down or wait).
-_STOP_KINDS = {"rate_limit", "spend_cap", "engine_paused"}
+_STOP_KINDS = {"rate_limit", "spend_cap", "engine_paused", "needs_relay"}
 # No answer arrived (or the code ran out of time): the run tries these again by
 # itself. Every other failure is an answer, or code, that did not pass a check;
 # the run records it and leaves it. A later run tries all failed rows once more.
@@ -84,6 +91,24 @@ class RowStore(Protocol):
     async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]: ...
     async def put_step_rows(self, rows: list[dict[str, Any]]) -> None: ...
     async def put_calls(self, calls: list[dict[str, Any]]) -> None: ...
+
+
+class OwnedRows:
+    """A user's view of the row store: their rows only, and everything written
+    stamped as theirs (ambient/jobs/store.py)."""
+
+    def __init__(self, rows: Any, owner: str) -> None:
+        self.rows = rows
+        self.owner = owner
+
+    async def get_step_rows(self, step_hash: str, row_ids: list[str]) -> dict[str, dict[str, Any]]:
+        return await self.rows.get_step_rows(step_hash, row_ids, owner=self.owner)
+
+    async def put_step_rows(self, rows: list[dict[str, Any]]) -> None:
+        await self.rows.put_step_rows([{**r, "owner": self.owner} for r in rows])
+
+    async def put_calls(self, calls: list[dict[str, Any]]) -> None:
+        await self.rows.put_calls([{**c, "owner": self.owner} for c in calls])
 
 
 @dataclass
@@ -125,6 +150,8 @@ class Services:
     agent: Optional[Callable[[str, str, dict[str, Any], dict[str, Any]], Awaitable[ModelAnswer]]] = None
     # (video_id) -> {"duration": seconds or None, "filename": str}; for rows made from the video itself
     video: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
+    # (relay_id) -> what that relay reported about itself, or None when it is not connected
+    relay: Optional[Callable[[str], Awaitable[Optional[dict[str, Any]]]]] = None
 
 
 # --- rows --------------------------------------------------------------------
@@ -254,7 +281,8 @@ class ManifestExecutor:
         manifest = self.manifest(spec)
         timeout = float(spec.get("timeout_seconds") or 1800)
         run = _VideoRun(self.s, manifest, item_id, int(spec.get("calls_per_video") or DEFAULT_CALLS_PER_VIDEO),
-                        publish=spec.get(RUN_KIND_KEY, "full") == "full", attempt=attempt)
+                        publish=spec.get(RUN_KIND_KEY, "full") == "full" and not spec.get(OWNER_KEY),
+                        attempt=attempt, relay_id=spec.get(RELAY_ID_KEY), owner=spec.get(OWNER_KEY))
         try:
             return await asyncio.wait_for(run.go(), timeout)
         except asyncio.TimeoutError:
@@ -262,21 +290,28 @@ class ManifestExecutor:
                             cost_usd=run.cost) from None
 
     async def probe(self, spec: dict[str, Any], video_id: str, step_id: str, *, row_id: Optional[str] = None,
-                    call: bool = False) -> dict[str, Any]:
+                    call: bool = False, relay_id: Optional[str] = None,
+                    owner: Optional[str] = None) -> dict[str, Any]:
         """What one step would send for one row of a video (or, for a group step,
         for the rows of one call), from the rows earlier steps already recorded.
         With `call`, also make the call (or run the code) and return what came
         back. Nothing is recorded either way."""
         manifest = self.manifest(spec)
-        run = _VideoRun(self.s, manifest, video_id, 1, publish=False)
+        run = _VideoRun(self.s, manifest, video_id, 1, publish=False, relay_id=relay_id, owner=owner)
         return await asyncio.wait_for(run.probe(step_id, row_id, call), float(spec.get("timeout_seconds") or 600))
 
 
 class _VideoRun:
     def __init__(self, services: Services, manifest: Manifest, video_id: str, calls: int,
-                 publish: bool = True, attempt: int = 0) -> None:
+                 publish: bool = True, attempt: int = 0, relay_id: Optional[str] = None,
+                 owner: Optional[str] = None) -> None:
+        if owner:
+            services = dataclasses.replace(services, rows=OwnedRows(services.rows, owner))
         self.s = services
-        self.publish = publish
+        self.owner = owner
+        self.publish = publish and not owner
+        self.relay_id = relay_id
+        self.relay_base: Optional[str] = None             # the provider the relay calls, as it reported
         self.first = attempt <= 1                         # the run's first try at this video
         self.frozen = False                               # probe: read recorded rows, run nothing
         self.call_log: dict[str, dict[str, Any]] = {}     # call id -> its record, until kept
@@ -296,8 +331,22 @@ class _VideoRun:
         self._frames: dict[tuple, list[Any]] = {}
         self._frame_locks: dict[tuple, asyncio.Lock] = {}
 
+    async def _find_relay(self, required: bool) -> None:
+        """For a run on a relay: what provider it calls, so frames are fitted to
+        that provider's limits. `required`: no relay means the video waits."""
+        if not self.relay_id:
+            return
+        details = await self.s.relay(self.relay_id) if self.s.relay is not None else None
+        if details is None:
+            if required:
+                raise ItemError("needs_relay", f"no relay is connected for {self.relay_id}")
+            return
+        self.relay_base = details.get("provider_base_url") or None
+
     async def go(self) -> ItemResult:
         started = time.monotonic()
+        # A manifest of code steps only makes no model call, so it needs no relay.
+        await self._find_relay(required=any(st.uses != "code" for st in self.m.steps))
         await self._load_source()
 
         for step in self.m.steps:
@@ -352,6 +401,7 @@ class _VideoRun:
         except KeyError:
             raise ItemError("rejected", f"the manifest has no step {step_id!r}; it has: "
                             + ", ".join(s.id for s in self.m.steps)) from None
+        await self._find_relay(required=call)
         await self._load_source()
         self.frozen = True
         for step in self.m.steps:
@@ -575,7 +625,12 @@ class _VideoRun:
                 "response": None, "error": None, "checks": [], "cost_usd": 0.0,
             }
         frames = req["frames"]
-        sent = self.s.fit(step.model, frames) if self.s.fit is not None else frames
+        if self.s.fit is None:
+            sent = frames
+        elif self.relay_base:
+            sent = self.s.fit(step.model, frames, base_url=self.relay_base)
+        else:
+            sent = self.s.fit(step.model, frames)
         if len(sent) < len(frames):
             prompt = (f"{prompt}\n\n(The frames below are {len(sent)} of the {len(frames)} in this window, "
                       "evenly spaced: the model takes no more in one request.)")
@@ -619,10 +674,17 @@ class _VideoRun:
                 raise ModelCallError("unavailable", "this engine cannot run agent steps")
             options = {"system": step.system or None, "model": step.model, "max_turns": step.max_turns,
                        "timeout": step.timeout_seconds}
+            if self.relay_id:
+                options["relay_id"] = self.relay_id
+            if self.owner:
+                options["public"] = True      # a user's session sees public videos only
+                options["owner"] = self.owner  # and is theirs
             slots = self._agent_slots.setdefault(step.id, asyncio.Semaphore(step.at_once))
         else:
             options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
                        "temperature": step.temperature, "params": step.params}
+            if self.relay_id:
+                options["relay_id"] = self.relay_id
             slots = self.calls
         tries = 2 if step.repair and not agent else 1
         for n in range(tries):
