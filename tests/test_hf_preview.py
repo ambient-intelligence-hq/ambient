@@ -102,6 +102,30 @@ class LeRobotOnHub(unittest.TestCase):
         self.assertEqual(o["videos"], 1000)
         self.assertIsNone(asyncio.run(HFConnector().overview("hf://datasets/org/robots", {"tasks": ["x"]})))
 
+    def test_overview_counts_splits_and_narrows_to_the_chosen_ones(self) -> None:
+        with open(os.path.join(self.dir, "info.json"), "w") as fh:
+            json.dump({**INFO, "splits": {"train": "0:800", "test": "800:1000"}}, fh)
+        o = asyncio.run(HFConnector().overview("hf://datasets/org/robots"))
+        self.assertEqual(o["splits"], {"train": 800, "test": 200})
+        self.assertEqual(o["videos"], 2000)
+        o = asyncio.run(HFConnector().overview("hf://datasets/org/robots", {"splits": ["test"]}))
+        self.assertEqual(o["videos"], 400)                   # 200 episodes x 2 cameras
+        self.assertEqual(o["splits"], {"train": 800, "test": 200})   # every split, whatever is chosen
+        self.assertEqual([v["value"] for v in o["metadata"]["split"]["values"]], ["test"])
+
+    def test_the_preview_proposes_the_lerobot_reader_without_listing(self) -> None:
+        with open(os.path.join(self.dir, "info.json"), "w") as fh:
+            json.dump({**INFO, "splits": {"train": "0:800", "test": "800:1000"}}, fh)
+        r = indexing.ImportRunner.__new__(indexing.ImportRunner)
+        r.index = None
+        p = asyncio.run(r.preview({"uri": "hf://datasets/org/robots"}))
+        self.assertEqual(p["mapping"]["preset"], "lerobot")
+        self.assertEqual(p["mapping_source"], "proposed")
+        self.assertFalse(p["mapping_needs_confirmation"])
+        self.assertEqual(p["splits"], {"train": 800, "test": 200})
+        self.assertEqual(p["counts"], {"listed": 2000, "complete": True})
+        self.assertEqual(self.hub.tree_paths, [])
+
     def test_a_folder_is_not_a_lerobot_overview(self) -> None:
         self.assertIsNone(asyncio.run(HFConnector().overview("hf://datasets/org/robots/videos")))
 
@@ -152,6 +176,18 @@ class Preview(unittest.TestCase):
         with mock.patch.object(connectors, "_hf_api", return_value=hub):
             p = asyncio.run(self.runner().preview({"uri": "hf://datasets/org/plain", "limit": 30}))
         self.assertEqual(p["counts"], {"listed": 30, "complete": True})
+
+    @unittest.skipUnless(HAS_HUB, "needs huggingface_hub (the index extra)")
+    def test_a_proposal_reads_only_part_of_a_huge_repo(self) -> None:
+        hub = FakeHub([f"v{i:05d}.mp4" for i in range(6000)])
+        with mock.patch.object(connectors, "_hf_api", return_value=hub), \
+                mock.patch.object(indexing, "PREVIEW_PROPOSAL_FILES", 500), \
+                mock.patch.object(indexing, "PREVIEW_MAX_VIDEOS", 100):
+            p = asyncio.run(self.runner().preview({"uri": "hf://datasets/org/plain"}))
+        self.assertEqual(p["mapping"]["preset"], "files")
+        self.assertTrue(any("first 500" in n for n in p["mapping_notes"]))
+        self.assertLessEqual(hub.read, 500 + 500)            # the proposal's part, then one page of listing
+        self.assertEqual(p["counts"], {"listed": 100, "complete": False})
 
     def test_priced_by_count_and_total(self) -> None:
         p = asyncio.run(self.runner().preview({"videos": 160000, "total_seconds": 160000 * 150.0}))
