@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowRightIcon, RotateCcwIcon, XIcon } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -72,7 +73,14 @@ const STATUSES = [
   { label: "Indexing", value: "indexing" },
   { label: "Indexed", value: "ready" },
 ] as const;
-type Tab = "videos" | "about" | "recipe" | "imports";
+type Tab = "videos" | "tables" | "about" | "recipe" | "imports";
+
+// The Tables tab brings a SQL editor, a data grid and DuckDB: loaded only when
+// it is opened.
+const TablesTab = dynamic(
+  () => import("@/components/tables/tables-tab").then((m) => m.TablesTab),
+  { loading: () => <div aria-busy="true" className="min-h-60" />, ssr: false }
+);
 
 // A collection: indexing progress, every video with its stage status and
 // errors (retry from here), its recipe and its imports. Filters live in the URL
@@ -286,6 +294,7 @@ export function CollectionPage({ id }: { id: string }) {
           >
             Search
           </Link>
+          <TabsTrigger value="tables">Tables</TabsTrigger>
           <TabsTrigger value="about">About</TabsTrigger>
           <TabsTrigger value="recipe">Recipe</TabsTrigger>
           {isAdmin ? <TabsTrigger value="imports">Imports</TabsTrigger> : null}
@@ -398,6 +407,16 @@ export function CollectionPage({ id }: { id: string }) {
               ) : null}
             </aside>
           </div>
+        </TabsContent>
+
+        <TabsContent value="tables">
+          {tab === "tables" ? (
+            <TablesTab
+              collectionId={c?.id ?? id}
+              collectionName={c?.name}
+              isAdmin={isAdmin}
+            />
+          ) : null}
         </TabsContent>
 
         <TabsContent value="about">

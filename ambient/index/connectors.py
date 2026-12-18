@@ -85,6 +85,7 @@ class FileConnector(Connector):
             inner = LeRobotConnector()
             async for ref in inner.list(f"lerobot://{path}", glob=glob, limit=limit, options=options):
                 self.detected = getattr(inner, "detected", None)  # shown in import previews
+                self.splits = getattr(inner, "splits", None)
                 yield ref
             return
         if os.path.isfile(path):
@@ -157,6 +158,27 @@ class ObjectStoreConnector(Connector):
             await asyncio.to_thread(client.download_file, u.netloc, u.path.lstrip("/"), dest + ".part")
             os.replace(dest + ".part", dest)
         return SourceHandle(local_path=dest, span=ref.span)
+
+
+def lerobot_splits(info: dict):
+    """A function giving an episode's split from ``info.json``'s ``splits``
+    (``{"train": "0:40", "test": "40:50"}``: ranges of episodes, end not
+    included), or None for an episode in no range."""
+    ranges = []
+    for name, spec in (info.get("splits") or {}).items():
+        for part in str(spec).split(","):
+            lo, _, hi = part.strip().partition(":")
+            try:
+                ranges.append((int(lo or 0), int(hi) if hi else None, str(name)))
+            except ValueError:
+                continue
+
+    def of(episode: int) -> Optional[str]:
+        for lo, hi, name in ranges:
+            if episode >= lo and (hi is None or episode < hi):
+                return name
+        return None
+    return of
 
 
 class LeRobotConnector(Connector):
@@ -248,6 +270,15 @@ class LeRobotConnector(Connector):
         frames = float(info.get("total_frames") or 0)
         if not episodes or not fps or not frames:
             return None
+        seconds_per_video = frames / fps / episodes
+        split_of = lerobot_splits(info)
+        splits: dict[str, int] = {}     # episodes per split, before any filter
+        for i in range(episodes):
+            if split_of(i):
+                splits[split_of(i)] = splits.get(split_of(i), 0) + 1
+        want_splits = set(options.get("splits") or [])
+        if want_splits:
+            episodes = sum(n for name, n in splits.items() if name in want_splits)
         tasks = await asyncio.to_thread(self._tasks, root, info)
         cams = [k.split(".")[-1] for k in video_keys]
         dataset = self.repo_id
@@ -264,8 +295,13 @@ class LeRobotConnector(Connector):
             # How many episodes each task has is in the episode list, not read here.
             metadata["task"] = {"count": None, "distinct": len(tasks),
                                 "values": [{"value": t, "count": None} for t in tasks[:500]]}
-        return {"detected": f"LeRobot {version}", "videos": videos,
-                "seconds_per_video": frames / fps / episodes, "metadata": metadata}
+        chosen = {k: v for k, v in splits.items() if not want_splits or k in want_splits}
+        if chosen:
+            metadata["split"] = {"count": sum(chosen.values()) * len(video_keys), "distinct": len(chosen),
+                                 "values": [{"value": k, "count": v * len(video_keys)}
+                                            for k, v in sorted(chosen.items(), key=lambda kv: -kv[1])]}
+        return {"detected": f"LeRobot {version}", "videos": videos, "splits": splits,
+                "seconds_per_video": seconds_per_video, "metadata": metadata}
 
     async def list(self, uri, *, glob=None, limit=None, options=None):
         root = None if self.repo_id else _local_path(uri)
@@ -280,6 +316,13 @@ class LeRobotConnector(Connector):
             video_keys = [k for k in video_keys if k in want_cams or k.split(".")[-1] in want_cams]
         want_eps = set(int(e) for e in options.get("episodes") or [])
         want_tasks = set(options.get("tasks") or [])
+        want_splits = set(options.get("splits") or [])
+        split_of = lerobot_splits(info)
+        counts: dict[str, int] = {}
+        for i in range(int(info.get("total_episodes") or 0)):
+            if split_of(i):
+                counts[split_of(i)] = counts.get(split_of(i), 0) + 1
+        self.splits = counts            # episodes per split, before any filter
         tmpl = info.get("video_path") or "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
         chunks_size = int(info.get("chunks_size") or 1000)
         episodes = await asyncio.to_thread(self._episodes, root, info)
@@ -295,6 +338,9 @@ class LeRobotConnector(Connector):
             tasks = ep.get("tasks") or []
             task = tasks[0] if isinstance(tasks, list) and tasks else (tasks if isinstance(tasks, str) else None)
             if want_tasks and task not in want_tasks:
+                continue
+            split = split_of(idx)
+            if want_splits and split not in want_splits:
                 continue
             for key in video_keys:
                 if version.startswith("v3"):
@@ -315,7 +361,8 @@ class LeRobotConnector(Connector):
                                 duration_s=(float(t1) - t0) if t1 is not None else None, span=span,
                                 filename=f"episode_{idx:06d}_{key.split('.')[-1]}.mp4",
                                 meta={"dataset": dataset, "episode_index": idx, "camera": key.split(".")[-1],
-                                      **({"task": task} if task else {})})
+                                      **({"task": task} if task else {}),
+                                      **({"split": split} if split else {})})
                 n += 1
                 if limit and n >= limit:
                     return
@@ -362,8 +409,10 @@ class HFConnector(Connector):
             inner = LeRobotConnector(repo, revision)
             async for ref in inner.list(uri, glob=glob, limit=limit, options=options):
                 self.detected = inner.detected
+                self.splits = getattr(inner, "splits", None)
                 yield ref
             self.detected = inner.detected
+            self.splits = getattr(inner, "splits", None)
             return
         if sub.lower().endswith(VIDEO_EXTS):
             yield SourceRef(uri=f"hf://datasets/{repo}/{sub}", source_type="hf", filename=os.path.basename(sub),
@@ -397,6 +446,70 @@ class HFConnector(Connector):
         from huggingface_hub import hf_hub_download
         path = await asyncio.to_thread(hf_hub_download, repo, sub, repo_type="dataset", revision=revision)
         return SourceHandle(local_path=path, span=ref.span)
+
+
+def source_listing(uri: str, *, max_files: Optional[int] = None, seconds: Optional[float] = None):
+    """Every file of a source a mapping can describe (a local folder or a Hub
+    dataset), or None for the rest (one file, a bucket). Blocking. A Hub
+    listing stops at ``max_files`` or after ``seconds`` when they are given
+    (``complete`` is then False)."""
+    from ambient.index import mapping
+    scheme = urlparse(uri).scheme.lower() if "://" in uri else ""
+    if scheme in ("", "file", "lerobot"):
+        path = _local_path(uri)
+        return mapping.local_listing(path) if os.path.isdir(path) else None
+    if scheme == "hf":
+        repo, sub, revision = HFConnector._repo(uri)
+        return mapping.hub_listing(repo, sub, revision, max_files=max_files, seconds=seconds)
+    return None
+
+
+def mappable(uri: str) -> bool:
+    """Whether a mapping can describe this source (see ``source_listing``),
+    without listing it."""
+    scheme = urlparse(uri).scheme.lower() if "://" in uri else ""
+    if scheme in ("", "file", "lerobot"):
+        return os.path.isdir(_local_path(uri))
+    return scheme == "hf"
+
+
+class MappedConnector(Connector):
+    """A source read through an import mapping: every video file, with the
+    fields the mapping gives it (from folder names and from table rows)."""
+
+    def __init__(self, listing, resolved) -> None:
+        self.listing = listing
+        self.resolved = resolved
+        self.splits: dict[str, int] = {}     # videos per split, before any filter
+        for _, fields in resolved.videos:
+            if fields.get("split"):
+                self.splits[str(fields["split"])] = self.splits.get(str(fields["split"]), 0) + 1
+
+    async def list(self, uri, *, glob=None, limit=None, options=None):
+        videos = [v for v in self.resolved.videos if not glob or fnmatch.fnmatch(v[0], glob)]
+        want = set((options or {}).get("splits") or [])
+        if want:
+            videos = [v for v in videos if v[1].get("split") in want]
+        groups = set((options or {}).get("groups") or [])
+        if groups:
+            videos = [v for v in videos if v[1].get("group") in groups]
+        if limit and limit < len(videos):
+            # A limit takes videos spread evenly over the source, not the first
+            # few, so a small import still covers its folders and labels.
+            videos = [videos[i * len(videos) // limit] for i in range(limit)]
+        n = 0
+        for path, fields in videos:
+            base = {"dataset": self.listing.label} if self.listing.source_type == "hf" else {}
+            yield SourceRef(uri=f"{self.listing.base_uri}/{path}", source_type=self.listing.source_type,
+                            etag=self.listing.etags.get(path), size_bytes=self.listing.files.get(path),
+                            filename=os.path.basename(path), meta={**base, "path": path, **fields})
+            n += 1
+            if limit and n >= limit:
+                return
+
+    async def open(self, ref):
+        rel = ref.uri[len(self.listing.base_uri) + 1:]
+        return SourceHandle(local_path=await asyncio.to_thread(self.listing.fetch, rel), span=ref.span)
 
 
 def build_connector(uri: str) -> Connector:

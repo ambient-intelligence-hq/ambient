@@ -20,6 +20,8 @@ const ROUTES: Record<string, RegExp[]> = {
     /^collections$/,
     new RegExp(`^collections/${ID}$`),
     new RegExp(`^collections/${ID}/videos$`),
+    // The Parquet files themselves have a route of their own (ranged bytes).
+    new RegExp(`^collections/${ID}/tables/files$`),
     /^imports$/,
     new RegExp(`^imports/${ID}$`),
     /^moments$/,
@@ -30,6 +32,7 @@ const ROUTES: Record<string, RegExp[]> = {
   POST: [
     /^collections$/,
     new RegExp(`^collections/${ID}/reindex$`),
+    new RegExp(`^collections/${ID}/tables/rebuild$`),
     /^imports$/,
     /^imports\/estimate$/,
     new RegExp(`^imports/${ID}/cancel$`),
