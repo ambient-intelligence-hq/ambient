@@ -46,8 +46,11 @@ async def probe_duration(video_id: str) -> Optional[float]:
     src = local_source(video_id)
     if src:
         return await asyncio.to_thread(_ffprobe_duration, src)
-    tools = _tools(video_id)
-    return await asyncio.to_thread(tools.probe_duration)
+    # Read the length on the host, by a range read of the stored source, whatever
+    # the media backend: the sandbox tools (used while an E2B box is active, as in
+    # an index job) have no length probe of their own.
+    from ambient.tools.rangeproxy_video_tools import RangeProxyVideoFrameTools
+    return await asyncio.to_thread(RangeProxyVideoFrameTools(video_id).probe_duration)
 
 
 def _ffprobe_duration(path: str) -> Optional[float]:

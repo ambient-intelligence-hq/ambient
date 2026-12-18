@@ -595,11 +595,11 @@ class IngestWorker:
         """Atomically take a claimable row to `processing`. True if we own it."""
         claimed = {"ok": False}
 
-        def mut(rec: dict) -> dict:
+        def mut(rec: dict) -> dict | None:
             status = rec.get("description_status")
             attempts = rec.get("description_attempts", 0)
             if status == "ready":
-                return rec
+                return None
             if attempts >= self.max_attempts:
                 rec["description_status"] = "failed"
                 return rec
@@ -607,7 +607,10 @@ class IngestWorker:
             if status == "processing" and not _is_stale(
                 rec.get("updated_at"), self.stale_seconds
             ):
-                return rec  # someone is actively working it
+                # Someone may be working it. Leave the row untouched: writing it
+                # would reset updated_at, and a worker that died mid-job would
+                # then wait a whole stale period more before the sweeper sees it.
+                return None
             rec["description_status"] = "processing"
             claimed["ok"] = True
             return rec
