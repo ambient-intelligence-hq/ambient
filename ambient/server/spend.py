@@ -127,6 +127,14 @@ async def require_runs_allowed(broker: Any) -> None:
                        {"resets_at": st["cap_resets_at"]})
 
 
+async def require_not_paused(broker: Any) -> None:
+    """For work on a user's own key (a relay): only the pause switch applies,
+    not the daily cap, which guards the server's account."""
+    st = await status(broker)
+    if st["paused"]:
+        raise _paused_error(st, "runs")
+
+
 async def require_imports_allowed(broker: Any) -> None:
     st = await status(broker)
     if st["paused"]:

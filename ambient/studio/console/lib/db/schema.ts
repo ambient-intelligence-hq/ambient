@@ -8,9 +8,11 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
+import type { ResultContent } from "../mcp/results";
 
 export const user = pgTable("User", {
   createdAt: timestamp("createdAt").notNull().defaultNow(),
@@ -209,3 +211,51 @@ export const accessToken = pgTable("AccessToken", {
 });
 
 export type AccessToken = InferSelectModel<typeof accessToken>;
+
+// A page of moments an agent picked and grouped, opened by its link (/r/<id>).
+// The id is random and is the only way to find the page.
+export const resultPage = pgTable("ResultPage", {
+  content: json("content").$type<ResultContent>().notNull(),
+  createdAt: timestamp("createdAt").notNull().defaultNow(),
+  id: varchar("id", { length: 32 }).primaryKey().notNull(),
+  title: varchar("title", { length: 120 }).notNull(),
+  tokenId: uuid("tokenId"),
+  updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+  userId: uuid("userId")
+    .notNull()
+    .references(() => user.id),
+  // Who may open it: "private", "members" or "link" (lib/results/visibility.ts).
+  // Pages from before this setting stay open by link; new ones start private.
+  visibility: varchar("visibility", { length: 16 }).notNull().default("link"),
+});
+
+export type ResultPage = InferSelectModel<typeof resultPage>;
+
+// What someone said about one item on a results page: a short verdict the page
+// chose ("agree", "fail", ...) and an optional comment. One row for each person
+// and item; saying something new replaces what they said before.
+export const resultFeedback = pgTable(
+  "ResultFeedback",
+  {
+    comment: text("comment"),
+    id: uuid("id").primaryKey().notNull().defaultRandom(),
+    itemId: varchar("itemId", { length: 200 }).notNull(),
+    pageId: varchar("pageId", { length: 32 })
+      .notNull()
+      .references(() => resultPage.id, { onDelete: "cascade" }),
+    updatedAt: timestamp("updatedAt").notNull().defaultNow(),
+    userId: uuid("userId")
+      .notNull()
+      .references(() => user.id),
+    verdict: varchar("verdict", { length: 32 }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("ResultFeedback_page_item_user").on(
+      t.pageId,
+      t.itemId,
+      t.userId
+    ),
+  ]
+);
+
+export type ResultFeedback = InferSelectModel<typeof resultFeedback>;

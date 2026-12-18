@@ -44,12 +44,13 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ambient.config import settings, self_video_analysis_enabled
 from ambient.server.auth import require_api_key
-from ambient.server.scope import (check_file, check_session, is_public, public_collection_ids, public_only,
-                                  require_scope_allows)
+from ambient.server.scope import (check_file, check_session, is_public, owner_of, public_collection_ids,
+                                  public_only, require_scope_allows)
 from ambient.server.endpoints import check_base_url
 from ambient.server.file_cleanup import purge_file
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server import concurrency, media_urls, run_caps, spend, usage_log
+from ambient.server import relay as relays
 from ambient.server.runner import SandboxNotReady, SessionRunner, _empty_usage
 from ambient.server.sandbox import SandboxLimits
 from ambient.server.store import _new_id, _now
@@ -778,7 +779,11 @@ def _mode_from_agent(agent_rec: dict, metadata: dict) -> str:
     return _mode_from_tools(agent_rec.get("tools")) or "agent"
 
 
-async def build_session_record(body: dict, store) -> dict:
+async def build_session_record(body: dict, store, owner: Optional[str] = None) -> dict:
+    """`owner`: the user the session is for (a member key). Their session is
+    theirs alone, and runs on their own relay when MEMBER_SESSIONS_NEED_RELAY is
+    on or the caller asks for it (agent steps of their jobs do); else on the
+    server's key, under the daily cap."""
     agent_rec = await _resolve_agent_ref(body.get("agent") or DEFAULT_AGENT_ID, store)
     if agent_rec is None:
         raise bad_request("session.agent must reference an existing agent (call agents.create first)")
@@ -803,6 +808,27 @@ async def build_session_record(body: dict, store) -> dict:
     meta = body.get("metadata") or {}
     if meta.get("mode") is not None and meta["mode"] not in _MODES:
         raise bad_request(f"metadata.mode must be 'agent' or 'fast', got {meta['mode']!r}")
+    relay_id = meta.get("relay_id")
+    if owner:
+        if relay_id is not None and relay_id != owner:
+            raise APIError(403, "forbidden", "a user's sessions go through their own relay only")
+        if settings.member_sessions_need_relay:
+            relay_id = owner
+    if relay_id is not None:
+        # The session's model calls go through this user's relay, on their key,
+        # with the model they chose (metadata.model; else the agent's).
+        try:
+            relay_id = relays.check_relay_id(relay_id)
+        except ValueError as exc:
+            raise bad_request(f"metadata.relay_id: {exc}")
+        if meta.get("model") is not None:
+            if not isinstance(meta["model"], str) or not meta["model"].strip() or len(meta["model"]) > 200:
+                raise bad_request("metadata.model must be a model name")
+            model = meta["model"].strip()
+        _check_relayed_model(model)
+    elif meta.get("model") is not None:
+        raise bad_request("metadata.model is for sessions on a relay (metadata.relay_id); "
+                          "otherwise the agent's model is used")
     try:
         max_turns = int(meta.get("max_turns_per_run") or settings.max_turns_per_run)
     except (TypeError, ValueError):
@@ -838,8 +864,11 @@ async def build_session_record(body: dict, store) -> dict:
         "model": model,
         "mode": mode,
         "agent_system": agent_rec.get("system"),
-        "base_url": agent_rec.get("base_url"),
-        "api_key": agent_rec.get("api_key"),
+        # On a relay the user's provider and key are used, never the agent's.
+        "base_url": None if relay_id else agent_rec.get("base_url"),
+        "api_key": None if relay_id else agent_rec.get("api_key"),
+        "relay_id": relay_id,
+        "owner": owner,
         "title": body.get("title"),
         "metadata": body.get("metadata") or {},
         "permission_policy": {"type": "always_allow", "tools": None},
@@ -859,13 +888,36 @@ async def build_session_record(body: dict, store) -> dict:
     }
 
 
+def _check_relayed_model(model: str) -> None:
+    try:
+        relays.check_session_model(model)
+    except ValueError as exc:
+        raise bad_request(str(exc))
+
+
+async def _require_allowed(broker: Any, record: dict) -> None:
+    """The daily cap guards the server's account: a session on a relay spends
+    the user's, so only the pause switch applies to it."""
+    if record.get("relay_id"):
+        await spend.require_not_paused(broker)
+    else:
+        await spend.require_runs_allowed(broker)
+
+
 @router.post("/sessions", status_code=201)
 async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     store = request.app.state.store
     broker = request.app.state.broker
-    record = await build_session_record(body, store)
-    await check_session(request, record)
-    await spend.require_runs_allowed(broker)
+    owner = owner_of(request)
+    if (body.get("metadata") or {}).get("relay_id") is not None and not owner and public_only(request):
+        # A relay spends its user's money: only that user (their member key) or
+        # an admin may send a session's calls to it, never the read key or the
+        # public scope, which speak for no one in particular.
+        raise APIError(403, "forbidden", "only a relay's own user, or an admin, can send a session to it")
+    record = await build_session_record(body, store, owner=owner)
+    # A user's session covers public videos only, whatever scope the request is in.
+    await check_session(request, record, public=True if owner else None)
+    await _require_allowed(broker, record)
     await store.create_session(record)
 
     runner = SessionRunner(
@@ -884,6 +936,7 @@ async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> 
         system=record.get("agent_system"),
         base_url=record.get("base_url"),
         api_key=record.get("api_key"),
+        relay_id=record.get("relay_id"),
     )
     request.app.state.runners[record["session_id"]] = runner
 
@@ -912,7 +965,9 @@ async def list_sessions(request: Request, limit: int = Query(50)) -> dict:
     """List sessions (newest first) so Studio can show real, server-side history
     across browsers/reinstalls instead of localStorage. Not part of the Managed
     Agents SDK surface; Studio-facing."""
-    recs = await request.app.state.store.list_sessions(limit=limit)
+    owner = owner_of(request)
+    # A user (X-Ambient-Owner) lists only their own sessions.
+    recs = await request.app.state.store.list_sessions(limit=limit, **({"owner": owner} if owner else {}))
     return {"data": [_session_resource(r) for r in recs], "has_more": False}
 
 
@@ -984,6 +1039,7 @@ async def _get_or_rehydrate_runner(session_id: str, request: Request) -> Optiona
         system=record.get("agent_system"),
         base_url=record.get("base_url"),
         api_key=record.get("api_key"),
+        relay_id=record.get("relay_id"),
     )
     await runner.attach_sandbox(sandbox)
     request.app.state.runners[session_id] = runner
@@ -1009,7 +1065,9 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
 
     if not text:
         raise bad_request("no user text found in events[].content")
-    await spend.require_runs_allowed(broker)
+    await _require_allowed(broker, session_record)
+    if session_record.get("relay_id") and not await relays.connected(broker, session_record["relay_id"]):
+        raise _needs_relay(session_record["relay_id"])
 
     # Claim run ownership across all workers. A held lease means a run is already
     # in flight (here or on another worker). The runner releases it when the run
@@ -1026,7 +1084,7 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
             raise not_found("session", session_id)
         record = await store.append_event(session_id, "user.message", {"content": text})
         # A public-scope caller can lower the session's caps but not raise them.
-        ceiling = run_caps.public_ceiling() if public_only(request) else None
+        ceiling = run_caps.public_ceiling() if public_only(request) or session_record.get("owner") else None
         runner.run_caller = usage_log.caller(request, session_record)
         await runner.submit_user_message(text, output_structure=output_structure,
                                          caps_ceiling=ceiling)
@@ -1035,11 +1093,20 @@ async def send_events(session_id: str, request: Request, body: dict[str, Any] = 
         await concurrency.release(broker, session_id)
         await broker.release(session_id)
         raise conflict("session sandbox is still starting; retry shortly")
+    except relays.NeedsRelay:
+        await concurrency.release(broker, session_id)
+        await broker.release(session_id)
+        raise _needs_relay(session_record["relay_id"])
     except Exception:
         await concurrency.release(broker, session_id)
         await broker.release(session_id)
         raise
     return {"event_id": record["event_id"], "seq": record["seq"], "accepted_at": record["ts"]}
+
+
+def _needs_relay(relay_id: str) -> APIError:
+    return APIError(503, "needs_relay", f"no relay is connected for {relay_id}: this session's model calls "
+                    "run on its user's own key, through their relay", {"relay_id": relay_id})
 
 
 def _to_managed_events(ev: dict) -> list[dict]:
@@ -1108,6 +1175,7 @@ def _to_managed_events(ev: dict) -> list[dict]:
             "id": _new_id("evt"),
             "error": {
                 "type": "unknown_error",
+                "code": p.get("code"),
                 "message": str(p.get("message") or p.get("code") or "error"),
                 "retry_status": {"type": "terminal"},
             },

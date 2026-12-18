@@ -7,6 +7,8 @@ import {
   engineKeyProblem,
   isGithubLoginAllowed,
   isVisitorPage,
+  jobsAllowed,
+  pageFallbackFor,
   roleFor,
   safeNextPath,
 } from "./access";
@@ -65,6 +67,25 @@ describe("roles", () => {
     assert.equal(roleFor(undefined), "member");
     unset("STUDIO_ADMIN_GITHUB_LOGINS");
     assert.equal(roleFor("alice"), "member");
+  });
+});
+
+describe("jobs", () => {
+  it("are for an admin who signed in as one", () => {
+    env.STUDIO_ACCESS = "github";
+    assert.equal(jobsAllowed("admin"), true);
+    assert.equal(jobsAllowed("member"), false);
+    assert.equal(pageFallbackFor("/jobs", "admin"), null);
+    assert.equal(pageFallbackFor("/jobs", "member"), "/");
+    env.STUDIO_ACCESS = "closed";
+    assert.equal(jobsAllowed("admin"), true);
+  });
+
+  it("are for nobody on an open install, where guests are admins", () => {
+    unset("STUDIO_ACCESS");
+    assert.equal(jobsAllowed("admin"), false);
+    assert.equal(pageFallbackFor("/jobs", "admin"), "/");
+    assert.equal(pageFallbackFor("/settings", "admin"), null);
   });
 });
 
@@ -151,6 +172,7 @@ describe("visitor pages", () => {
       "/library/col_1/opengraph-image",
       "/library/col_1/opengraph-image-10xmby",
       "/search",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy",
     ]) {
       assert.ok(isVisitorPage(path), path);
     }
@@ -161,6 +183,9 @@ describe("visitor pages", () => {
       "/library/col_1/edit",
       "/settings",
       "/chat/1",
+      "/r/short",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy/edit",
+      "/r/Ab3_-Ab3_-Ab3_-Ab3_-xy/frame",
     ]) {
       assert.ok(!isVisitorPage(path), path);
     }

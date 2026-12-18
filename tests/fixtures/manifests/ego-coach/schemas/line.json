@@ -1,0 +1,6 @@
+{
+  "type": "object",
+  "required": ["line"],
+  "additionalProperties": false,
+  "properties": {"line": {"type": "string", "maxLength": 160}}
+}

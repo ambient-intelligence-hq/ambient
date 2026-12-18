@@ -70,7 +70,9 @@ async function call<T>(
     const err = data?.detail?.error ?? data?.error;
     const message =
       (typeof err === "string" ? err : err?.message) ??
-      `request failed (${res.status})`;
+      (res.status >= 500
+        ? `The engine could not answer (HTTP ${res.status}). Its log has the details.`
+        : `request failed (${res.status})`);
     throw new IndexApiError(message, res.status, err?.code, err?.details);
   }
   return data as T;

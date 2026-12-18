@@ -79,9 +79,11 @@ export interface Collection extends Required<CollectionDetails> {
 }
 
 export interface MetadataFacet {
-  count: number;
+  // null where the source does not say (a large dataset's preview lists its
+  // task names without counting each task's episodes).
+  count: number | null;
   distinct: number;
-  values: { value: string; count: number }[];
+  values: { value: string; count: number | null }[];
 }
 export type MetadataFacets = Record<string, MetadataFacet>;
 
@@ -174,12 +176,18 @@ export interface ImportRequest {
   uri: string;
 }
 
-// POST /imports/estimate: a source to list (uri, …), or for uploads and YouTube
-// links just their durations in seconds (null where unknown).
+// POST /imports/estimate: a source to list (uri, …); or for uploads and YouTube
+// links just their durations in seconds (null where unknown); or, for a large
+// source already previewed, its video count and total footage.
 export type EstimateRequest = Omit<
   ImportRequest,
   "uri" | "dry_run" | "max_cost_usd"
-> & { uri?: string; durations?: (number | null)[] };
+> & {
+  uri?: string;
+  durations?: (number | null)[];
+  videos?: number;
+  total_seconds?: number;
+};
 
 export interface MappingTable {
   files: string[];
@@ -252,7 +260,9 @@ export interface ImportPreview {
     videos_outside_pattern?: number;
   } | null;
   mapping_source?: "proposed" | "given";
-  counts: { listed: number };
+  // complete: false when the preview stopped listing early (a large source);
+  // listed is then a lower bound.
+  counts: { listed: number; complete?: boolean };
   detected: string | null;
   estimate: CostEstimate;
   index: IndexRecipe;

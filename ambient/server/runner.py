@@ -34,13 +34,23 @@ from ambient import untrusted
 from ambient.server import concurrency, run_caps, spend, usage_log
 from ambient.server.sandbox import SandboxLimits, ToolDispatcher
 from ambient.server.store import Store
-from ambient.tools import TOOLS
+from ambient.tools import tools_for
+from ambient.server import relay as relays
 from ambient.server.ingest import ensure_description
 from ambient.config import get_model_modalities, self_video_analysis_enabled
 from ambient import media_budget as mb
 import logging
 
 log = logging.getLogger(__name__)
+
+
+def _error_code(exc: BaseException) -> str:
+    """The code of the error event for a failed model call."""
+    if isinstance(exc, relays.NeedsRelay):
+        return "needs_relay"
+    if isinstance(exc, relays.RelayRefused):
+        return "relay_refused"
+    return "llm_error"
 
 # Cap the number of video clips carried into a single completion. Providers hard-
 # limit videos per prompt (observed: "At most 20 video(s) may be provided in one
@@ -235,8 +245,14 @@ class SessionRunner:
         run_budget: Optional[dict] = None,
         collection_id: Optional[str] = None,
         video_ids: Optional[list[str]] = None,
+        relay_id: Optional[str] = None,
     ):
         self.session_id = session_id
+        # A session on a user's relay: every model call goes there, on the user's
+        # key (ambient/server/relay.py), and none is made with the server's key.
+        self.relay_id = relay_id
+        self.relay = relays.Channel(broker, relay_id) if relay_id else None
+        self._relay_base: Optional[str] = None   # the provider the relay calls, as it reported
         # Multi-video sessions (a collection, or several files) search the index
         # and name the video on each tool call; single-video sessions are unchanged.
         self.collection_id = collection_id
@@ -285,13 +301,18 @@ class SessionRunner:
         # backend. For "e2b" the runner owns a per-session media sandbox and
         # hands it to the dispatcher. The dispatcher forces this session's video_id
         # onto every tool call (the model can't be trusted to echo the opaque id).
+        # The tools follow this session's model (the prompt below says the same), so
+        # a session on another model than AGENT_MODEL gets that model's set. A
+        # model the engine knows nothing about keeps AGENT_MODEL's set.
+        self._tool_model = model if get_model_modalities(model) else settings.agent_model
+        own_tools, registry = tools_for(self._tool_model)
         self._dispatcher = ToolDispatcher(video_id=self.video_id, collection_id=collection_id,
-                                          allowed_video_ids=self.scope_video_ids or None)
+                                          allowed_video_ids=self.scope_video_ids or None, registry=registry)
         if self.multi:
             from ambient.tools.index_tools import INDEX_TOOLS
-            self.tools = INDEX_TOOLS + [t for t in TOOLS]
+            self.tools = INDEX_TOOLS + own_tools
         else:
-            self.tools = TOOLS
+            self.tools = own_tools
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box
@@ -345,7 +366,7 @@ class SessionRunner:
             from ambient.prompt import get_fast_system_prompt
             system = get_fast_system_prompt()
         else:
-            system = get_system_prompt(model_modalities)
+            system = get_system_prompt(model_modalities, model=self._tool_model)
         # A per-agent system prompt (agents.create system=...) is appended as the
         # task, keeping the mode's base (tools / frame instructions + answering).
         if self.multi:
@@ -495,6 +516,9 @@ class SessionRunner:
             return
         if self.video_description is not None or self._description_injected():
             return
+        if self.relay is not None:
+            # Making a description is a model call on the server's key.
+            return
         self._description_task = asyncio.create_task(
             self._resolve_description(), name=f"desc-{self.session_id}"
         )
@@ -612,6 +636,12 @@ class SessionRunner:
         self.last_active = time.monotonic()
         self._cancel_requested = False
         model = model_override or self.model
+        if self.relay is not None:
+            # Requests are shaped, and media fitted, for the provider the relay calls.
+            details = await self.relay.info()
+            if details is None:
+                raise relays.NeedsRelay(f"no relay is connected for {self.relay_id}")
+            self._relay_base = details.get("provider_base_url") or None
 
         # FAST mode: one vision pass over a densely-sampled, timestamp-labeled frame
         # set (loaded once, reused across follow-ups). No tools, no schema injected
@@ -756,7 +786,7 @@ class SessionRunner:
                         "agent completion failed (session=%s turn=%s): %s",
                         self.session_id, turn, exc,
                     )
-                    await self._emit("error", {"code": "llm_error", "message": str(exc), "fatal": False})
+                    await self._emit("error", {"code": _error_code(exc), "message": str(exc), "fatal": False})
                     stop_reason = "error"
                     break
 
@@ -879,6 +909,7 @@ class SessionRunner:
                     tools=self.tools,
                     base_url=self.base_url,
                     api_key=self.api_key,
+                    relay=self.relay,
                 ):
                     chunks.append(chunk)
                     await self._emit("chat.completion.chunk", chunk)
@@ -991,7 +1022,10 @@ class SessionRunner:
                                 "usage": self.usage})
 
     def _agent_base_url(self) -> Optional[str]:
-        """The endpoint agent completions go to (same fallback as the LLM client)."""
+        """The endpoint agent completions go to (same fallback as the LLM client).
+        On a relay: the provider the relay reported."""
+        if self.relay is not None:
+            return self._relay_base
         return self.base_url or settings.agent_base_url or settings.llm_base_url
 
     async def _prepare_messages(self, run_id: str, turn: int, model: str) -> list[dict]:
@@ -1064,6 +1098,7 @@ class SessionRunner:
                 reasoning_enabled=reasoning_enabled,
                 base_url=self.base_url,
                 api_key=self.api_key,
+                relay=self.relay,
             ):
                 chunks.append(chunk)
                 await self._emit("chat.completion.chunk", chunk)
@@ -1073,7 +1108,7 @@ class SessionRunner:
             log.exception(
                 "final-answer synthesis failed (session=%s): %s", self.session_id, exc,
             )
-            await self._emit("error", {"code": "llm_error", "message": str(exc), "fatal": False})
+            await self._emit("error", {"code": _error_code(exc), "message": str(exc), "fatal": False})
             return ""
 
         assistant_msg, _finish, _tools, reasoning, agent_usage = (
@@ -1225,7 +1260,7 @@ class SessionRunner:
         # _ensure_media_box. A video-URL-capable provider needs no box at all.)
         await self._await_source_ready()
         await self._attach_video_context(
-            self.base_url or settings.llm_base_url, self.model
+            self._relay_base if self.relay is not None else (self.base_url or settings.llm_base_url), self.model
         )
         self._fast_frames_loaded = True
 
@@ -1288,6 +1323,7 @@ class SessionRunner:
                     # override (Studio agent definition) wins when set.
                     base_url=self.base_url or settings.llm_base_url,
                     api_key=self.api_key or settings.llm_api_key,
+                    relay=self.relay,
                 ):
                     chunks.append(chunk)
                     await self._emit("chat.completion.chunk", chunk)
@@ -1297,7 +1333,7 @@ class SessionRunner:
                 log.exception(
                     "fast completion failed (session=%s): %s", self.session_id, exc,
                 )
-                await self._emit("error", {"code": "llm_error", "message": str(exc), "fatal": False})
+                await self._emit("error", {"code": _error_code(exc), "message": str(exc), "fatal": False})
                 stop_reason = "error"
                 chunks = []
 
@@ -1682,7 +1718,9 @@ class SessionRunner:
     async def _persist_usage(self) -> None:
         if self._spend_pending:
             pending, self._spend_pending = self._spend_pending, 0.0
-            await spend.add(self.broker, pending)
+            # A relayed session spends the user's money, not the server's.
+            if self.relay is None:
+                await spend.add(self.broker, pending)
         if not settings.track_usage:
             return
         snapshot = dict(self.usage)

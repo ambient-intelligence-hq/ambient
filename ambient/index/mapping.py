@@ -24,6 +24,7 @@ from __future__ import annotations
 import glob as globlib
 import os
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
@@ -60,6 +61,7 @@ class Listing:
     fetch: Callable[[str], str]
     source_type: str = "file"
     etags: dict[str, str] = field(default_factory=dict)
+    complete: bool = True               # False when a preview stopped listing early
 
     @property
     def videos(self) -> list[str]:
@@ -80,15 +82,31 @@ def local_listing(root: str) -> Listing:
                    fetch=lambda rel: os.path.join(root, rel), source_type="file", etags=etags)
 
 
-def hub_listing(repo: str, sub: str = "", revision: Optional[str] = None) -> Listing:
-    """A Hub dataset repository (blocking: call from a worker thread)."""
-    from huggingface_hub import HfApi, hf_hub_download
+def hub_listing(repo: str, sub: str = "", revision: Optional[str] = None, *,
+                max_files: Optional[int] = None, seconds: Optional[float] = None) -> Listing:
+    """A Hub dataset repository (blocking: call from a worker thread). With
+    ``max_files`` or ``seconds`` the listing stops there (a preview of a very
+    large repo), and ``complete`` says whether it got every file."""
+    from huggingface_hub import hf_hub_download
+    from ambient.index.connectors import _hf_api
     files: dict[str, Optional[int]] = {}
-    for e in HfApi().list_repo_tree(repo, recursive=True, repo_type="dataset", revision=revision):
+    deadline = time.monotonic() + seconds if seconds else None
+    complete = True
+    sub = sub.rstrip("/")
+    if sub.lower().endswith(VIDEO_EXTS):
+        files, entries = {sub: None}, []          # one video
+    else:
+        entries = _hf_api().list_repo_tree(repo, path_in_repo=sub or None, recursive=True,
+                                           repo_type="dataset", revision=revision)
+    for e in entries:
         path = getattr(e, "path", "")
-        if hasattr(e, "size") and (not sub or path.startswith(sub.rstrip("/") + "/") or path == sub):
+        if getattr(e, "size", None) is not None:      # folders have no size
             files[path] = getattr(e, "size", None)
+        if (max_files and len(files) >= max_files) or (deadline and time.monotonic() > deadline):
+            complete = False
+            break
     return Listing(label=repo, base_uri=f"hf://datasets/{repo}", files=files, source_type="hf",
+                   complete=complete,
                    fetch=lambda rel: hf_hub_download(repo, rel, repo_type="dataset", revision=revision))
 
 

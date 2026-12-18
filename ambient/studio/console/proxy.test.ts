@@ -80,6 +80,12 @@ describe("closed access", () => {
     assert.ok(passedThrough(res));
   });
 
+  it("lets the one account into jobs", async () => {
+    close();
+    const res = await proxy(await request("/jobs", "admin@example.com"));
+    assert.ok(passedThrough(res));
+  });
+
   it("keeps the health check public", async () => {
     close();
     assert.equal((await proxy(await request("/ping"))).status, 200);
@@ -100,6 +106,12 @@ describe("github access", () => {
     assert.equal(target(settings), "/");
     const create = await proxy(await request("/library/new", "b@x.io", "bob"));
     assert.equal(target(create), "/library");
+    const jobs = await proxy(await request("/jobs", "b@x.io", "bob"));
+    assert.equal(target(jobs), "/");
+    const run = await proxy(
+      await request("/jobs?run=run_abc", "b@x.io", "bob")
+    );
+    assert.equal(target(run), "/");
   });
 
   it("lets members into the rest", async () => {
@@ -112,6 +124,10 @@ describe("github access", () => {
     github();
     const res = await proxy(await request("/settings", "a@x.io", "alice"));
     assert.ok(passedThrough(res));
+    const jobs = await proxy(
+      await request("/jobs?run=run_1", "a@x.io", "alice")
+    );
+    assert.ok(passedThrough(jobs));
   });
 });
 
@@ -221,6 +237,19 @@ describe("open access", () => {
 
   it("lets guests through", async () => {
     assert.ok(passedThrough(await proxy(await request("/", "guest-123"))));
+  });
+
+  // Everyone is an admin on an open install, guests included: jobs spend on
+  // the server's key, so nobody gets them there.
+  it("keeps everyone out of jobs", async () => {
+    const sent = await Promise.all(
+      ["guest-123", "someone@example.com"].map(async (who) =>
+        proxy(await request("/jobs", who))
+      )
+    );
+    for (const res of sent) {
+      assert.equal(new URL(res.headers.get("location") ?? "").pathname, "/");
+    }
   });
 });
 

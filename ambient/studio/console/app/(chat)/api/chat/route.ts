@@ -37,7 +37,7 @@ import {
   updateMessage,
 } from "@/lib/db/queries";
 import type { DBMessage } from "@/lib/db/schema";
-import { engineScopeFor } from "@/lib/auth-guard";
+import { engineScopeFor } from "@/lib/ambient/engine-auth";
 import { refusalRetryAfter, runRefusal } from "@/lib/engine-status";
 import { ChatbotError } from "@/lib/errors";
 import { bucketForQuestion, isLimited, quotaSubject } from "@/lib/quota";
@@ -560,6 +560,7 @@ export async function POST(request: Request) {
               mode: ambientMode ?? "agent",
               chatId: id,
               userMessageId: message?.role === "user" ? message.id : undefined,
+              engineScope: engineScopeFor(session.user),
             },
           },
           // Our engine runs its own multi-step tool loop; one provider round-trip.

@@ -61,7 +61,12 @@ class ToolDispatcher:
     """Dispatches agent tools by name, caching the video description per video_id."""
 
     def __init__(self, video_id: Optional[str] = None, *, collection_id: Optional[str] = None,
-                 allowed_video_ids: Optional[list[str]] = None) -> None:
+                 allowed_video_ids: Optional[list[str]] = None,
+                 registry: Optional[dict[str, Any]] = None) -> None:
+        # The tools this session was offered (ambient.tools.tools_for its model).
+        # Only these run: a tool call naming any other is refused, whoever wrote it.
+        # None: the engine agent model's set.
+        self.registry = registry
         # Multi-video sessions (a collection, or several files): the model names the
         # video on each call, restricted to these ids; index tools get the scope.
         self.collection_id = collection_id
@@ -86,9 +91,12 @@ class ToolDispatcher:
         name: str,
         input: dict[str, Any],
     ) -> AsyncIterator[ToolEvent]:
-        from ambient.tools import TOOL_REGISTRY  # lazy: keep import cost off boot path
+        if self.registry is not None:
+            registry = self.registry
+        else:
+            from ambient.tools import TOOL_REGISTRY as registry  # lazy: keep import cost off boot path
 
-        func = TOOL_REGISTRY.get(name)
+        func = registry.get(name)
         multi = self.collection_id is not None or self.allowed_video_ids is not None
         if func is None and multi:
             from ambient.tools.index_tools import INDEX_TOOL_REGISTRY

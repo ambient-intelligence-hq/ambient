@@ -5,6 +5,7 @@
 // Config comes from env (server-only): ENGINE_URL + ENGINE_API_KEY.
 
 import type { EngineStatus } from "@/lib/engine-status";
+import { type EngineScope, engineAuthHeaders } from "./engine-auth";
 import type {
   Collection,
   CollectionDetails,
@@ -24,28 +25,17 @@ import type {
   TranscriptResponse,
 } from "./index-types";
 
+export type { EngineScope, MemberScope } from "./engine-auth";
+
 const ENGINE_URL = (process.env.ENGINE_URL || "http://127.0.0.1:8080").replace(/\/$/, "");
-const ENGINE_API_KEY = process.env.ENGINE_API_KEY || "dev-token";
 
-// Optional key the engine holds to the public scope. When set, scoped calls
-// use it, so the limit is the engine's and not only a header this file adds.
-const ENGINE_API_KEY_READ = process.env.ENGINE_API_KEY_READ || "";
-
-function headers(extra: Record<string, string> = {}): Record<string, string> {
-  const key =
-    extra["x-ambient-scope"] && ENGINE_API_KEY_READ
-      ? ENGINE_API_KEY_READ
-      : ENGINE_API_KEY;
-  return { "x-api-key": key, ...extra };
+// The key and identity headers for `scope` (lib/ambient/engine-auth.ts, the
+// only code that reads the engine's keys), plus the call's own headers. Pass
+// the scope engineScopeFor (lib/auth-guard.ts) gives on every call made for a
+// member or visitor; leave it out only for an admin's own calls.
+function headers(scope: EngineScope, extra: Record<string, string> = {}): Record<string, string> {
+  return { ...extra, ...engineAuthHeaders(scope) };
 }
-
-// "public" makes the engine answer as it would to someone who is not an admin:
-// only public collections and their videos, and no changes. Pass it on every
-// call made for a member with ids that came from the browser (see
-// engineScopeFor in lib/auth-guard.ts). Leave it out for admins.
-export type EngineScope = "public" | undefined;
-const scoped = (scope: EngineScope): Record<string, string> =>
-  scope ? { "x-ambient-scope": scope } : {};
 
 // The engine's HTTP status travels on the error, so a route can tell a 404
 // (not there, or not visible in this scope) from the engine being down.
@@ -54,6 +44,8 @@ export class EngineError extends Error {
   // The engine's own error code and sentence, when the body carried them
   // ({"detail":{"error":{"code","message"}}}), e.g. "paused".
   code?: string;
+  // The engine's error details, e.g. a manifest's problems.
+  details?: Record<string, unknown>;
   engineMessage?: string;
   constructor(status: number, message: string, body?: string) {
     super(message);
@@ -65,6 +57,9 @@ export class EngineError extends Error {
       }
       if (typeof err?.message === "string") {
         this.engineMessage = err.message;
+      }
+      if (err?.details && typeof err.details === "object") {
+        this.details = err.details;
       }
     } catch {
       // Not JSON: the status and the raw text are all there is.
@@ -80,10 +75,7 @@ async function json(
 ) {
   const res = await fetch(`${ENGINE_URL}/v1${path}`, {
     method,
-    headers: headers({
-      ...(body ? { "content-type": "application/json" } : {}),
-      ...scoped(scope),
-    }),
+    headers: headers(scope, body ? { "content-type": "application/json" } : {}),
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
@@ -155,7 +147,7 @@ export async function uploadFileStream(
 ): Promise<EngineFile> {
   const res = await fetch(`${ENGINE_URL}/v1/files`, {
     method: "POST",
-    headers: { ...headers(), "content-type": contentType },
+    headers: headers(undefined, { "content-type": contentType }),
     body,
     // Required by Node's fetch for a streamed request body.
     duplex: "half",
@@ -279,9 +271,8 @@ export function engineFetch(
 ): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1${pathAndQuery}`, {
     method,
-    headers: headers({
+    headers: headers(scope, {
       ...(body ? { "content-type": "application/json" } : {}),
-      ...scoped(scope),
       "x-ambient-source": source,
       ...(actorId ? { "x-ambient-user": actorId } : {}),
     }),
@@ -381,11 +372,15 @@ export function createSession(
 // replays exactly that run.
 export function sendUserMessage(
   sessionId: string,
-  text: string
+  text: string,
+  scope?: EngineScope
 ): Promise<{ event_id: string; seq: number; accepted_at: string }> {
-  return json("POST", `/sessions/${sessionId}/events`, {
-    events: [{ type: "user.message", content: text }],
-  });
+  return json(
+    "POST",
+    `/sessions/${sessionId}/events`,
+    { events: [{ type: "user.message", content: text }] },
+    scope
+  );
 }
 
 // Mapped Managed-Agents events for a session, paged by `after_seq`. Used to
@@ -393,9 +388,10 @@ export function sendUserMessage(
 // Each event carries its raw `seq`.
 export function listEvents(
   sessionId: string,
-  afterSeq = 0
+  afterSeq = 0,
+  scope?: EngineScope
 ): Promise<{ data: any[]; last_seq?: number; has_more?: boolean }> {
-  return json("GET", `/sessions/${sessionId}/events?after_seq=${afterSeq}`);
+  return json("GET", `/sessions/${sessionId}/events?after_seq=${afterSeq}`, undefined, scope);
 }
 
 // Raw SSE stream for one run. Returns the fetch Response so the caller can read
@@ -411,11 +407,12 @@ export async function openEventStream(
   sessionId: string,
   signal?: AbortSignal,
   lastEventId?: string,
-  afterSeq?: number
+  afterSeq?: number,
+  scope?: EngineScope
 ): Promise<Response> {
   const query = afterSeq && afterSeq > 0 ? `?after_seq=${afterSeq}` : "";
   const res = await fetch(`${ENGINE_URL}/v1/sessions/${sessionId}/events/stream${query}`, {
-    headers: headers({
+    headers: headers(scope, {
       accept: "text/event-stream",
       ...(lastEventId ? { "last-event-id": lastEventId } : {}),
     }),
@@ -447,7 +444,7 @@ export async function proxyContent(
   scope?: EngineScope
 ): Promise<Response> {
   return fetch(`${ENGINE_URL}/v1/files/${id}/content`, {
-    headers: headers({ ...(range ? { range } : {}), ...scoped(scope) }),
+    headers: headers(scope, range ? { range } : {}),
     cache: "no-store",
   });
 }
@@ -463,7 +460,7 @@ export function proxyTableFile(
   return fetch(
     `${ENGINE_URL}/v1/collections/${seg(collectionId)}/tables/files/${seg(file)}`,
     {
-      headers: headers({ ...(range ? { range } : {}), ...scoped(scope) }),
+      headers: headers(scope, range ? { range } : {}),
       cache: "no-store",
     }
   );
@@ -478,7 +475,7 @@ export function proxyThumbnail(
 ): Promise<Response> {
   const query = t ? `?t=${encodeURIComponent(t)}` : "";
   return fetch(`${ENGINE_URL}/v1/files/${seg(id)}/thumbnail${query}`, {
-    headers: headers(scoped(scope)),
+    headers: headers(scope),
     cache: "no-store",
     redirect: "manual",
   });

@@ -76,13 +76,37 @@ export function engineKeyProblem(): string | null {
 const ADMIN_PAGES: [prefix: string, fallback: string][] = [
   ["/settings", "/"],
   ["/library/new", "/library"],
+  ["/jobs", "/"],
 ];
 
+const under = (pathname: string, prefix: string) =>
+  pathname === prefix || pathname.startsWith(`${prefix}/`);
+
 export function adminPageFallback(pathname: string): string | null {
-  const hit = ADMIN_PAGES.find(
-    ([prefix]) => pathname === prefix || pathname.startsWith(`${prefix}/`)
-  );
+  const hit = ADMIN_PAGES.find(([prefix]) => under(pathname, prefix));
   return hit ? hit[1] : null;
+}
+
+// Jobs spend on the server's model key, so they are for an admin who signed
+// in as one: a GitHub admin, or the one account of a closed install. On an
+// open install every guest is an admin (roleFor), so nobody gets jobs there.
+export function jobsAllowed(role: Role | undefined | null): boolean {
+  return role === "admin" && accessMode() !== "open";
+}
+
+// Where to send someone from a page they may not open, or null.
+export function pageFallbackFor(
+  pathname: string,
+  role: Role | undefined | null
+): string | null {
+  const fallback = adminPageFallback(pathname);
+  if (!fallback) {
+    return null;
+  }
+  if (role !== "admin") {
+    return fallback;
+  }
+  return under(pathname, "/jobs") && !jobsAllowed(role) ? fallback : null;
 }
 
 // STUDIO_PUBLIC_BROWSE=1, on a GitHub install, lets people who are not signed
@@ -92,14 +116,21 @@ export function visitorsAllowed(): boolean {
   return accessMode() === "github" && process.env.STUDIO_PUBLIC_BROWSE === "1";
 }
 
-// The pages a visitor may open: the library, a collection, and search.
+// The pages a visitor may open: the library, a collection, search, and a
+// results page someone was sent the link to.
 // Not /library/new. Which API calls a visitor may make is decided in proxy.ts.
 export function isVisitorPage(pathname: string): boolean {
-  if (pathname === "/library" || pathname === "/search") {
+  if (
+    pathname === "/library" ||
+    pathname === "/search" ||
+    /^\/r\/[A-Za-z0-9_-]{16,32}$/.test(pathname)
+  ) {
     return true;
   }
   // A collection, and the picture shown when its link is shared.
-  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(pathname);
+  const collection = /^\/library\/([^/]+)(\/opengraph-image[^/]*)?$/.exec(
+    pathname
+  );
   return collection !== null && collection[1] !== "new";
 }
 

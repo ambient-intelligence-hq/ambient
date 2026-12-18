@@ -5,6 +5,8 @@ or body values, never as path segments.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import statistics
 import time
@@ -17,7 +19,8 @@ from ambient.index import media
 from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
                                     capabilities, collection_index, resolve_collection)
 from ambient.index.search import SearchError
-from ambient.index.store.base import new_id, now
+from ambient.index.store.base import (annotation_view, check_layer, clean_annotations, clean_source,
+                                      new_id, now)
 from ambient.index.types import SearchQuery, error_text, parse_moment_id
 from ambient.index.tables import TablesError
 from ambient.server import media_urls, spend, tables, thumbnails, usage_log
@@ -338,17 +341,28 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
     if runner is None:
         raise APIError(503, "index_disabled", "the video index is disabled")
     has_uri = isinstance(body.get("uri"), str) and body["uri"].strip()
-    if not has_uri and not isinstance(body.get("durations"), list):
-        raise bad_request("uri (file://, s3://, r2://, gs://, hf://, lerobot://) or durations "
-                          "(seconds per video, null where unknown) is required")
-    if not has_uri and len(body["durations"]) > 10000:
-        raise bad_request("at most 10000 durations")
+    if not has_uri and body.get("videos") is not None:
+        videos, total = body.get("videos"), body.get("total_seconds")
+        if not isinstance(videos, int) or isinstance(videos, bool) or not 0 <= videos <= 5_000_000:
+            raise bad_request("videos must be a whole number from 0 to 5000000")
+        if total is not None and (not isinstance(total, (int, float)) or isinstance(total, bool) or total < 0):
+            raise bad_request("total_seconds must be a number of seconds")
+    elif not has_uri and not isinstance(body.get("durations"), list):
+        raise bad_request("uri (file://, s3://, r2://, gs://, hf://, lerobot://), durations "
+                          "(seconds per video, null where unknown), or videos and total_seconds is required")
+    elif not has_uri and len(body["durations"]) > 10000:
+        raise bad_request("at most 10000 durations; for more, send videos and total_seconds")
     if has_uri:
         # A preview lists the source too, so it follows the same rule as an import.
         check_import_source(body["uri"].strip())
     _clean_index(body.get("index"))
     try:
-        return await runner.preview(body)
+        return await asyncio.wait_for(runner.preview(body), PREVIEW_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        raise APIError(504, "preview_timeout",
+                       f"reading this source took over {PREVIEW_TIMEOUT_SECONDS:g} s, so there is no preview. "
+                       "Narrow it to a folder or a file pattern, or start the import: it lists the "
+                       "whole source in the background.") from None
     except LookupError:
         raise not_found("collection", str(body.get("collection_id")))
     except ValueError as exc:
@@ -360,6 +374,38 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
         raise bad_request(
             f"this engine cannot read that source: the Python package "
             f"'{exc.name}' is not installed (install the 'index' extra)")
+    except Exception as exc:
+        hub = _hub_error(exc)
+        if hub:
+            raise hub from exc
+        raise
+
+
+# Longer than a preview's own listing budget (indexing.PREVIEW_SECONDS), for
+# the requests that come before and after the listing.
+PREVIEW_TIMEOUT_SECONDS = 45.0
+
+
+def _hub_error(exc: Exception) -> Optional[APIError]:
+    """A Hugging Face error as an answer the form can show, or None."""
+    try:
+        from huggingface_hub.errors import (GatedRepoError, HfHubHTTPError,
+                                            RepositoryNotFoundError, RevisionNotFoundError)
+    except ImportError:
+        return None
+    if isinstance(exc, GatedRepoError):
+        return bad_request("this Hugging Face dataset is gated: accept its terms on huggingface.co "
+                           "and give the engine a token (HF_TOKEN)")
+    if isinstance(exc, RepositoryNotFoundError):
+        return bad_request("no such Hugging Face dataset, or it is private (the engine needs HF_TOKEN for it)")
+    if isinstance(exc, RevisionNotFoundError):
+        return bad_request("that revision of the Hugging Face dataset does not exist")
+    if isinstance(exc, HfHubHTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        why = ("it is limiting requests; set HF_TOKEN on the engine for a higher limit" if status == 429
+               else error_text(exc)[:300])
+        return APIError(502, "source_error", f"Hugging Face did not answer: {why}")
+    return None
 
 
 @router.get("/index/capabilities")
@@ -445,7 +491,16 @@ async def search(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     rerank = body.get("rerank")
     if rerank is not False and not await spend.paid_search_allowed(_broker(request)):
         rerank = False
+    layers = body.get("annotation_layers")
+    if isinstance(layers, str):
+        layers = [layers]
+    if layers is not None:
+        try:
+            layers = [check_layer(x) for x in layers] if isinstance(layers, list) else check_layer(layers)
+        except ValueError as exc:
+            raise bad_request(f"annotation_layers: {exc}")
     q = SearchQuery(text=text, collection_id=collection_id, video_ids=video_ids,
+                    annotation_layers=tuple(layers) if layers else None,
                     time_range=tuple(time_range) if time_range else None, meta_filter=body.get("filter"),
                     k=k, level=level, rerank=rerank,
                     group_by=tuple(group_by) if group_by else None)
@@ -579,6 +634,136 @@ async def file_transcript(file_id: str, request: Request, start: Optional[float]
     segs = await _index(request).list_segments(file_id, level=0, start=start, end=end)
     return {"video_id": file_id, "segments": [{"start": s.start, "end": s.end, "text": s.transcript}
                                               for s in segs if s.transcript]}
+
+
+# -------------------------------------------------------------- annotations
+# Text and data attached to a whole video, a time span or a point in it, kept
+# in named layers (e.g. "dataset" for what a dataset ships with, or one layer
+# per labelling pass). Search uses the text and returns it on each moment.
+async def _file_or_404(request: Request, file_id: str) -> dict:
+    rec = await request.app.state.store.get_file(file_id)
+    if rec is None:
+        raise not_found("file", file_id)
+    await check_file(request, file_id, rec)
+    return rec
+
+
+@router.get("/files/{file_id}/annotations")
+async def list_file_annotations(file_id: str, request: Request, layer: Optional[str] = Query(None),
+                                start: Optional[float] = Query(None), end: Optional[float] = Query(None),
+                                limit: int = Query(1000, ge=1, le=5000)) -> dict:
+    await _file_or_404(request, file_id)
+    idx = _index(request)
+    rows = await idx.list_annotations(file_id, layer=layer, start=start, end=end, limit=limit + 1)
+    return {"data": [annotation_view(r) for r in rows[:limit]], "has_more": len(rows) > limit,
+            "layers": await idx.annotation_layers(video_id=file_id)}
+
+
+@router.put("/files/{file_id}/annotations/{layer}")
+async def put_file_annotations(file_id: str, layer: str, request: Request,
+                               body: dict[str, Any] = Body(...)) -> dict:
+    """Replace one layer of one video. Sending an empty list clears it."""
+    rec = await _file_or_404(request, file_id)
+    try:
+        check_layer(layer)
+        rows = clean_annotations(body.get("annotations"))
+        source = clean_source(body.get("source"))
+    except ValueError as exc:
+        raise bad_request(str(exc))
+    n = await _index(request).replace_annotations(file_id, rec.get("collection_id"), layer, rows, source)
+    return {"type": "annotation_layer", "video_id": file_id, "layer": layer, "annotations": n}
+
+
+@router.delete("/files/{file_id}/annotations/{layer}")
+async def delete_file_annotations(file_id: str, layer: str, request: Request) -> dict:
+    await _file_or_404(request, file_id)
+    n = await _index(request).delete_annotations(file_id, layer)
+    return {"type": "annotation_layer_deleted", "video_id": file_id, "layer": layer, "annotations": n}
+
+
+_DETAIL_SAMPLE_ROWS = 25
+_DETAIL_MAX_LAYERS = 100
+
+
+def _short(value: Any, limit: int = 200) -> Any:
+    """A value small enough to show as an example."""
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "…"
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, ensure_ascii=False)
+        return value if len(text) <= limit else text[:limit] + "…"
+    return value
+
+
+def _type_name(value: Any) -> str:
+    return ("null" if value is None else "boolean" if isinstance(value, bool) else
+            "number" if isinstance(value, (int, float)) else "string" if isinstance(value, str) else
+            "array" if isinstance(value, list) else "object")
+
+
+async def _layer_details(idx, *, collection_id: Optional[str] = None,
+                         video_id: Optional[str] = None) -> list[dict]:
+    """Each annotation layer with what a few of its rows hold: how they are
+    placed in time, the fields of their data and one row as an example."""
+    out = []
+    for layer in (await idx.annotation_layers(collection_id=collection_id, video_id=video_id))[:_DETAIL_MAX_LAYERS]:
+        rows = [annotation_view(r) for r in await idx.sample_annotations(
+            layer["layer"], collection_id=collection_id, video_id=video_id, limit=_DETAIL_SAMPLE_ROWS)]
+        fields: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            for k, v in r["data"].items():
+                f = fields.setdefault(k, {"name": k, "types": [], "rows": 0, "example": _short(v, 80)})
+                f["rows"] += 1
+                if _type_name(v) not in f["types"]:
+                    f["types"].append(_type_name(v))
+        kinds: dict[str, int] = {}
+        for r in rows:
+            kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+        sample = None
+        if rows:
+            first = rows[0]
+            sample = {"video_id": first["video_id"], "kind": first["kind"], "start": first["start"],
+                      "end": first["end"], "text": _short(first["text"], 300),
+                      "data": {k: _short(v) for k, v in first["data"].items()}}
+        out.append({**layer, "rows_looked_at": len(rows), "kinds": kinds,
+                    "with_text": sum(1 for r in rows if r["text"]),
+                    "fields": sorted(fields.values(), key=lambda f: f["name"]),
+                    "written_by": rows[0]["source"] if rows else {}, "sample": sample})
+    return out
+
+
+@router.get("/collections/{collection_id}/details")
+async def collection_details(collection_id: str, request: Request) -> dict:
+    """What there is to know about a collection in one answer: what it is, how
+    it was indexed, how long its videos are, the metadata they carry and every
+    annotation layer with its fields and a sample row."""
+    rec = await _get_collection_or_404(request, collection_id)
+    view = await _collection_view(request, rec)
+    files = await request.app.state.store.find_files(collection_id=rec["id"], limit=100000)
+    lengths = sorted(float(f["duration"]) for f in files if f.get("duration"))
+    return {"type": "dataset_details", "collection": view,
+            "video_lengths_s": {"known": len(lengths), "shortest": lengths[0] if lengths else None,
+                                "median": round(statistics.median(lengths), 1) if lengths else None,
+                                "longest": lengths[-1] if lengths else None},
+            "metadata": metadata_summary([f.get("metadata") or {} for f in files], max_values=5),
+            "layers": await _layer_details(_index(request), collection_id=rec["id"])}
+
+
+@router.get("/files/{file_id}/details")
+async def file_details(file_id: str, request: Request) -> dict:
+    """The same for one video: what it is and the annotation layers it has."""
+    f = await _file_or_404(request, file_id)
+    return {"type": "dataset_details",
+            "video": {"video_id": f["video_id"], "filename": f.get("filename"), "duration_s": f.get("duration"),
+                      "collection_id": f.get("collection_id"), "metadata": f.get("metadata") or {},
+                      "index_status": f.get("index_status"), "segments_count": f.get("segments_count")},
+            "layers": await _layer_details(_index(request), video_id=file_id)}
+
+
+@router.get("/collections/{collection_id}/annotation_layers")
+async def collection_annotation_layers(collection_id: str, request: Request) -> dict:
+    col = await _get_collection_or_404(request, collection_id)
+    return {"data": await _index(request).annotation_layers(collection_id=col["id"]), "has_more": False}
 
 
 # ------------------------------------------------------------------- tables

@@ -593,6 +593,8 @@ Engine settings are read from the environment (or a `.env` file), case-insensiti
 | `AGENT_BASE_URL`, `AGENT_API_KEY` | = `LLM_*` | Separate endpoint for the agent model |
 | `API_KEY` | `dev-token` | Engine API key (the installer calls it `ENGINE_API_KEY`). **Change it**: the server refuses to start on a public address with the default. |
 | `API_KEY_READ` | — | Optional second key limited to public collections: read, search and run sessions over them, no changes. Must differ from `API_KEY` |
+| `MEMBER_KEY_SECRET` | — | Secret shared with Studio for members' keys: a request for a user carries their id and `HMAC-SHA256(secret, id)` as its key, and is held to that user's jobs and sessions and to public data. At least 32 characters, different from the other keys. Unset: no member requests. See `docs/jobs.md` |
+| `MEMBER_SESSIONS_NEED_RELAY` | `false` | Whether a member's own sessions (questions about a video, chat) must run on their relay, on their key. Off: they run on the server's key under the daily cap, still kept apart per member. Turn on once members can run a relay. Members' jobs always use their relay |
 | `ALLOW_DEFAULT_API_KEY` | off | `1` lets the engine (and a production Studio) start with the default key. Private development stacks only; the bundled `docker-compose.yml` sets it |
 | `MAX_TURNS_PER_RUN`, `MAX_TOOL_CALLS_PER_RUN`, `MAX_INPUT_TOKENS_PER_RUN`, `MAX_SECONDS_PER_RUN` | `120`, `60`, `0`, `0` | Caps for one question; `0` is no cap. At a cap the agent stops using tools and answers from what it has. A session can set its own in `metadata` |
 | `PUBLIC_MAX_TURNS_PER_RUN`, `PUBLIC_MAX_TOOL_CALLS_PER_RUN`, `PUBLIC_MAX_INPUT_TOKENS_PER_RUN`, `PUBLIC_MAX_SECONDS_PER_RUN` | `30`, `25`, `1500000`, `300` | Ceiling on those caps for questions asked in the public scope (members and the read key). `metadata` can lower them, not raise them |
@@ -643,7 +645,8 @@ Studio settings:
 | `POSTGRES_URL` | Studio database (created on first start) |
 | `AUTH_SECRET` | Session encryption (`openssl rand -base64 32`) |
 | `ENGINE_URL`, `ENGINE_API_KEY` | How the Studio reaches the engine (server-side only) |
-| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for members use it instead of `ENGINE_API_KEY` |
+| `ENGINE_API_KEY_READ` | The engine's `API_KEY_READ`. When set, calls made for signed-out visitors use it instead of `ENGINE_API_KEY` (and for members while `MEMBER_KEY_SECRET` is unset) |
+| `MEMBER_KEY_SECRET` | The engine's `MEMBER_KEY_SECRET`, the same value. When set, every call made for a signed-in member (the website, chat and the MCP) carries that member's own key, so their sessions and jobs are theirs and only public data is reachable; the full key is used for admins only. Set it on the engine first: an engine without it refuses member keys |
 | `STUDIO_ACCESS` | `closed` requires sign-in, with no guests or public sign-ups. `github` signs in with GitHub only, with member and admin roles. Unset = guest sessions |
 | `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET` | GitHub OAuth app (GitHub mode) |
 | `STUDIO_ADMIN_GITHUB_LOGINS` | Comma-separated GitHub logins that are admins (GitHub mode) |
@@ -652,7 +655,7 @@ Studio settings:
 | `STUDIO_OPERATOR_NAME` | Who runs this Studio, as `/terms` and `/privacy` name them. Unset: "the operator of this site" |
 | `STUDIO_CONTACT_EMAIL` | The address `/terms`, `/privacy` and `/attributions` give for takedown requests, abuse reports and privacy requests. Unset: the pages say no address has been set |
 | `STUDIO_LEGAL_PAGES` | `1` shows the Terms · Privacy · Attributions links in the sidebar and on the sign-in page, `0` hides them. Unset: shown when `STUDIO_ACCESS=github`. The three pages themselves are always readable without signing in. Their wording is a starting draft: have it reviewed before relying on it |
-| `MCP_CALLS_PER_MINUTE`, `MCP_CALLS_PER_DAY`, `MCP_FRAMES_PER_CALL`, `MCP_FRAMES_PER_DAY` | Per-token limits on the MCP endpoint (`/api/mcp`): 60, 2000, 8 and 400 by default, 0 for none. `MCP_ADMIN_SEES_PRIVATE=1` lets an admin's token see private collections. See [mcp.md](mcp.md) |
+| `MCP_CALLS_PER_MINUTE`, `MCP_CALLS_PER_DAY`, `MCP_FRAMES_PER_CALL`, `MCP_FRAMES_PER_DAY` | Per-token limits on the MCP endpoint (`/api/mcp`): 60, 2000, 8 and 400 by default, 0 for none. `MCP_ADMIN_SEES_PRIVATE=1` lets an admin's token see private collections. `MCP_RESULT_PAGES_PER_USER` (100) is how many results pages one person's agents may keep. See [mcp.md](mcp.md) |
 | `STUDIO_GITHUB_ALLOWLIST` | Optional comma-separated logins allowed to sign in. Unset = any GitHub account |
 | `STUDIO_ADMIN_EMAIL`, `STUDIO_ADMIN_PASSWORD` | Account created or updated on every start (password: 12+ characters) |
 | `STUDIO_MAX_MESSAGES_PER_HOUR` | Optional per-user message quota |

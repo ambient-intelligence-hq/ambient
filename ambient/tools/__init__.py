@@ -12,12 +12,6 @@ from ambient.tools.bash_tool import bash, BashTool
 import logging
 
 logger = logging.getLogger(__name__)
-TOOL_REGISTRY = {}
-
-# TOOL_REGISTRY["get_video_description"] = get_video_description
-TOOL_REGISTRY["search_clip"] = search_clip
-TOOL_REGISTRY["focus_clip"] = focus_clip
-
 DEFAULT_TOOLS = [
     {
         "type": "function",
@@ -37,19 +31,14 @@ DEFAULT_TOOLS = [
     },
 ]
 
-# override the default tools when self video analysis is enabled (agent model is
-# vision-capable and not explicitly disabled). Uses the global agent_model.
-if self_video_analysis_enabled():
-    DEFAULT_TOOLS = [{
-        "type": "function",
-        "function": {
-            "name": "focus_clip",
-            "description": "Focus a specific portion of the video. The end time should be within 5 mins from the start_time. You will receive a high fidelity clip of the video between the start and end time for detailed inspection. Carefully review the clip and decide next actions. ",
-            "parameters": SelfFocusClipTool.model_json_schema(),
-        },
-    }]
-    TOOL_REGISTRY = {}
-    TOOL_REGISTRY["focus_clip"] = self_focus_clip
+SELF_FOCUS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "focus_clip",
+        "description": "Focus a specific portion of the video. The end time should be within 5 mins from the start_time. You will receive a high fidelity clip of the video between the start and end time for detailed inspection. Carefully review the clip and decide next actions. ",
+        "parameters": SelfFocusClipTool.model_json_schema(),
+    },
+}
 
 TEXT_MODALITY_ONLY_TOOLS = [
     {
@@ -97,38 +86,59 @@ IMAGE_MODALITY_ONLY_TOOLS = [
     },
 ]
 
-TOOLS = DEFAULT_TOOLS
+UPLOAD_ARTIFACT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "upload_artifact",
+        "description": "Upload a file you produced (e.g. via the bash tool) to S3 and get back its s3:// path and a presigned download URL to share with the user. Use for deliverables the user should be able to download (reports, rendered clips, charts, extracted data).",
+        "parameters": UploadArtifactTool.model_json_schema(),
+    },
+}
 
-agent_modalities = get_model_modalities(settings.agent_model)
 
-# If the agent model does not support images, add the annotate_frames tool
-if agent_modalities and model_modalities.IMAGE not in agent_modalities:
-    logger.info(f"Agent model {settings.agent_model} does not support images, adding annotate_frames tool")
-    TOOLS.extend(TEXT_MODALITY_ONLY_TOOLS)
-    TOOL_REGISTRY["annotate_frames"] = annotate_frames
+def tools_for(model: str) -> tuple[list[dict], dict]:
+    """The tool schemas and the functions behind them for an agent on `model`.
 
-# If the agent model supports images, add the grab_frames tool
-if agent_modalities and model_modalities.IMAGE in agent_modalities:
-    logger.info(f"Agent model {settings.agent_model} supports images, adding grab_frames tool")
-    TOOLS.extend(IMAGE_MODALITY_ONLY_TOOLS)
-    TOOL_REGISTRY["grab_frames"] = grab_frames
-    TOOL_REGISTRY["draw_bounding_box"] = draw_bounding_box
-    TOOL_REGISTRY["draw_point"] = draw_point
-    TOOL_REGISTRY["read_image"] = read_image
+    With self-analysis (the model takes images or video, and
+    DISABLE_SELF_VIDEO_ANALYSIS_TOOL is not set) the agent views clips itself:
+    focus_clip hands it the clip, and no tool calls a model of its own. Without
+    it, search_clip and focus_clip ask the server's vision model (LLM_MODEL).
+    Image models also get grab_frames and the drawing tools; text-only models
+    get annotate_frames, which asks a grounding model."""
+    if self_video_analysis_enabled(model):
+        tools: list[dict] = [dict(SELF_FOCUS_TOOL)]
+        registry: dict = {"focus_clip": self_focus_clip}
+    else:
+        tools = [dict(t) for t in DEFAULT_TOOLS]
+        registry = {"search_clip": search_clip, "focus_clip": focus_clip}
+    mods = get_model_modalities(model)
+    # If the agent model does not support images, add the annotate_frames tool
+    if mods and model_modalities.IMAGE not in mods:
+        tools.extend(TEXT_MODALITY_ONLY_TOOLS)
+        registry["annotate_frames"] = annotate_frames
+    # If the agent model supports images, add the grab_frames tool
+    if mods and model_modalities.IMAGE in mods:
+        tools.extend(IMAGE_MODALITY_ONLY_TOOLS)
+        registry.update(grab_frames=grab_frames, draw_bounding_box=draw_bounding_box,
+                        draw_point=draw_point, read_image=read_image)
+    # upload_artifact: publish a file the agent produced to S3 (works on either
+    # backend). Modality-agnostic; only when S3 is configured.
+    if settings.s3_bucket:
+        tools.append(UPLOAD_ARTIFACT_TOOL)
+        registry["upload_artifact"] = upload_artifact
+    if settings.enable_bash_tool:
+        tools.extend(BASH_TOOLS)
+        registry["bash"] = bash
+    return tools, registry
 
-# upload_artifact: publish a file the agent produced to S3 (works on either
-# backend). Modality-agnostic, so registered outside the image/text blocks —
-# only when S3 is configured.
-if settings.s3_bucket:
-    TOOLS.append({
-        "type": "function",
-        "function": {
-            "name": "upload_artifact",
-            "description": "Upload a file you produced (e.g. via the bash tool) to S3 and get back its s3:// path and a presigned download URL to share with the user. Use for deliverables the user should be able to download (reports, rendered clips, charts, extracted data).",
-            "parameters": UploadArtifactTool.model_json_schema(),
-        },
-    })
-    TOOL_REGISTRY["upload_artifact"] = upload_artifact
+
+def calls_models_itself(model: str) -> bool:
+    """Whether any tool an agent on `model` gets makes a model call of its own
+    (on the server's key). False with self-analysis on an image or video model."""
+    _tools, registry = tools_for(model)
+    return any(name in registry for name in ("search_clip", "annotate_frames")) or \
+        registry.get("focus_clip") is focus_clip
+
 
 # Opt-in bash tool (settings.enable_bash_tool). Backend-agnostic: runs in the
 # per-session e2b box when active, else on the host. See ambient/tools/bash_tool.py.
@@ -149,6 +159,9 @@ BASH_TOOLS = [
         },
     }
 ]
-if settings.enable_bash_tool:
-    TOOLS.extend(BASH_TOOLS)
-    TOOL_REGISTRY["bash"] = bash
+
+# The tool set for the engine's agent model (AGENT_MODEL). A session picks its
+# own with tools_for(its model).
+TOOLS, TOOL_REGISTRY = tools_for(settings.agent_model)
+logger.info("Agent model %s gets tools: %s", settings.agent_model,
+            ", ".join(t["function"]["name"] for t in TOOLS))

@@ -6,17 +6,18 @@ import asyncio
 import logging
 import os
 import statistics
+import time
 from collections import Counter
 from typing import Any, Optional
 
 from ambient.config import settings
 from ambient.index import media
 from ambient.index import mapping as mapping_mod
-from ambient.index.connectors import (MappedConnector, build_connector, materialize, source_listing,
-                                      video_id_for)
+from ambient.index.connectors import (MappedConnector, build_connector, mappable, materialize,
+                                      source_listing, video_id_for)
 from ambient.index.pipeline import IndexPipeline
 from ambient.index.registry import collection_index, resolve_collection, resolve_index_config
-from ambient.index.store.base import new_id, now
+from ambient.index.store.base import clean_annotations, new_id, now
 from ambient.index.types import IndexConfig, error_text
 from ambient.server import tables
 from ambient.server.store import Store
@@ -120,6 +121,13 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
 
 
 # ------------------------------------------------------------------ imports
+# A preview that has to list a source stops here and says "at least".
+PREVIEW_MAX_VIDEOS = 2000
+PREVIEW_SECONDS = 15.0
+# A preview that proposes a mapping reads at most this many of a repo's files.
+PREVIEW_PROPOSAL_FILES = 20000
+
+
 def metadata_summary(metas: list[dict], max_values: int = 50) -> dict[str, Any]:
     """Per metadata key: how many items carry it, and its most common values
     with counts (at most ``max_values``). Drives filter facets and import previews."""
@@ -282,20 +290,29 @@ class ImportRunner:
         for iid in list(self.tasks):
             await self._let_go(iid)
 
+    async def _connector(self, body: dict[str, Any], listing=None):
+        """The connector a source is read through: its own, or, for a mapping
+        that adds fields or tables, one that gives each video the mapping's
+        fields. ``listing`` reuses a listing already read (from a proposal)."""
+        uri = body["uri"]
+        mapping = body.get("mapping")
+        if not mapping or mapping.get("preset") in ("lerobot", "files"):
+            return build_connector(uri)
+        # The caller confirmed a mapping: videos get its fields.
+        if listing is None:
+            listing = await asyncio.to_thread(source_listing, uri)
+        if listing is None:
+            raise ValueError("a mapping needs a folder or a Hub dataset as its source")
+        resolved = await asyncio.to_thread(mapping_mod.resolve, mapping, listing)
+        connector = MappedConnector(listing, resolved)
+        connector.report = resolved.report
+        return connector
+
     async def _list(self, body: dict[str, Any]):
         """List a source: (connector, refs, durations). Durations are probed for
         local files the listing did not time."""
         uri = body["uri"]
-        connector = build_connector(uri)
-        mapping = body.get("mapping")
-        if mapping and mapping.get("preset") not in ("lerobot", "files"):
-            # The caller confirmed a mapping: videos get its fields.
-            listing = await asyncio.to_thread(source_listing, uri)
-            if listing is None:
-                raise ValueError("a mapping needs a folder or a Hub dataset as its source")
-            resolved = await asyncio.to_thread(mapping_mod.resolve, mapping, listing)
-            connector = MappedConnector(listing, resolved)
-            connector.report = resolved.report
+        connector = await self._connector(body)
         refs = []
         async for ref in connector.list(uri, glob=body.get("glob"), limit=body.get("limit"),
                                         options=body.get("options")):
@@ -320,28 +337,80 @@ class ImportRunner:
         recipe = {**((base or {}).get("index") or {}), **(body.get("index") or {})}
         cfg = IndexConfig.from_dict(collection_index({"index": recipe}))
         if not body.get("uri"):
+            if body.get("videos") is not None:
+                # Many videos of one known total length (a large source already
+                # previewed): priced without a list of every duration.
+                videos, total = int(body["videos"]), float(body.get("total_seconds") or 0)
+                durations = [total / videos if total > 0 else None] * videos if videos else []
+                return {"type": "import_preview", "uri": None, "detected": None,
+                        "counts": {"listed": videos, "complete": True}, "estimate": estimate(durations, cfg),
+                        "index": cfg.to_dict(), "metadata": {}, "sample": []}
             # Uploads and YouTube links: no source to list, only their durations
             # (null where unknown; the estimate assumes the median, else 120 s).
             durations = [float(d) if isinstance(d, (int, float)) and d > 0 else None
                          for d in body.get("durations") or []]
             return {"type": "import_preview", "uri": None, "detected": None,
-                    "counts": {"listed": len(durations)}, "estimate": estimate(durations, cfg),
+                    "counts": {"listed": len(durations), "complete": True}, "estimate": estimate(durations, cfg),
                     "index": cfg.to_dict(), "metadata": {}, "sample": []}
         # The mapping shown is the caller's, or a proposal for them to confirm.
         # Either way the preview is of what that mapping would bring in; an
         # import only applies a mapping that is sent with it.
         given = body.get("mapping")
-        shown, source, notes = None, None, []
+        shown, source, notes, listing = None, None, [], None
         if given is not None:
             shown, source = mapping_mod.validate(given), "given"
-        else:
-            listing = await asyncio.to_thread(source_listing, body["uri"])
+        plain = shown is None or shown["preset"] in ("lerobot", "files")
+        connector = build_connector(body["uri"])
+        overview = getattr(connector, "overview", None)
+        found = (await overview(body["uri"], body.get("options"))
+                 if overview and plain and not body.get("glob") else None)
+        if found:
+            # A dataset that describes itself (LeRobot's meta/info.json): counted
+            # from that, not by listing tens of thousands of files. Its own
+            # connector reads its episodes, cameras, tasks and splits.
+            if shown is None:
+                shown, source = mapping_mod.validate({"version": 1, "preset": "lerobot"}), "proposed"
+                notes = ["LeRobot dataset: episodes, cameras and tasks are read from its own files."]
+            videos = found["videos"] if not body.get("limit") else min(found["videos"], int(body["limit"]))
+            durations = [found["seconds_per_video"]] * videos
+            return {"type": "import_preview", "uri": body["uri"], "detected": found["detected"],
+                    "mapping": shown, "mapping_source": source, "mapping_notes": notes, "mapping_report": None,
+                    "mapping_needs_confirmation": False, "splits": found.get("splits") or {},
+                    "counts": {"listed": videos, "complete": True}, "estimate": estimate(durations, cfg),
+                    "index": cfg.to_dict(), "metadata": found["metadata"], "sample": []}
+        if shown is None:
+            # Read at most PREVIEW_PROPOSAL_FILES files (or PREVIEW_SECONDS) to
+            # propose from: a very large repo is proposed for from its first ones.
+            listing = await asyncio.to_thread(source_listing, body["uri"], max_files=PREVIEW_PROPOSAL_FILES,
+                                              seconds=PREVIEW_SECONDS)
             if listing is not None:
                 proposal = await asyncio.to_thread(mapping_mod.propose, listing)
                 notes = proposal.pop("notes", [])
+                if not listing.complete:
+                    notes.append(f"This dataset has more than {len(listing.files)} files: the mapping was "
+                                 f"proposed from the first {len(listing.files)}. The import reads them all.")
                 shown, source = mapping_mod.validate(proposal), "proposed"
-        connector, refs, durations = await self._list({**body, "mapping": shown})
-        plain = shown is None or shown["preset"] in ("lerobot", "files")
+                plain = shown["preset"] in ("lerobot", "files")
+        if not plain:
+            connector = await self._connector({**body, "mapping": shown}, listing)
+        # List, but stop after PREVIEW_MAX_VIDEOS or PREVIEW_SECONDS: the preview
+        # then says "at least", and the import itself counts them all.
+        refs = []
+        complete = True
+        deadline = time.monotonic() + PREVIEW_SECONDS
+        cap = min(int(body["limit"]), PREVIEW_MAX_VIDEOS) if body.get("limit") else PREVIEW_MAX_VIDEOS
+        async for ref in connector.list(body["uri"], glob=body.get("glob"), limit=cap + 1,
+                                        options=body.get("options")):
+            if len(refs) >= cap or time.monotonic() > deadline:
+                complete = bool(body.get("limit")) and len(refs) >= int(body["limit"])
+                break
+            refs.append(ref)
+        if not plain and listing is not None and not listing.complete:
+            complete = False      # mapped over the part of the repo that was read
+        durations = [r.duration_s for r in refs]
+        for i, r in enumerate(refs):
+            if r.duration_s is None and r.uri.startswith(("file://", "lerobot://")) and i < 200:
+                durations[i] = await asyncio.to_thread(media._ffprobe_duration, r.uri.split("://", 1)[1])
         extra = {} if shown is None else {
             "mapping": shown, "mapping_source": source, "mapping_notes": notes,
             "mapping_report": getattr(connector, "report", None),
@@ -351,12 +420,16 @@ class ImportRunner:
                 "type": "import_preview", "uri": body["uri"], "detected": getattr(connector, "detected", None),
                 # Every split the source has (not only the chosen ones), with its size.
                 "splits": getattr(connector, "splits", None) or {},
-                "counts": {"listed": len(refs)}, "estimate": estimate(durations, cfg),
+                "counts": {"listed": len(refs), "complete": complete}, "estimate": estimate(durations, cfg),
                 "index": cfg.to_dict(), "metadata": metadata_summary([r.meta for r in refs]),
                 "sample": [{"uri": r.uri, "filename": r.filename, "duration_s": d, "metadata": r.meta}
                            for r, d in list(zip(refs, durations))[:5]]}
 
     async def start(self, body: dict[str, Any]) -> dict:
+        """Start an import. A dry run lists the source and answers with the
+        estimate. A real import answers at once: the source is listed in the
+        background (minutes for a large plain dataset), and its counts and
+        estimate fill in as it goes (``listing`` is true until then)."""
         uri = body["uri"]
         collection = await resolve_collection(self.index, body.get("collection_id"))
         if collection is None:
@@ -364,28 +437,54 @@ class ImportRunner:
         cfg = resolve_index_config(collection, body.get("index"))
         if body.get("mapping") is not None:
             body = {**body, "mapping": mapping_mod.validate(body["mapping"])}
-        connector, refs, durations = await self._list(body)
-        est = estimate(durations, cfg)
+            if body["mapping"]["preset"] not in ("lerobot", "files") and not mappable(uri):
+                raise ValueError("a mapping needs a folder or a Hub dataset as its source")
         rec = {"type": "import", "id": new_id("imp"), "uri": uri, "collection_id": collection["id"],
                "status": "estimated" if body.get("dry_run") else "running",
                "options": {k: body.get(k) for k in ("glob", "limit", "options", "index", "metadata", "mapping")
                            if body.get(k)},
-               "counts": {"listed": len(refs), "skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0,
+               "counts": {"listed": 0, "skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0,
                           "failed_to_queue": 0},
-               "estimate": est, "errors": [], "created_at": now(), "updated_at": now()}
-        max_cost = body.get("max_cost_usd")
-        if not body.get("dry_run") and max_cost is not None and est["cost_usd"] > float(max_cost):
-            rec["status"] = "refused"
-            rec["errors"].append({"uri": uri, "message": f"estimate ${est['cost_usd']} exceeds max_cost_usd "
-                                                         f"${float(max_cost)}"})
+               "estimate": estimate([], cfg), "listing": True, "errors": [], "created_at": now(), "updated_at": now()}
+        if body.get("dry_run"):
+            _, refs, durations = await self._list(body)
+            rec.update(listing=False, estimate=estimate(durations, cfg), updated_at=now())
+            rec["counts"]["listed"] = len(refs)
             await self.index.put_import(rec)
             return rec
         await self.index.put_import(rec)
-        if not body.get("dry_run"):
-            await self._hold(rec["id"])
-            self.tasks[rec["id"]] = asyncio.create_task(
-                self._queue_all(rec["id"], connector, refs, collection, body), name=f"import-{rec['id']}")
+        await self._hold(rec["id"])
+        self.tasks[rec["id"]] = asyncio.create_task(
+            self._list_and_queue(rec["id"], collection, cfg, body), name=f"import-{rec['id']}")
         return rec
+
+    async def _list_and_queue(self, import_id: str, collection: dict, cfg: IndexConfig, body: dict) -> None:
+        try:
+            connector, refs, durations = await self._list(body)
+        except Exception as exc:  # noqa: BLE001 - recorded on the import
+            log.exception("import %s: could not list %s", import_id, body.get("uri"))
+            cur = await self.index.get_import(import_id) or {}
+            await self.index.put_import({**cur, "listing": False, "queueing_done": True, "updated_at": now(),
+                                         "errors": [{"uri": body.get("uri"), "message": error_text(exc)[:300]}]})
+            await self._let_go(import_id)
+            return
+        est = estimate(durations, cfg)
+        cur = await self.index.get_import(import_id) or {}
+        if cur.get("status") == "cancelled":
+            await self._let_go(import_id)
+            return
+        counts = {**(cur.get("counts") or {}), "listed": len(refs)}
+        cur = {**cur, "counts": counts, "estimate": est, "listing": False, "updated_at": now()}
+        max_cost = body.get("max_cost_usd")
+        if max_cost is not None and est["cost_usd"] > float(max_cost):
+            cur["status"] = "refused"
+            cur["errors"] = list(cur.get("errors") or []) + [
+                {"uri": body.get("uri"), "message": f"estimate ${est['cost_usd']} exceeds max_cost_usd ${float(max_cost)}"}]
+            await self.index.put_import(cur)
+            await self._let_go(import_id)
+            return
+        await self.index.put_import(cur)
+        await self._queue_all(import_id, connector, refs, collection, body)
 
     async def _queue_all(self, import_id: str, connector, refs, collection: dict, body: dict) -> None:
         override = body.get("index") or {}
@@ -415,6 +514,19 @@ class ImportRunner:
         while True:
             await asyncio.sleep(_IMPORT_LOCK_SECONDS / 4)
             await self._hold(import_id)
+
+    async def _dataset_annotations(self, video_id: str, collection_id: str, ref) -> None:
+        """Keep what the dataset says about a video (today: a robot episode's
+        task text) as annotations in the "dataset" layer, so search can use it."""
+        task = (ref.meta or {}).get("task")
+        if not isinstance(task, str) or not task.strip():
+            return
+        try:
+            rows = clean_annotations([{"text": task, "data": {"field": "task"}}])
+            await self.index.replace_annotations(video_id, collection_id, "dataset", rows,
+                                                 {"origin": "dataset", "uri": ref.uri})
+        except Exception:  # noqa: BLE001 - never fail an import over this
+            log.exception("could not store dataset annotations for %s", video_id)
 
     async def _queue_refs(self, import_id: str, connector, refs, collection: dict, override: dict,
                           extra_meta: dict) -> None:
@@ -471,6 +583,7 @@ class ImportRunner:
                     await self.index.delete_video(vid)
                     await thumbnails.remove_all(vid)   # the source may have changed
                 await self.store.put_file(file_rec)
+                await self._dataset_annotations(vid, collection["id"], ref)
                 await self.ingest.enqueue(vid, job="index")
                 counts["queued"] += 1
             except Exception as exc:  # noqa: BLE001
