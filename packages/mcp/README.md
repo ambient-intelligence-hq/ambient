@@ -36,8 +36,10 @@ refuses later calls with that reason until a new key is saved.
 this program. The first one runs the relay for a Studio and token (it holds a
 lock file next to the key); the others forward tools only, and one of them
 takes over within 15 seconds when it exits. A program that exits stops asking
-for calls and answers the ones it already has first. `ambient-mcp status`
-shows which process runs the relay and what was spent today.
+for calls and answers the ones it already has first. The program that runs the
+relay starts it as soon as a key is saved, and when Studio refuses relays (no
+member keys yet, or a token it does not accept) it tries again every 5 minutes.
+`ambient-mcp status` shows which process runs the relay and what was spent today.
 
 ## Your key
 
