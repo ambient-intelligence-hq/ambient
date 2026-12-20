@@ -67,11 +67,26 @@ class TestStore(Base):
         await self.index.replace_segments("vid_a", "col_t", [Segment(0, 30, caption="x")], {})
         self.assertEqual(len(await self.index.list_annotations("vid_a")), 2)
         self.assertEqual(await self.index.annotation_layers(collection_id="col_t"),
-                         [{"layer": "narration", "annotations": 1, "videos": 1},
-                          {"layer": "review", "annotations": 1, "videos": 1}])
+                         [{"layer": "narration", "annotations": 1, "videos": 1, "stale_videos": 0},
+                          {"layer": "review", "annotations": 1, "videos": 1, "stale_videos": 0}])
         self.assertEqual(await self.index.delete_annotations("vid_a", "review"), 1)
         self.assertEqual(await self.index.delete_annotations("vid_a"), 1)
         self.assertEqual(await self.index.list_annotations("vid_a"), [])
+
+    async def test_stale_rows_are_marked_until_the_next_replace(self):
+        await self.put("vid_a", "labels", [{"start": 1, "text": "v6 row"}], {"origin": "job", "version": 6})
+        await self.put("vid_b", "labels", [{"start": 1, "text": "b row"}], {"origin": "job", "version": 6})
+        note = {"run_id": "run_x", "version": 7, "error_kinds": ["key_rejected"]}
+        self.assertEqual(await self.index.mark_stale("vid_a", "labels", note), 1)
+        row = (await self.index.list_annotations("vid_a", layer="labels"))[0]
+        self.assertEqual(row["source"], {"origin": "job", "version": 6, "stale": note})
+        layers = await self.index.annotation_layers(collection_id="col_t")
+        self.assertEqual(layers[0]["stale_videos"], 1)
+        # A later run that does replace the rows clears it.
+        await self.put("vid_a", "labels", [{"start": 1, "text": "v7 row"}], {"origin": "job", "version": 7})
+        self.assertEqual((await self.index.annotation_layers(collection_id="col_t"))[0]["stale_videos"], 0)
+        # Nothing published on a video: nothing to mark.
+        self.assertEqual(await self.index.mark_stale("vid_c", "labels", note), 0)
 
     async def test_window_picks_spans_points_and_whole_video_rows(self):
         await self.put("vid_a", "l", [{"text": "whole"}, {"start": 5, "text": "p5"}, {"start": 10, "text": "p10"},
@@ -148,7 +163,7 @@ class TestRoutes(Base):
         got = c.get("/v1/files/vid_a/annotations?start=0&end=10").json()
         self.assertEqual([a["kind"] for a in got["data"]], ["video", "point"])
         self.assertEqual(got["data"][1]["source"], {"model": "m"})
-        self.assertEqual(got["layers"], [{"layer": "notes", "annotations": 2, "videos": 1}])
+        self.assertEqual(got["layers"], [{"layer": "notes", "annotations": 2, "videos": 1, "stale_videos": 0}])
         self.assertEqual(c.get("/v1/collections/col_t/annotation_layers").json()["data"][0]["layer"], "notes")
         self.assertEqual(c.delete("/v1/files/vid_a/annotations/notes").json()["annotations"], 2)
         self.assertEqual(c.get("/v1/files/vid_a/annotations").json()["data"], [])

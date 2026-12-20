@@ -1,0 +1,31 @@
+{
+  "name": "@ambientintelligence/mcp",
+  "version": "0.1.0",
+  "description": "Ambient's MCP tools for your coding agent, with model calls made on your own key from your machine.",
+  "type": "module",
+  "bin": {
+    "ambient-mcp": "bin/ambient-mcp.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ambient-intelligence-hq/ambient.git",
+    "directory": "packages/mcp"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "video",
+    "ambient"
+  ]
+}

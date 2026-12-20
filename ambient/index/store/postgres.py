@@ -337,9 +337,17 @@ class PostgresSegmentIndex:
         if video_id:
             args.append(video_id); where.append(f"video_id = ${len(args)}")
         rows = await self.pool.fetch(
-            f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v FROM annotations"
+            f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v,"
+            f" COUNT(DISTINCT video_id) FILTER (WHERE source ? 'stale') AS s FROM annotations"
             f" WHERE {' AND '.join(where)} GROUP BY layer ORDER BY layer", *args)
-        return [{"layer": r["layer"], "annotations": r["n"], "videos": r["v"]} for r in rows]
+        return [{"layer": r["layer"], "annotations": r["n"], "videos": r["v"], "stale_videos": r["s"]}
+                for r in rows]
+
+    async def mark_stale(self, video_id: str, layer: str, stale: dict) -> int:
+        tag = await self.pool.execute(
+            "UPDATE annotations SET source = COALESCE(source, '{}'::jsonb) || jsonb_build_object('stale', $3::jsonb)"
+            " WHERE video_id = $1 AND layer = $2", video_id, layer, json.dumps(stale))
+        return int(tag.split()[-1])
 
     async def delete_annotations(self, video_id: str, layer: Optional[str] = None) -> int:
         if layer:

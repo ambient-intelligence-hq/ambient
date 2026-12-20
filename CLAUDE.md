@@ -85,9 +85,10 @@ over SSE.
   source MP4 lands on S3 (`_await_source_ready`); token/cost usage is accumulated
   and persisted (survives rehydration).
 - **`server/ingest.py` (`IngestWorker`)** — background video-description
-  generation. Upload enqueues the `video_id` on a Redis stream; a consumer boots
-  an **ephemeral** E2B sandbox, runs `get_video_description`, and persists the
-  text. Also handles YouTube imports (download/remux/upload). `ensure_description()`
+  generation. Upload enqueues the `video_id` on a Redis stream; a consumer runs
+  `get_video_description` and persists the text: on the host with `inprocess`,
+  or in an **ephemeral** E2B sandbox only when `SANDBOX_BACKEND=e2b`. Also
+  handles YouTube imports (download/remux/upload). `ensure_description()`
   is the read side used at session readiness. At-least-once delivery via consumer
   group PEL + a leader-locked sweeper for stuck rows.
 
@@ -116,8 +117,11 @@ over SSE.
     (`tools/sandbox_video_tools.py`); requires S3/R2 + `E2B_API_KEY`. The runner
     owns the box and publishes it to tools via the `current_media_box` ContextVar
     (`asyncio.to_thread` copies the context into the worker thread). An active
-    `current_media_box` always wins (ingestion boots an ephemeral box even when
-    the session backend is the host range proxy).
+    `current_media_box` always wins. On this backend ingestion also boots an
+    ephemeral box per job; with `inprocess` nothing uses E2B. A session's box
+    stays up until the reaper finds the session idle for
+    `SESSION_IDLE_TTL_SECONDS` (30 min), so many short sessions (job agent
+    steps) can reach the account's concurrent-sandbox limit.
   - **LLM calls always stay on the host** — the sandbox only does media work.
 
 ## UI and design system

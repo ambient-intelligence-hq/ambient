@@ -360,9 +360,20 @@ class SqliteSegmentIndex:
         if video_id:
             where.append("video_id = ?"); args.append(video_id)
         return await self._run(lambda db: [
-            {"layer": r["layer"], "annotations": r["n"], "videos": r["v"]} for r in db.execute(
-                f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v FROM annotations"
-                f" WHERE {' AND '.join(where)} GROUP BY layer ORDER BY layer", args)])
+            {"layer": r["layer"], "annotations": r["n"], "videos": r["v"], "stale_videos": r["s"]}
+            for r in db.execute(
+                f"SELECT layer, COUNT(*) AS n, COUNT(DISTINCT video_id) AS v,"
+                f" COUNT(DISTINCT CASE WHEN json_extract(source, '$.stale') IS NOT NULL THEN video_id END) AS s"
+                f" FROM annotations WHERE {' AND '.join(where)} GROUP BY layer ORDER BY layer", args)])
+
+    async def mark_stale(self, video_id: str, layer: str, stale: dict) -> int:
+        def fn(db):
+            cur = db.execute(
+                "UPDATE annotations SET source = json_set(COALESCE(source, '{}'), '$.stale', json(?))"
+                " WHERE video_id = ? AND layer = ?", [json.dumps(stale), video_id, layer])
+            db.commit()
+            return cur.rowcount
+        return await self._run(fn)
 
     async def delete_annotations(self, video_id: str, layer: Optional[str] = None) -> int:
         def fn(db):

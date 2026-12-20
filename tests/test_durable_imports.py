@@ -115,7 +115,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         async def no_thumbs(_vid):
             return False
 
-        for p in (mock.patch.object(indexing, "build_connector", lambda uri: self.connector),
+        for p in (mock.patch.object(indexing, "build_connector", lambda uri, hf_token=None: self.connector),
                   mock.patch.object(indexing, "materialize", materialize),
                   mock.patch.object(indexing, "upload_source", lambda *a: None),
                   mock.patch.object(indexing.thumbnails, "remove_all", no_thumbs),
@@ -193,7 +193,7 @@ class ResumeTests(Base):
         await self.index.put_import({"id": "imp_x", "status": "running", "uri": "file:///gone",
                                      "collection_id": "col_1", "counts": {"listed": 3, "queued": 0}, "errors": []})
 
-        def gone(uri):
+        def gone(uri, hf_token=None):
             raise FileNotFoundError("no such folder")
 
         r = self.runner()

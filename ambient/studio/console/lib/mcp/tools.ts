@@ -1012,8 +1012,9 @@ async function ask(
 }
 
 // Tools that run a model and can take minutes: their answer is streamed, so
-// the client hears something while it waits.
-const SLOW = new Set(["inspect_moment", "analyze_video"]);
+// the client hears something while it waits. (try_step on an agent step runs
+// a whole session; Node's fetch gives up on a silent answer after 300 s.)
+const SLOW = new Set(["inspect_moment", "analyze_video", "try_step"]);
 export const isSlowTool = (name: unknown): boolean =>
   typeof name === "string" && SLOW.has(name);
 

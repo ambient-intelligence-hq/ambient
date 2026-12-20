@@ -35,6 +35,13 @@ class ResolveTests(unittest.TestCase):
         self.assertTrue(c.capped)
         self.assertLessEqual(c.frames_per_video, 40)
 
+    def test_one_video_per_request_on_jarvislabs(self):
+        # A second video in one request is refused there, glm included; the same
+        # model through OpenRouter (Z.ai) has no such limit recorded.
+        for model in ("qwen-3.8-27b-fp8", "gemma-4-31b-it", "glm-5.3-flash"):
+            self.assertEqual(resolve(JARVISLABS, model).videos_per_request, 1, model)
+        self.assertIsNone(resolve(OPENROUTER, "z-ai/glm-5.3-flash").videos_per_request)
+
     def test_unmeasured_is_none(self):
         self.assertIsNone(resolve("http://10.0.0.5:8000/v1", "qwen/qwen3.8-27b"))
         self.assertIsNone(resolve(OPENROUTER, "some/unmeasured-model"))

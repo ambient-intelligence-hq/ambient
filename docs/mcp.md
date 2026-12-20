@@ -49,6 +49,48 @@ curl -s https://<your-studio>/api/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_collections","arguments":{}}}'
 ```
 
+## Or: the local program, with model calls on your own key
+
+`@ambientintelligence/mcp` (in `packages/mcp`) is a small program your agent starts
+instead of calling the URL. It forwards the same tools, and it also runs a
+**relay**: model calls Ambient makes for you (video questions, agent steps in
+jobs) come to it, and it makes them with your own model key and sends the
+answers back. The key stays on your computer and goes only to your provider.
+
+```bash
+claude mcp add ambient -- npx -y @ambientintelligence/mcp \
+  --url https://<your-studio> --token <YOUR_TOKEN>
+```
+
+With no key, the tools work as with the URL. To connect one, run
+`npx @ambientintelligence/mcp login` (OpenRouter sign-in in your browser), set
+`AMBIENT_PROVIDER_KEY`, or let your agent call the `connect_model_key` tool.
+While the program runs with a key:
+
+- `analyze_video` and `inspect_moment` run on your key, on the first model in
+  `--models` if you give that setting (it must take images or video), else on
+  the engine's default model. If the engine cannot run the question on a relay
+  (that model takes no images or video, say), it runs as it would without one.
+- Job tools (admins only) that call models, `try_step` and `run_manifest`,
+  run on your key when the program is connected as you call them, and say so
+  in their answer; name models as your provider does (`list_models` says
+  which provider). If the program stops after that, `try_step` fails and a run
+  waits (paused, `needs_relay`) until it is back: neither falls back to the
+  server's key. With the program not running, they run on the server's key.
+
+It refuses any call that is not a chat completion, a model outside `--models`,
+calls once `--spend-cap` is reached (today's spend on this computer), and calls
+on a key the provider has refused, until a new one is saved (it reads the saved
+key before each call). A run whose relay refuses a call pauses (`relay_refused`)
+until you resume it. Only one program per computer runs the relay; the others
+forward tools and take over when it exits. It logs every call to
+`~/.config/ambient-mcp/calls.jsonl`. All settings: `npx @ambientintelligence/mcp --help`
+and [packages/mcp/README.md](../packages/mcp/README.md).
+
+The relay needs member keys on the Studio and the engine (`MEMBER_KEY_SECRET`,
+see [self-hosting](self-hosting.md)): each token reaches only its owner's relay,
+through `/api/relay/{hello,next,answer,status}`.
+
 ## Tools
 
 | Tool | What it does |
@@ -73,7 +115,8 @@ list of moments.
 
 An admin's token also gets tools to annotate a dataset with a manifest (a
 folder that describes the annotation step by step). An agent reads the format
-with `read_docs`; people can read the same in `docs/jobs.md`. Jobs call models on the server's account, so these tools are
+with `read_docs`; people can read the same in `docs/jobs.md`. Jobs spend real money (on the server's account, or on
+your own key through the relay above), so these tools are
 listed and callable only when the token belongs to an admin
 (`STUDIO_ADMIN_GITHUB_LOGINS`). They reach the engine's `/v1/jobs` routes with
 the Studio's full engine key.
@@ -124,7 +167,7 @@ run tries again, frame thinning).
 `inspect_moment` and `analyze_video` count against the same question quotas as
 the Studio (`QUOTA_*`), and `search_moments` against the search quota.
 
-`inspect_moment` and `analyze_video` can take minutes. Their answer comes back
+`inspect_moment`, `analyze_video` and `try_step` can take minutes. Their answer comes back
 as an event stream (`text/event-stream`) that sends a keep-alive every 15
 seconds, or a progress notification when the request carried a
 `progressToken`, and ends with the answer; clients that drop a silent request

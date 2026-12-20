@@ -272,6 +272,7 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     if spec.get("executor") == "manifest":
         try:    # call records past their keep time go when a new run starts
             await store.prune_calls(settings.job_call_retention_days)
+            await store.prune_probes(settings.job_call_retention_days)
         except Exception:  # noqa: BLE001 - housekeeping must not stop a run
             pass
     run_id = await store.create_run(
@@ -391,12 +392,14 @@ def _moment(row: dict, window: tuple[float, float]) -> Optional[str]:
 @router.get("/runs/{run_id}/steps")
 async def run_steps(run_id: str, request: Request) -> dict:
     """For a manifest run: each step in order, with its rows on the run's videos
-    by state (ok, dropped, failed) and what they cost."""
+    by state (ok, dropped, failed), how many this run made and how many it reused
+    from earlier runs, and what the new ones cost (reused rows cost nothing now)."""
     run, spec = await _manifest_run(request, run_id)
     steps = spec.get("steps") or []
     counts = await _jobs(request).run_step_counts(run_id, [st["hash"] for st in steps])
     return {"run_id": run_id, "kind": run["kind"], "data": [
-        {"type": "job_step", **st, **{k: 0 for k in ("ok", "dropped", "failed")}, "cost_usd": 0.0,
+        {"type": "job_step", **st, **{k: 0 for k in ("ok", "dropped", "failed", "new", "reused")},
+         "cost_usd": 0.0, "reused_cost_usd": 0.0,
          **counts.get(st["hash"], {})} for st in steps]}
 
 
@@ -507,6 +510,9 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
     if owner:
         await public_video_ids(request, [video_id])
     from ambient.jobs.executors import ItemError
+    if body.get("call") and body.get("background"):
+        return await _start_probe(request, svc, spec, video_id, step, row_id, relay_id, owner,
+                                  wait=body.get("wait"))
     try:
         out = await svc._manifest_executor().probe(spec, video_id, step, row_id=row_id, call=bool(body.get("call")),
                                                    relay_id=relay_id, owner=owner)
@@ -515,6 +521,104 @@ async def probe_manifest(request: Request, body: dict[str, Any] = Body(...)) -> 
             raise not_found("video", video_id)
         raise APIError(400 if exc.kind == "rejected" else 409, exc.kind, str(exc))
     return {"type": "job_probe", "called": bool(body.get("call")), **out}
+
+
+_PROBE_ID = re.compile(r"^prb_[0-9a-f]{16}$")
+_MAX_PROBE_WAIT = 240.0   # under Node's 300 s fetch limit in Studio
+
+
+def _probes(request: Request):
+    """The probes of this worker (ambient/jobs/probes.py), made on first use."""
+    probes = getattr(request.app.state, "job_probes", None)
+    if probes is None:
+        from ambient.jobs.probes import Probes
+        from ambient.server.runner import request_session_stop
+
+        broker = getattr(request.app.state, "broker", None)
+        sessions = getattr(request.app.state, "store", None)
+
+        async def session_status(session_id: str) -> Optional[str]:
+            get = getattr(sessions, "get_session", None)
+            rec = await get(session_id) if get is not None else None
+            return (rec or {}).get("status")
+
+        probes = Probes(_jobs(request), lambda sid: request_session_stop(broker, sid), session_status)
+        request.app.state.job_probes = probes
+    return probes
+
+
+def _provider_host(url: Optional[str]) -> Optional[str]:
+    from urllib.parse import urlparse
+    return (urlparse(url).netloc or None) if url else None
+
+
+async def _start_probe(request: Request, svc: Any, spec: dict, video_id: str, step: str,
+                       row_id: Optional[str], relay_id: Optional[str], owner: Optional[str],
+                       wait: Any) -> dict:
+    """try_step in the background: a probe record the caller can follow
+    (GET /probes/{id}), stop (POST /probes/{id}/stop) and read the end of."""
+    import asyncio
+
+    from ambient.jobs.executors import ItemError
+
+    manifest = load_manifest(spec["manifest"])
+    try:
+        target = manifest.step(step)
+    except KeyError:
+        raise bad_request(f"the manifest has no step {step!r}; it has: "
+                          + ", ".join(s.id for s in manifest.steps)) from None
+    model = None if target.uses == "code" else (target.model or (settings.agent_model if target.uses == "agent"
+                                                                  else settings.llm_model))
+    provider = _provider_host(settings.llm_base_url)
+    broker = getattr(request.app.state, "broker", None)
+    if relay_id:
+        # The relay's own provider, as it reported it; none while it is offline.
+        info = await relays.info(broker, relay_id) if getattr(broker, "redis", None) is not None else None
+        provider = _provider_host((info or {}).get("provider_base_url"))
+    executor = svc._manifest_executor()
+
+    async def run_probe(on_progress):
+        try:
+            return await executor.probe(spec, video_id, step, row_id=row_id, call=True, relay_id=relay_id,
+                                        owner=owner, on_progress=on_progress)
+        except asyncio.TimeoutError:
+            raise ItemError("timeout", "the step did not finish within the probe's time limit") from None
+
+    probes = _probes(request)
+    probe_id = await probes.start(run_probe, owner=owner or "", manifest=manifest.name, step=target.id,
+                                  uses=target.uses, model=model, video_id=video_id, relay_id=relay_id,
+                                  provider=provider)
+    try:
+        seconds = min(max(float(wait or 0), 0.0), _MAX_PROBE_WAIT)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    await probes.wait(probe_id, seconds)
+    return _plain(await probes.view(probe_id, owner) or {})
+
+
+@router.get("/probes/{probe_id}")
+async def get_probe(probe_id: str, request: Request) -> dict:
+    """A probe: status (running, done, failed, stopped, lost), progress (phase,
+    turns, tool calls, spend so far, sessions), and when it ended, its result
+    or a failure record (where, kind, message, what to do)."""
+    if not _PROBE_ID.match(probe_id):
+        raise not_found("probe", probe_id)
+    view = await _probes(request).view(probe_id, owner_of(request))
+    if view is None:
+        raise not_found("probe", probe_id)
+    return _plain(view)
+
+
+@router.post("/probes/{probe_id}/stop")
+async def stop_probe(probe_id: str, request: Request) -> dict:
+    """Stop a probe and its sessions, from any worker. Answers once they have
+    ended (or after a short wait, with sessions_running naming any that have not)."""
+    if not _PROBE_ID.match(probe_id):
+        raise not_found("probe", probe_id)
+    view = await _probes(request).stop(probe_id, owner_of(request))
+    if view is None:
+        raise not_found("probe", probe_id)
+    return _plain(view)
 
 
 @router.get("/docs")

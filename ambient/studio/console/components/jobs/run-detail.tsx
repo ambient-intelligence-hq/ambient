@@ -412,10 +412,21 @@ function StepList({ steps }: { steps: JobStep[] }) {
                   </b>{" "}
                   dropped
                 </span>
+                {step.reused ? (
+                  <span>
+                    {(step.new ?? 0).toLocaleString("en-US")} new,{" "}
+                    {step.reused.toLocaleString("en-US")} reused
+                  </span>
+                ) : null}
               </div>
             </div>
             <div className="whitespace-nowrap text-right font-ds-mono text-[12px] text-muted-foreground">
-              {fmtUsd(step.cost_usd)}
+              <div>{fmtUsd(step.cost_usd)}</div>
+              {step.reused_cost_usd ? (
+                <div className="text-[11px]">
+                  {fmtUsd(step.reused_cost_usd)} earlier
+                </div>
+              ) : null}
             </div>
           </li>
         );

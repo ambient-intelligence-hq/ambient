@@ -105,6 +105,61 @@ class QueueTest(RedisCase):
         self.assertEqual(await self.redis.llen(f"relay:{self.rid}:pending"), 0)
         self.assertEqual([k async for k in self.redis.scan_iter("relay:req:*")], [])
 
+    async def test_the_trace_says_whether_a_timed_out_request_was_ever_taken(self):
+        await self.connect()
+        # Nobody took it: still on the queue when the caller gave up.
+        with self.assertLogs("ambient.relay", "INFO") as logs, self.assertRaises(relay.RelayTimeout):
+            await relay.call(self.broker, self.rid, {"model": "m"}, timeout=1)
+        text = "\n".join(logs.output)
+        self.assertIn("queued rreq_", text)
+        self.assertIn("never taken; still queued: yes", text)
+
+        # A program took it and never answered: the trace names that program.
+        async def take() -> None:
+            await relay.next_request(self.broker, self.rid, wait=5, instance="4242-abc123")
+        taker = asyncio.create_task(take())
+        self.tasks.append(taker)
+        with self.assertLogs("ambient.relay", "INFO") as logs, self.assertRaises(relay.RelayTimeout):
+            await relay.call(self.broker, self.rid, {"model": "m"}, timeout=2)
+        text = "\n".join(logs.output)
+        self.assertIn("handed rreq_", text)
+        self.assertIn("to program 4242-abc123", text)
+        self.assertRegex(text, r"no answer for rreq_\w+ after \d+s \(taken by 4242-abc123 \d+s ago; still queued: no\)")
+
+    async def test_a_late_answer_is_traced_with_its_program(self):
+        await self.connect()
+        with self.assertLogs("ambient.relay", "WARNING") as logs, self.assertRaises(relay.RelayGone):
+            await relay.answer(self.broker, self.rid, "rreq_gone", {"error": "AbortError: stalled"},
+                               instance="4242-abc123")
+        self.assertIn("late answer for rreq_gone from program 4242-abc123 (error: AbortError: stalled)",
+                      logs.output[0])
+
+    async def test_a_late_answer_is_charged_to_the_run_item_it_was_for(self):
+        await self.connect()
+        charge = {"run_id": "run_1", "item_id": "vid_1", "owner": ""}
+
+        async def take() -> None:
+            await relay.next_request(self.broker, self.rid, wait=5, instance="4242-abc123")
+        self.tasks.append(asyncio.create_task(take()))
+        with self.assertRaises(relay.RelayTimeout):
+            await relay.call(self.broker, self.rid, {"model": "m"}, timeout=2, charge=charge)
+        rid = (await self.redis.keys("relay:charge:*"))[0].split(":")[-1]
+        with self.assertRaises(relay.RelayGone) as ctx:
+            await relay.answer(self.broker, self.rid, rid, {"status": 200, "body": {
+                "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 5, "cost": 0.0123}}})
+        self.assertEqual((ctx.exception.charge, ctx.exception.cost_usd), (charge, 0.0123))
+        # Charged once: a second late answer for it carries nothing.
+        with self.assertRaises(relay.RelayGone) as ctx:
+            await relay.answer(self.broker, self.rid, rid, {"status": 200, "body": {"usage": {"cost": 1}}})
+        self.assertIsNone(ctx.exception.charge)
+
+    async def test_a_request_nobody_took_leaves_nothing_to_charge(self):
+        await self.connect()
+        with self.assertRaises(relay.RelayTimeout):
+            await relay.call(self.broker, self.rid, {"model": "m"}, timeout=1,
+                             charge={"run_id": "run_1", "item_id": "vid_1", "owner": ""})
+        self.assertEqual(await self.redis.keys("relay:charge:*"), [])
+
     async def test_a_relay_that_goes_away_is_noticed_before_the_timeout(self):
         await self.connect()
         call = asyncio.create_task(relay.call(self.broker, self.rid, {"model": "m"}, timeout=60))
@@ -185,6 +240,21 @@ class ClientTest(RedisCase):
         msg, finish, _tools, reasoning, usage = llm_client.assemble_assistant_message(chunks)
         self.assertEqual((finish, reasoning, usage["cost"]), ("stop", "looked", 0.0012))
         self.assertEqual(msg["content"][0]["text"], '{"line": "ok"}')
+
+    async def test_a_relayed_call_waits_as_long_as_the_relay_does(self):
+        # The relay gives its provider 600 s, so a slow answer is not dropped at
+        # the request's own (shorter) timeout.
+        await self.connect(provider_base_url="https://openrouter.ai/api/v1")
+        seen = []
+
+        async def call(_self, body, timeout):
+            seen.append(timeout)
+            return {"status": 200, "body": _answer()}
+
+        with mock.patch.object(relay.Channel, "call", call):
+            await self.collect(model="m", messages=[], tools=[], timeout=300)
+            await self.collect(model="m", messages=[], tools=[], timeout=900)
+        self.assertEqual(seen, [relay.ANSWER_WAIT_SECONDS, 930])
 
     async def test_tool_calls_in_a_whole_answer_become_tool_uses(self):
         await self.connect(provider_base_url="https://openrouter.ai/api/v1")
@@ -313,6 +383,7 @@ class RoutesTest(RedisCase):
         app = FastAPI()
         app.include_router(relay_routes.router)
         app.state.broker = self.broker
+        self.app = app
         self.patch = mock.patch.object(settings, "api_key", "k")
         self.patch.start()
         self.base = f"/v1/relay/{self.rid}"
@@ -346,6 +417,23 @@ class RoutesTest(RedisCase):
         self.assertEqual((await self.http.get(self.base, headers={"x-api-key": "wrong"})).status_code, 401)
         self.assertEqual((await self.http.get(self.base, headers={"x-ambient-scope": "public"})).status_code, 403)
         self.assertEqual((await self.http.post(f"{self.base}/next", headers={"x-ambient-scope": "public"})).status_code, 403)
+
+    async def test_a_late_answer_reaches_the_run_it_was_for(self):
+        charged = []
+
+        class Store:
+            async def add_cost(self, run_id, item_id, cost, owner=""):
+                charged.append((run_id, item_id, cost, owner))
+                return True
+
+        self.app.state.jobs = type("Jobs", (), {"store": Store()})()
+        await self.http.post(f"{self.base}/hello", json={})
+        await self.redis.set("relay:charge:rreq_late", json.dumps({"run_id": "run_1", "item_id": "vid_1",
+                                                                    "owner": ""}))
+        r = await self.http.post(f"{self.base}/answer", json={
+            "id": "rreq_late", "status": 200, "body": {"usage": {"cost": 0.5}}})
+        self.assertEqual(r.status_code, 404)        # nobody waits for it...
+        self.assertEqual(charged, [("run_1", "vid_1", 0.5, "")])   # ...but it is paid for
 
     async def test_bad_input_is_refused(self):
         self.assertEqual((await self.http.get("/v1/relay/has%20space")).status_code, 400)

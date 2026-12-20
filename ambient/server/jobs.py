@@ -27,6 +27,21 @@ from ambient.server import concurrency, spend
 log = logging.getLogger(__name__)
 
 
+class _NotInProcess(logging.Filter):
+    """Drops httpx's INFO line for the engine's requests to itself (agent steps
+    following their sessions several times a second). Requests to anything
+    else, and every warning or error, are still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno > logging.INFO or "http://engine/" not in record.getMessage()
+
+
+def _quiet_inprocess_requests() -> None:
+    log = logging.getLogger("httpx")
+    if not any(isinstance(f, _NotInProcess) for f in log.filters):
+        log.addFilter(_NotInProcess())
+
+
 class JobService:
     def __init__(self, app: Any, broker: Any, store: Optional[JobStore] = None) -> None:
         self.app = app
@@ -54,6 +69,7 @@ class JobService:
 
     def _engine(self) -> httpx.AsyncClient:
         if self._client is None:
+            _quiet_inprocess_requests()
             self._client = httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False),
                 base_url="http://engine/v1", timeout=60.0, headers={"x-api-key": settings.api_key})

@@ -65,10 +65,13 @@ RELAY_ID_KEY = "_relay_id"
 # Set by the jobs worker for a user's run: rows and calls are theirs, nothing is
 # published, and agent sessions are in the public scope.
 OWNER_KEY = "_owner"
+# Set by the jobs worker: the run this video is part of (for what it publishes, and
+# for costs that arrive after a call was given up on).
+RUN_ID_KEY = "_run_id"
 MAX_SOURCE_ROWS = 20000
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]*\.[a-z][a-z0-9_]*)\}")
 # Errors that end the item so the whole job can react (slow down or wait).
-_STOP_KINDS = {"rate_limit", "spend_cap", "engine_paused", "needs_relay"}
+_STOP_KINDS = {"rate_limit", "spend_cap", "engine_paused", "needs_relay", "relay_refused"}
 # No answer arrived (or the code ran out of time): the run tries these again by
 # itself. Every other failure is an answer, or code, that did not pass a check;
 # the run records it and leaves it. A later run tries all failed rows once more.
@@ -152,6 +155,9 @@ class Services:
     video: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
     # (relay_id) -> what that relay reported about itself, or None when it is not connected
     relay: Optional[Callable[[str], Awaitable[Optional[dict[str, Any]]]]] = None
+    # (video_id, layer, note) -> None: a full run could not replace that video's published
+    # rows; the note (run, version, why) is put on the rows that stay
+    stale: Optional[Callable[[str, str, dict[str, Any]], Awaitable[None]]] = None
 
 
 # --- rows --------------------------------------------------------------------
@@ -282,7 +288,8 @@ class ManifestExecutor:
         timeout = float(spec.get("timeout_seconds") or 1800)
         run = _VideoRun(self.s, manifest, item_id, int(spec.get("calls_per_video") or DEFAULT_CALLS_PER_VIDEO),
                         publish=spec.get(RUN_KIND_KEY, "full") == "full" and not spec.get(OWNER_KEY),
-                        attempt=attempt, relay_id=spec.get(RELAY_ID_KEY), owner=spec.get(OWNER_KEY))
+                        attempt=attempt, relay_id=spec.get(RELAY_ID_KEY), owner=spec.get(OWNER_KEY),
+                        run_id=spec.get(RUN_ID_KEY))
         try:
             return await asyncio.wait_for(run.go(), timeout)
         except asyncio.TimeoutError:
@@ -291,20 +298,29 @@ class ManifestExecutor:
 
     async def probe(self, spec: dict[str, Any], video_id: str, step_id: str, *, row_id: Optional[str] = None,
                     call: bool = False, relay_id: Optional[str] = None,
-                    owner: Optional[str] = None) -> dict[str, Any]:
+                    owner: Optional[str] = None,
+                    on_progress: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
         """What one step would send for one row of a video (or, for a group step,
         for the rows of one call), from the rows earlier steps already recorded.
         With `call`, also make the call (or run the code) and return what came
-        back. Nothing is recorded either way."""
+        back. Nothing is recorded either way. `on_progress` hears how the call
+        is going (ambient/jobs/probes.py)."""
         manifest = self.manifest(spec)
         run = _VideoRun(self.s, manifest, video_id, 1, publish=False, relay_id=relay_id, owner=owner)
-        return await asyncio.wait_for(run.probe(step_id, row_id, call), float(spec.get("timeout_seconds") or 600))
+        run.on_progress = on_progress
+        limit = float(spec.get("timeout_seconds") or 600)
+        step = next((st for st in manifest.steps if st.id == step_id), None)
+        if step is not None and step.uses == "agent":
+            # An agent step's session may take its own timeout; leave room for it to end.
+            limit = max(limit, step.timeout_seconds + 120)
+        return await asyncio.wait_for(run.probe(step_id, row_id, call), limit)
 
 
 class _VideoRun:
     def __init__(self, services: Services, manifest: Manifest, video_id: str, calls: int,
                  publish: bool = True, attempt: int = 0, relay_id: Optional[str] = None,
-                 owner: Optional[str] = None) -> None:
+                 owner: Optional[str] = None, run_id: Optional[str] = None) -> None:
+        self.run_id = run_id
         if owner:
             services = dataclasses.replace(services, rows=OwnedRows(services.rows, owner))
         self.s = services
@@ -330,6 +346,14 @@ class _VideoRun:
         self.layers = {SOURCE, *(st.id for st in manifest.steps)}
         self._frames: dict[tuple, list[Any]] = {}
         self._frame_locks: dict[tuple, asyncio.Lock] = {}
+        self.on_progress: Optional[Callable[[dict[str, Any]], None]] = None   # a probe following along
+
+    def _charge(self) -> dict[str, Any]:
+        """For a run's calls on a relay: the item they are for, so an answer that
+        comes after the call was given up on is still charged to the run."""
+        if not self.run_id:
+            return {}
+        return {"charge": {"run_id": self.run_id, "item_id": self.video_id, "owner": self.owner or ""}}
 
     async def _find_relay(self, required: bool) -> None:
         """For a run on a relay: what provider it calls, so frames are fitted to
@@ -676,15 +700,19 @@ class _VideoRun:
                        "timeout": step.timeout_seconds}
             if self.relay_id:
                 options["relay_id"] = self.relay_id
+                options.update(self._charge())
             if self.owner:
                 options["public"] = True      # a user's session sees public videos only
                 options["owner"] = self.owner  # and is theirs
+            if self.on_progress is not None:
+                options["on_progress"] = self.on_progress
             slots = self._agent_slots.setdefault(step.id, asyncio.Semaphore(step.at_once))
         else:
             options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
                        "temperature": step.temperature, "params": step.params}
             if self.relay_id:
                 options["relay_id"] = self.relay_id
+                options.update(self._charge())
             slots = self.calls
         tries = 2 if step.repair and not agent else 1
         for n in range(tries):
@@ -695,6 +723,9 @@ class _VideoRun:
                 rec = self._new_call(step, req, prompt)
                 began = time.monotonic()
                 try:
+                    if self.on_progress is not None:
+                        self.on_progress({"phase": "starting" if agent else "model", "phase_since": time.time(),
+                                          "model": step.model})
                     if agent:
                         answer = await self.s.agent(self.video_id, req["prompt"], schema, options)
                     else:
@@ -715,6 +746,8 @@ class _VideoRun:
                     raise
             cost += answer.cost_usd
             self.cost += answer.cost_usd
+            if self.on_progress is not None and not agent:
+                self.on_progress({"turns": n + 1, "cost_usd": self.cost})
             rec.update(response=self._response(answer.call), cost_usd=answer.cost_usd,
                        checks=list((answer.call or {}).get("checks") or []))
             self.call_log[rec["call_id"]] = rec
@@ -825,7 +858,15 @@ class _VideoRun:
 
     async def _publish(self, step: Step) -> None:
         if self.unsettled.get(step.id):
-            return              # some rows wait on failed ones: leave what is published alone until they settle
+            # Some rows failed or wait on failed ones: leave what is published alone
+            # until they settle, but say on it that this run could not replace it.
+            if self.s.stale is not None:
+                kinds = sorted(k or "unknown" for k in self.failed_kinds)
+                await self.s.stale(self.video_id, step.publish, {
+                    "run_id": self.run_id, "manifest": self.m.name, "version": self.m.version,
+                    "manifest_hash": self.m.hash, "step": step.id, "rows_not_settled": len(self.unsettled[step.id]),
+                    "error_kinds": kinds, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            return
         rows = []
         for rid in self.order:
             if rid not in self.present.get(step.id, set()):

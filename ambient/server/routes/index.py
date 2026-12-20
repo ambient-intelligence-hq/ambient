@@ -305,6 +305,46 @@ async def collection_videos(collection_id: str, request: Request,
 
 
 # ------------------------------------------------------------------ imports
+def _clean_hf_token(body: dict) -> None:
+    """An import's own Hugging Face token (``hf_token``): optional, for hf://
+    sources only. Used to list and download the source, never stored with the
+    import; without it the engine's HF_TOKEN, if any, is used."""
+    token = body.get("hf_token")
+    if token is None or token == "":
+        body.pop("hf_token", None)
+        return
+    if not isinstance(token, str) or not token.strip() or len(token.strip()) > 256 \
+            or any(c.isspace() for c in token.strip()):
+        raise bad_request("hf_token must be a Hugging Face access token")
+    uri = body.get("uri")
+    if not isinstance(uri, str) or not uri.strip().lower().startswith("hf://"):
+        raise bad_request("hf_token is only for Hugging Face sources (hf://)")
+    body["hf_token"] = token.strip()
+
+
+async def _check_hf_token(body: dict) -> None:
+    """Ask Hugging Face whose token ``hf_token`` is, so a wrong or expired token
+    is named as such: for a gated dataset the Hub otherwise answers only that
+    the dataset is gated."""
+    token = body.get("hf_token")
+    if not token:
+        return
+    try:
+        from huggingface_hub import HfApi
+    except ImportError:
+        return  # no Hub client here; the import itself will say so
+    try:
+        await asyncio.to_thread(HfApi().whoami, token=token)
+    except Exception as exc:  # noqa: BLE001
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (401, 403):
+            raise APIError(400, "hf_token_refused", "Hugging Face refused the token: check that it is "
+                           "a current token with read access", {"token_given": True}) from None
+        # The check could not be made (network, rate limit): the import's own
+        # requests will answer for the token.
+        log.info("could not check a Hugging Face token: %s", type(exc).__name__)
+
+
 @router.post("/imports", status_code=201)
 async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> dict:
     runner = request.app.state.imports
@@ -320,6 +360,8 @@ async def create_import(request: Request, body: dict[str, Any] = Body(...)) -> d
     if body.get("metadata") is not None and not isinstance(body["metadata"], dict):
         raise bad_request("metadata must be an object")
     check_import_source(body["uri"].strip())
+    _clean_hf_token(body)
+    await _check_hf_token(body)
     if not body.get("dry_run"):
         await spend.require_imports_allowed(_broker(request))
     try:
@@ -355,6 +397,8 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
     if has_uri:
         # A preview lists the source too, so it follows the same rule as an import.
         check_import_source(body["uri"].strip())
+    _clean_hf_token(body)
+    await _check_hf_token(body)
     _clean_index(body.get("index"))
     try:
         return await asyncio.wait_for(runner.preview(body), PREVIEW_TIMEOUT_SECONDS)
@@ -375,7 +419,7 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
             f"this engine cannot read that source: the Python package "
             f"'{exc.name}' is not installed (install the 'index' extra)")
     except Exception as exc:
-        hub = _hub_error(exc)
+        hub = _hub_error(exc, token_given=bool(body.get("hf_token")))
         if hub:
             raise hub from exc
         raise
@@ -386,22 +430,37 @@ async def estimate_import(request: Request, body: dict[str, Any] = Body(...)) ->
 PREVIEW_TIMEOUT_SECONDS = 45.0
 
 
-def _hub_error(exc: Exception) -> Optional[APIError]:
-    """A Hugging Face error as an answer the form can show, or None."""
+def _hub_error(exc: Exception, token_given: bool = False) -> Optional[APIError]:
+    """A Hugging Face error as an answer the form can show, or None. The codes
+    ``hf_gated``, ``hf_not_found`` and ``hf_token_refused`` tell a form that an
+    import's own token (``hf_token``) may help."""
     try:
         from huggingface_hub.errors import (GatedRepoError, HfHubHTTPError,
                                             RepositoryNotFoundError, RevisionNotFoundError)
     except ImportError:
         return None
+    details = {"token_given": token_given}
     if isinstance(exc, GatedRepoError):
-        return bad_request("this Hugging Face dataset is gated: accept its terms on huggingface.co "
-                           "and give the engine a token (HF_TOKEN)")
+        if token_given:
+            return APIError(400, "hf_gated", "this Hugging Face dataset is gated and the token's account has "
+                            "no access yet: accept the dataset's terms on huggingface.co with that account "
+                            "(some datasets also wait for the owner's approval)", details)
+        return APIError(400, "hf_gated", "this Hugging Face dataset is gated: accept its terms on "
+                        "huggingface.co, then add a Hugging Face token from that account to this import "
+                        "(or set HF_TOKEN on the engine)", details)
     if isinstance(exc, RepositoryNotFoundError):
-        return bad_request("no such Hugging Face dataset, or it is private (the engine needs HF_TOKEN for it)")
+        if token_given:
+            return APIError(400, "hf_not_found", "no such Hugging Face dataset, or the token's account "
+                            "cannot see it", details)
+        return APIError(400, "hf_not_found", "no such Hugging Face dataset, or it is private: a Hugging "
+                        "Face token from an account that can see it may help", details)
     if isinstance(exc, RevisionNotFoundError):
         return bad_request("that revision of the Hugging Face dataset does not exist")
     if isinstance(exc, HfHubHTTPError):
         status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (401, 403) and token_given:
+            return APIError(400, "hf_token_refused", "Hugging Face refused the token: check that it is "
+                            "a current token with read access", details)
         why = ("it is limiting requests; set HF_TOKEN on the engine for a higher limit" if status == 429
                else error_text(exc)[:300])
         return APIError(502, "source_error", f"Hugging Face did not answer: {why}")
@@ -725,10 +784,19 @@ async def _layer_details(idx, *, collection_id: Optional[str] = None,
             sample = {"video_id": first["video_id"], "kind": first["kind"], "start": first["start"],
                       "end": first["end"], "text": _short(first["text"], 300),
                       "data": {k: _short(v) for k, v in first["data"].items()}}
-        out.append({**layer, "rows_looked_at": len(rows), "kinds": kinds,
-                    "with_text": sum(1 for r in rows if r["text"]),
-                    "fields": sorted(fields.values(), key=lambda f: f["name"]),
-                    "written_by": rows[0]["source"] if rows else {}, "sample": sample})
+        written_by = {k: v for k, v in (rows[0]["source"] if rows else {}).items() if k != "stale"}
+        entry = {**layer, "rows_looked_at": len(rows), "kinds": kinds,
+                 "with_text": sum(1 for r in rows if r["text"]),
+                 "fields": sorted(fields.values(), key=lambda f: f["name"]),
+                 "written_by": written_by, "sample": sample}
+        if layer.get("stale_videos"):
+            # A later run could not replace these videos' rows: they are from an
+            # earlier version. For one video, say which run and why.
+            entry["stale_note"] = (f"{layer['stale_videos']} video(s) keep rows from an earlier version: a later "
+                                   "run could not replace them (each row's source.stale says which run and why)")
+            if video_id:
+                entry["stale"] = next((r["source"]["stale"] for r in rows if r["source"].get("stale")), None)
+        out.append(entry)
     return out
 
 

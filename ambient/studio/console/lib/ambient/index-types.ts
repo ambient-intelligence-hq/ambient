@@ -160,6 +160,9 @@ export interface ImportRequest {
   collection_id?: string;
   dry_run?: boolean;
   glob?: string;
+  // A Hugging Face access token for an hf:// source (gated or private): used to
+  // list and download it, never stored with the import.
+  hf_token?: string;
   index?: IndexRecipe;
   limit?: number;
   // How the source's files become fields and tables; applied only when sent.

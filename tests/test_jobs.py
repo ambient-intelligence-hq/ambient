@@ -135,6 +135,39 @@ class QueueTest(JobsCase):
         self.assertEqual(await work(self.store, run, poll_seconds=0.01), "done")
         self.assertEqual((await self.store.progress(run))["done"], len(ITEMS))
 
+    async def test_a_held_item_keeps_its_cost_and_a_late_cost_counts_toward_the_budget(self):
+        run = await self.start(items=ITEMS[:2], budget_usd=0.05)
+        _, item = await self.store.claim(run, "w1")
+        # Held (a key limit, a spend cap): the attempt is not counted, its spend is.
+        await self.store.release(run, item["item_id"], "w1", cost_usd=0.02)
+        self.assertAlmostEqual((await self.store.progress(run))["spent"], 0.02)
+        # An answer billed after its call was given up on, charged to that item.
+        self.assertTrue(await self.store.add_cost(run, item["item_id"], 0.04))
+        self.assertFalse(await self.store.add_cost(run, item["item_id"], 0.04, owner="someone_else"))
+        self.assertAlmostEqual((await self.store.progress(run))["spent"], 0.06)
+        self.assertEqual(await work(self.store, run, poll_seconds=0.01), "paused")
+        self.assertEqual((await self.store.get_run(run))["pause_reason"], "budget")
+
+    async def test_a_relay_refusal_pauses_the_run_until_it_is_resumed(self):
+        class Refused:
+            async def run(self, spec, item_id, attempt):
+                raise ItemError("relay_refused", "the relay refused the call: spend cap reached", cost_usd=0.01)
+
+        run = await self.start(items=ITEMS[:3], concurrency=1)
+        self.assertEqual(await work(self.store, run, executor=Refused(), poll_seconds=0.01), "paused")
+        r, p = await self.store.get_run(run), await self.store.progress(run)
+        self.assertEqual((r["status"], r["pause_reason"]), ("paused", "relay_refused"))
+        # Nothing was failed or used up, and what was spent is counted.
+        self.assertEqual((p["failed"], p["pending"]), (0, 3))
+        self.assertAlmostEqual(p["spent"], 0.01)
+
+        class Fine:
+            async def run(self, spec, item_id, attempt):
+                return ItemResult(output={"answer": "yes"}, cost_usd=0.0)
+
+        self.assertTrue(await self.store.set_status(run, "running"))
+        self.assertEqual(await work(self.store, run, executor=Fine(), poll_seconds=0.01), "done")
+
     async def test_pause_by_hand_and_cancel(self):
         run = await self.start(concurrency=2)
         await self.store.set_status(run, "paused", "by hand")
