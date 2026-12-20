@@ -62,6 +62,7 @@ export interface RunsPage {
 // GET /v1/jobs/runs/{id}/steps
 export interface JobStep {
   call?: { model?: string | null; [key: string]: unknown } | null;
+  // What the rows this run made cost; reused rows cost nothing now.
   cost_usd: number;
   dropped: number;
   failed: number;
@@ -70,6 +71,10 @@ export interface JobStep {
   model?: string | null;
   ok: number;
   publish: string | null;
+  // Rows this run made (or retried), and rows it took from earlier runs.
+  new?: number;
+  reused?: number;
+  reused_cost_usd?: number;
   uses: "model" | "agent" | "code";
 }
 

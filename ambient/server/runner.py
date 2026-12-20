@@ -43,6 +43,25 @@ import logging
 
 log = logging.getLogger(__name__)
 
+# How often a running session looks for a stop request, and how long one waits.
+STOP_POLL_SECONDS = 1.0
+STOP_KEY_SECONDS = 3600
+
+
+def _stop_key(session_id: str) -> str:
+    return f"session:{session_id}:stop"
+
+
+async def request_session_stop(broker: Any, session_id: str) -> bool:
+    """Ask a session's run to end, from any worker. The run notices within
+    STOP_POLL_SECONDS. A call already sent to a provider still finishes there
+    (and is billed); nothing after it is made. False without Redis."""
+    r = getattr(broker, "redis", None)
+    if r is None:
+        return False
+    await r.set(_stop_key(session_id), "1", ex=STOP_KEY_SECONDS)
+    return True
+
 
 def _error_code(exc: BaseException) -> str:
     """The code of the error event for a failed model call."""
@@ -246,12 +265,17 @@ class SessionRunner:
         collection_id: Optional[str] = None,
         video_ids: Optional[list[str]] = None,
         relay_id: Optional[str] = None,
+        stoppable: bool = False,
+        relay_charge: Optional[dict] = None,
     ):
         self.session_id = session_id
         # A session on a user's relay: every model call goes there, on the user's
         # key (ambient/server/relay.py), and none is made with the server's key.
         self.relay_id = relay_id
-        self.relay = relays.Channel(broker, relay_id) if relay_id else None
+        # Watches for request_session_stop while a run is in flight (job steps only).
+        self.stoppable = stoppable
+        # relay_charge: the job run item a job step's calls are for (late answers' cost).
+        self.relay = relays.Channel(broker, relay_id, charge=relay_charge) if relay_id else None
         self._relay_base: Optional[str] = None   # the provider the relay calls, as it reported
         # Multi-video sessions (a collection, or several files) search the index
         # and name the video on each tool call; single-video sessions are unchanged.
@@ -677,10 +701,33 @@ class SessionRunner:
         self._keep_slots_alive(self._run_task)
 
     def _keep_slots_alive(self, run_task: asyncio.Task) -> None:
-        """Renew this run's concurrency slots on a timer for as long as it runs."""
+        """Renew this run's concurrency slots on a timer for as long as it runs,
+        and, for a stoppable session, end the run when someone asks it to stop
+        (request_session_stop)."""
         keeper = asyncio.create_task(concurrency.keep_alive(self.broker, self.session_id),
                                      name=f"slots-{self.session_id}")
-        run_task.add_done_callback(lambda _t: keeper.cancel())
+        watcher = (asyncio.create_task(self._watch_for_stop(run_task), name=f"stop-{self.session_id}")
+                   if self.stoppable else None)
+        run_task.add_done_callback(lambda _t: (keeper.cancel(), watcher and watcher.cancel()))
+
+    async def _watch_for_stop(self, run_task: asyncio.Task) -> None:
+        """A stop can be asked for on any worker; the run is on this one. The run
+        ends as if cancelled (session.status_idle, stop_reason "cancelled"), its
+        usage so far saved."""
+        r = getattr(self.broker, "redis", None)
+        if r is None:
+            return
+        key = _stop_key(self.session_id)
+        while not run_task.done():
+            await asyncio.sleep(STOP_POLL_SECONDS)
+            try:
+                if await r.getdel(key) is not None:
+                    log.info("stopping session %s: a stop was asked for", self.session_id)
+                    self._cancel_requested = True
+                    run_task.cancel()
+                    return
+            except Exception:  # noqa: BLE001 - a missed check is retried
+                log.debug("stop check failed (session=%s)", self.session_id, exc_info=True)
 
     def is_running(self) -> bool:
         return self._run_task is not None and not self._run_task.done()

@@ -17,6 +17,10 @@ RETRYABLE = {"rate_limit", "timeout", "server", "error", "rows_failed"}
 # the run's relay is not connected: the item goes back untouched and the whole
 # run pauses with this as its reason. It resumes by itself when that clears.
 HOLD = {"spend_cap", "engine_paused", "needs_relay"}
+# The run's relay refused a call (its spend cap, a model it does not allow, a key
+# the provider refused): every other call would be refused too. The run pauses
+# like a hold, but stays paused until a person fixes that and resumes it.
+PAUSE = {"relay_refused"}
 
 
 class ItemError(Exception):

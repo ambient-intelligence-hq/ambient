@@ -80,6 +80,7 @@ class Fakes:
         self.calls: dict[str, int] = {}
         self.frames_asked: list[tuple] = []
         self.published: dict[tuple[str, str], tuple[list, dict]] = {}
+        self.stale: dict[tuple[str, str], dict] = {}
         self.fail: dict[str, str] = {}          # step -> error kind, for every call
         self.fail_text: dict[tuple[str, str], str] = {}   # (step, text in the prompt) -> error kind
         self.bad_once: set[str] = set()         # steps whose first answer breaks the schema
@@ -144,8 +145,12 @@ class Fakes:
         async def publish(video_id, layer, rows, src):
             self.published[(video_id, layer)] = (rows, src)
 
+        async def stale(video_id, layer, note):
+            self.stale[(video_id, layer)] = note
+
         fit = (lambda model_id, fs: fs[:self.takes]) if self.takes else None
-        return Services(rows=self.rows, source=source, frames=frames, model=model, publish=publish, fit=fit)
+        return Services(rows=self.rows, source=source, frames=frames, model=model, publish=publish, fit=fit,
+                        stale=stale)
 
     def spec(self) -> dict[str, Any]:
         return {"executor": "manifest", "manifest": self.files, "calls_per_video": 4}
@@ -434,12 +439,20 @@ class ExecutorTest(unittest.IsolatedAsyncioTestCase):
         f = Fakes()
         await self.run_video(f)
         good = f.published[("v1", "coach")]
+        self.assertEqual(f.stale, {})
         # A new version where check (which every later step takes its rows from) fails on every row.
         f.files = {**f.files, "prompts/check.md": f.files["prompts/check.md"] + "\nBe brief."}
         f.fail["check"] = "server"
-        out = await self.summary(f)
+        try:
+            await ManifestExecutor(f.services()).run({**f.spec(), "_run_id": "run_v2"}, "v1", 1)
+        except RowsFailed as exc:
+            out = {**exc.summary, "raised": exc.kind}
         self.assertTrue(out["raised"])
         self.assertIs(f.published[("v1", "coach")], good)
+        # ...but the rows that stay say this run could not replace them, and why.
+        note = f.stale[("v1", "coach")]
+        self.assertEqual((note["run_id"], note["error_kinds"], note["step"]), ("run_v2", ["server"], "coach"))
+        self.assertGreater(note["rows_not_settled"], 0)
 
     async def test_a_missing_video_fails_the_item(self):
         with self.assertRaises(ItemError) as ctx:
@@ -508,6 +521,13 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         # The rows of one run, per step, with their times.
         counts = await self.store.run_step_counts(run2, [coach_hash])
         self.assertEqual(counts[coach_hash]["ok"], 4)
+        # All four were made by the first run: this one reused them and paid nothing.
+        self.assertEqual((counts[coach_hash]["new"], counts[coach_hash]["reused"]), (0, 4))
+        self.assertEqual(counts[coach_hash]["cost_usd"], 0.0)
+        first = (await self.store.run_step_counts(run_id, [coach_hash]))[coach_hash]
+        self.assertEqual((first["new"], first["reused"], first["reused_cost_usd"]), (12, 0, 0.0))
+        # What those rows cost when the first run made them stays visible, apart.
+        self.assertAlmostEqual(counts[coach_hash]["reused_cost_usd"] * 3, first["cost_usd"], places=6)
         rows = await self.store.run_step_rows(run2, coach_hash)
         self.assertEqual([r["start_s"] for r in rows], [0.0, 10.0, 20.0, 30.0])
         self.assertTrue(all(r["video_id"] == "v1" for r in rows))

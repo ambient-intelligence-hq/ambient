@@ -8,6 +8,9 @@
                 that row. Keyed by the step's hash, so a later version of a
                 manifest finds the rows its unchanged steps already made.
   job_calls     what was sent to a model and what came back, one record a call.
+  job_probes    one step tried on one video (try_step), kept so its caller can
+                follow it, stop it and read how it ended. Its rows and calls
+                are not kept as step rows: a run never reuses a probe.
 
 Every table carries `owner`: '' for the shared work admins and the operator
 do, else the id of the user (from Studio) whose recipes, samples, runs, rows
@@ -129,6 +132,27 @@ ALTER TABLE job_runs ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
 ALTER TABLE job_step_rows ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
 ALTER TABLE job_calls ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS job_runs_owner_idx ON job_runs(owner, created_at);
+CREATE TABLE IF NOT EXISTS job_probes (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL DEFAULT '',
+    manifest TEXT,
+    step TEXT NOT NULL,
+    uses TEXT,
+    model TEXT,
+    video_id TEXT NOT NULL,
+    relay_id TEXT,
+    provider TEXT,
+    status TEXT NOT NULL DEFAULT 'running',
+    stop_requested BOOLEAN NOT NULL DEFAULT false,
+    progress JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result JSONB,
+    error JSONB,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS job_probes_owner_idx ON job_probes(owner, created_at);
 DO $$
 DECLARE t text; cols text;
 BEGIN
@@ -293,16 +317,21 @@ class JobStore:
                " AND owner = (SELECT owner FROM job_runs WHERE id=$2)")
 
     async def run_step_counts(self, run_id: str, step_hashes: list[str]) -> dict[str, dict[str, Any]]:
-        """step hash -> {state: rows, ..., "cost_usd": spent on those rows}."""
+        """step hash -> {state: rows, ..., "new": rows made or retried during this
+        run, "reused": rows an earlier run made, "cost_usd": what the new rows cost,
+        "reused_cost_usd": what the reused ones cost when they were made}."""
         rows = await self._pool.fetch(
-            f"SELECT step_hash, state, COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS cost FROM job_step_rows"
-            f" WHERE step_hash = ANY($1::text[]) AND {self._IN_RUN} GROUP BY step_hash, state",
+            f"SELECT step_hash, state, updated_at >= (SELECT created_at FROM job_runs WHERE id=$2) AS new,"
+            f" COUNT(*) AS n, COALESCE(SUM(cost_usd), 0) AS cost FROM job_step_rows"
+            f" WHERE step_hash = ANY($1::text[]) AND {self._IN_RUN} GROUP BY step_hash, state, new",
             list(step_hashes), run_id)
         out: dict[str, dict[str, Any]] = {}
         for r in rows:
-            entry = out.setdefault(r["step_hash"], {"cost_usd": 0.0})
-            entry[r["state"]] = int(r["n"])
-            entry["cost_usd"] = round(entry["cost_usd"] + float(r["cost"]), 6)
+            entry = out.setdefault(r["step_hash"], {"new": 0, "reused": 0, "cost_usd": 0.0, "reused_cost_usd": 0.0})
+            entry[r["state"]] = entry.get(r["state"], 0) + int(r["n"])
+            made, cost = ("new", "cost_usd") if r["new"] else ("reused", "reused_cost_usd")
+            entry[made] += int(r["n"])
+            entry[cost] = round(entry[cost] + float(r["cost"]), 6)
         return out
 
     async def run_step_rows(self, run_id: str, step_hash: str, *, state: Optional[str] = None,
@@ -363,6 +392,55 @@ class JobStore:
     async def get_sample(self, name: str, owner: str = "") -> Optional[dict[str, Any]]:
         row = await self._pool.fetchrow("SELECT * FROM job_samples WHERE owner=$1 AND name=$2", owner, name)
         return dict(row) if row else None
+
+    # --- probes ----------------------------------------------------------
+
+    async def create_probe(self, probe_id: str, *, owner: str, manifest: Optional[str], step: str,
+                           uses: Optional[str], model: Optional[str], video_id: str,
+                           relay_id: Optional[str], provider: Optional[str]) -> None:
+        await self._pool.execute(
+            "INSERT INTO job_probes (id, owner, manifest, step, uses, model, video_id, relay_id, provider)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            probe_id, owner, manifest, step, uses, model, video_id, relay_id, provider)
+
+    async def get_probe(self, probe_id: str, owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+        """`owner` None: any owner's probe (admins); else only that owner's. Adds
+        `heartbeat_age`: seconds since the worker running it last said so."""
+        row = await self._pool.fetchrow(
+            "SELECT *, EXTRACT(EPOCH FROM now() - heartbeat_at) AS heartbeat_age,"
+            " EXTRACT(EPOCH FROM coalesce(finished_at, now()) - created_at) AS seconds"
+            " FROM job_probes WHERE id=$1 AND ($2::text IS NULL OR owner=$2)", probe_id, owner)
+        return dict(row) if row else None
+
+    async def probe_progress(self, probe_id: str, progress: dict[str, Any], cost_usd: float) -> bool:
+        """Record how a running probe is doing; also its heartbeat. Returns
+        whether a stop was asked for."""
+        stop = await self._pool.fetchval(
+            "UPDATE job_probes SET progress=$2, cost_usd=GREATEST(cost_usd, $3), heartbeat_at=now()"
+            " WHERE id=$1 AND finished_at IS NULL RETURNING stop_requested", probe_id, progress, float(cost_usd))
+        return bool(stop)
+
+    async def finish_probe(self, probe_id: str, status: str, *, result: Optional[dict[str, Any]] = None,
+                           error: Optional[dict[str, Any]] = None, cost_usd: float = 0.0,
+                           progress: Optional[dict[str, Any]] = None) -> None:
+        await self._pool.execute(
+            "UPDATE job_probes SET status=$2, result=$3, error=$4, cost_usd=GREATEST(cost_usd, $5),"
+            " progress=coalesce($6, progress), finished_at=now(), heartbeat_at=now()"
+            " WHERE id=$1 AND finished_at IS NULL",
+            probe_id, status, result, error, float(cost_usd), progress)
+
+    async def request_probe_stop(self, probe_id: str, owner: Optional[str] = None) -> Optional[dict[str, Any]]:
+        row = await self._pool.fetchrow(
+            "UPDATE job_probes SET stop_requested=true WHERE id=$1 AND ($2::text IS NULL OR owner=$2)"
+            " RETURNING *", probe_id, owner)
+        return dict(row) if row else None
+
+    async def prune_probes(self, days: float) -> int:
+        if days <= 0:
+            return 0
+        done = await self._pool.execute(
+            "DELETE FROM job_probes WHERE created_at < now() - make_interval(secs => $1)", float(days) * 86400.0)
+        return int(done.split()[-1])
 
     # --- runs -------------------------------------------------------------
 
@@ -532,12 +610,25 @@ class JobStore:
                     " WHERE id=$1", run_id)
             return state
 
-    async def release(self, run_id: str, item_id: str, worker: str) -> None:
-        """Put an item back untouched: the attempt never really started, so it is not counted."""
+    async def release(self, run_id: str, item_id: str, worker: str, cost_usd: float = 0.0) -> None:
+        """Put an item back: the attempt is not counted, but what its calls cost
+        before the run had to stop is."""
         await self._pool.execute(
             "UPDATE job_items SET state='pending', attempts=GREATEST(0, attempts-1), lease_until=NULL,"
-            " worker=NULL, not_before=now() WHERE run_id=$1 AND item_id=$2 AND state='running' AND worker=$3",
-            run_id, item_id, worker)
+            " worker=NULL, not_before=now(), cost_usd=cost_usd+$4"
+            " WHERE run_id=$1 AND item_id=$2 AND state='running' AND worker=$3",
+            run_id, item_id, worker, float(cost_usd))
+
+    async def add_cost(self, run_id: str, item_id: str, cost_usd: float, *, owner: str = "") -> bool:
+        """Add a cost that arrived after its call was given up on (a relay's late
+        answer) to the item, whatever state it is in, so the run's spend and its
+        budget count it. Only for a run of `owner` (the session or run that made
+        the call); False when there is no such item."""
+        tag = await self._pool.execute(
+            "UPDATE job_items i SET cost_usd = i.cost_usd + $3 FROM job_runs r"
+            " WHERE r.id = i.run_id AND i.run_id=$1 AND i.item_id=$2 AND r.owner=$4",
+            run_id, item_id, float(cost_usd), owner)
+        return tag.endswith("1")
 
     # --- reading ----------------------------------------------------------
 

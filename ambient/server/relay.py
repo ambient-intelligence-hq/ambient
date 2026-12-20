@@ -20,7 +20,9 @@ from another's.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -34,6 +36,11 @@ SEEN_SECONDS = 40
 MAX_WAIT_SECONDS = 25
 INFO_SECONDS = 24 * 3600
 ANSWER_SECONDS = 120
+# How long the engine waits for a relay's answer to one model call. The relay
+# program gives its provider 600 s and then answers with an error, so this is
+# that plus a margin: a slow provider's answer is not thrown away, and a relay
+# that goes away is still noticed within SEEN_SECONDS.
+ANSWER_WAIT_SECONDS = 660
 # What a relay may report about itself, and how long each text may be.
 INFO_FIELDS = {"provider_base_url": 300, "client": 100, "version": 40}
 MAX_MODELS = 200
@@ -56,7 +63,14 @@ class RelayRefused(RelayError):
 
 
 class RelayGone(RelayError):
-    """The request was answered already, or expired, or belongs to another relay."""
+    """The request was answered already, or expired, or belongs to another relay.
+    For an answer that came after its caller gave up, `charge` is who the call was
+    made for (see `call`) and `cost_usd` what the provider billed for it."""
+
+    def __init__(self, message: str, charge: Optional[dict[str, Any]] = None, cost_usd: float = 0.0) -> None:
+        super().__init__(message)
+        self.charge = charge
+        self.cost_usd = cost_usd
 
 
 def check_relay_id(relay_id: Any) -> str:
@@ -90,6 +104,50 @@ def _req(request_id: str) -> str:
 
 def _ans(request_id: str) -> str:
     return f"relay:ans:{request_id}"
+
+
+# Every relayed request's life, one line a step ("relay trace: ..."), so a lost
+# one can be followed: queued, taken by which program, answered, late or never.
+trace = logging.getLogger("ambient.relay")
+
+
+def _taken(request_id: str) -> str:
+    return f"relay:taken:{request_id}"
+
+
+def _charge(request_id: str) -> str:
+    """Who an unanswered request was made for, kept so a late answer's cost can
+    still be counted (the provider bills it whether or not anyone waits)."""
+    return f"relay:charge:{request_id}"
+
+
+# How long after its caller gave up a request's answer can still be charged:
+# the relay program gives its provider at most 600 s.
+CHARGE_SECONDS = 2 * ANSWER_WAIT_SECONDS
+
+
+def late_cost(payload: dict[str, Any]) -> float:
+    """What the provider billed for a call, from the answer's usage block: its own
+    cost when it reports one (OpenRouter does), else the catalog price."""
+    from ambient.llm import normalize_usage
+    from ambient.server.pricing import estimate_cost
+
+    body = payload.get("body")
+    if not isinstance(body, dict) or not isinstance(body.get("usage"), dict):
+        return 0.0
+    norm = normalize_usage(body["usage"])
+    cost = norm.pop("cost", None)
+    if cost is None:
+        cost = estimate_cost(str(body.get("model") or ""), norm)
+    try:
+        return max(0.0, float(cost or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _instance(value: Any) -> str:
+    """The relay program's own id, as it sent it (for the trace only)."""
+    return str(value)[:80] if isinstance(value, str) and value else "unknown"
 
 
 def clean_info(raw: Any) -> dict[str, Any]:
@@ -129,8 +187,13 @@ def clean_info(raw: Any) -> dict[str, Any]:
     return out
 
 
-async def hello(broker: Any, relay_id: str, info: dict[str, Any]) -> dict[str, Any]:
+async def hello(broker: Any, relay_id: str, info: dict[str, Any], instance: Any = None) -> dict[str, Any]:
     r = _redis(broker)
+    if instance is not None:
+        key = f"relay:{relay_id}:programs"
+        if await r.hset(key, _instance(instance), str(time.time())):
+            trace.info("relay trace: %s program %s said hello for the first time", relay_id, _instance(instance))
+        await r.expire(key, INFO_SECONDS)
     details = {**clean_info(info), "at": time.time()}
     await r.set(_info(relay_id), json.dumps(details), ex=INFO_SECONDS)
     await r.set(_seen(relay_id), str(time.time()), ex=SEEN_SECONDS)
@@ -160,18 +223,26 @@ async def info(broker: Any, relay_id: str) -> Optional[dict[str, Any]]:
     return json.loads(raw) if raw else {}
 
 
-async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
+async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float,
+               charge: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """One request through a user's relay: `body` is what the provider gets at
     `/chat/completions`. Returns `{"status", "body"}` as the provider answered.
-    Raises NeedsRelay, RelayTimeout or RelayRefused."""
+    Raises NeedsRelay, RelayTimeout or RelayRefused. `charge` says who the call
+    is for (a job run's item); if the caller gives up before the answer comes,
+    the answer's cost is still charged there when it arrives (see `answer`)."""
     r = _redis(broker)
     if not await r.exists(_seen(relay_id)):
         raise NeedsRelay(f"no relay is connected for {relay_id}")
     request_id = f"rreq_{uuid.uuid4().hex}"
-    await r.set(_req(request_id), json.dumps({"relay_id": relay_id, "body": body}), ex=int(timeout) + 60)
+    raw_body = json.dumps({"relay_id": relay_id, "body": body})
+    await r.set(_req(request_id), raw_body, ex=int(timeout) + 60)
     await r.rpush(_pending(relay_id), request_id)
+    began = time.monotonic()
+    trace.info("relay trace: %s queued %s model=%s bytes=%d waits_up_to=%ds", relay_id, request_id,
+               body.get("model"), len(raw_body), int(timeout))
     deadline = time.monotonic() + max(1.0, float(timeout))
     got = None
+    note, queued = "", False
     try:
         # Wait in short slices, so a relay that goes away is noticed in seconds
         # rather than at the end of the timeout. (A relay says it is there by
@@ -182,15 +253,33 @@ async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float)
                 break
             got = await r.blpop([_ans(request_id)], timeout=max(1, min(5, int(left))))
             if got is None and not await r.exists(_seen(relay_id)):
+                trace.warning("relay trace: %s gone while %s waited (%s)", relay_id, request_id,
+                              await _taken_note(r, request_id))
                 raise NeedsRelay(f"the relay for {relay_id} went away before answering")
+        if got is None:
+            # Before the cleanup below: who took it, and whether it is still queued.
+            note = await _taken_note(r, request_id)
+            queued = not await _not_queued(r, relay_id, request_id)
+    except asyncio.CancelledError:
+        trace.info("relay trace: %s caller stopped waiting for %s after %.1fs (%s)", relay_id, request_id,
+                   time.monotonic() - began, await _taken_note(r, request_id))
+        raise
     finally:
         # Whether answered or not, the request is done: take it off the queue
         # (if no relay took it) and drop its body.
         await r.lrem(_pending(relay_id), 0, request_id)
         await r.delete(_req(request_id))
+        if got is None and charge and await r.exists(_taken(request_id)):
+            # A program is working on it: its answer may still come, and be billed.
+            await r.set(_charge(request_id), json.dumps(charge), ex=CHARGE_SECONDS)
     if got is None:
+        trace.warning("relay trace: %s no answer for %s after %.0fs (%s; still queued: %s)", relay_id, request_id,
+                      time.monotonic() - began, note, "yes" if queued else "no")
         raise RelayTimeout(f"the relay did not answer within {timeout:g} s")
     answer = json.loads(got[1])
+    trace.info("relay trace: %s answered %s in %.1fs (%s)", relay_id, request_id, time.monotonic() - began,
+               "refused" if answer.get("refused") else "error" if answer.get("error")
+               else f"status {answer.get('status')}")
     if answer.get("refused"):
         raise RelayRefused(str(answer["refused"])[:500])
     if answer.get("error"):
@@ -199,7 +288,20 @@ async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float)
     return {"status": int(answer.get("status") or 0), "body": answer.get("body")}
 
 
-async def next_request(broker: Any, relay_id: str, wait: float = MAX_WAIT_SECONDS) -> Optional[dict[str, Any]]:
+async def _taken_note(r: Any, request_id: str) -> str:
+    raw = await r.get(_taken(request_id))
+    if not raw:
+        return "never taken"
+    note = json.loads(raw)
+    return f"taken by {note.get('instance')} {time.time() - float(note.get('at') or 0):.0f}s ago"
+
+
+async def _not_queued(r: Any, relay_id: str, request_id: str) -> bool:
+    return request_id not in (await r.lrange(_pending(relay_id), 0, -1))
+
+
+async def next_request(broker: Any, relay_id: str, wait: float = MAX_WAIT_SECONDS,
+                       instance: Any = None) -> Optional[dict[str, Any]]:
     """The next request waiting for this relay, or None after `wait` seconds.
     Asking counts as being connected."""
     r = _redis(broker)
@@ -219,10 +321,14 @@ async def next_request(broker: Any, relay_id: str, wait: float = MAX_WAIT_SECOND
         req = json.loads(raw)
         if req.get("relay_id") != relay_id:
             continue
+        who = _instance(instance)
+        await r.set(_taken(request_id), json.dumps({"instance": who, "at": time.time()}), ex=3600)
+        trace.info("relay trace: %s handed %s to program %s", relay_id, request_id, who)
         return {"id": request_id, "path": "/chat/completions", "body": req["body"]}
 
 
-async def answer(broker: Any, relay_id: str, request_id: str, payload: dict[str, Any]) -> None:
+async def answer(broker: Any, relay_id: str, request_id: str, payload: dict[str, Any],
+                 instance: Any = None) -> None:
     """The relay's answer to one of its requests: `{"status", "body"}` as the
     provider sent it, `{"refused": reason}`, or `{"error": text}` when the
     provider could not be reached. Raises RelayGone for a request that is not
@@ -232,7 +338,15 @@ async def answer(broker: Any, relay_id: str, request_id: str, payload: dict[str,
         raise RelayGone("no such request")
     raw = await r.get(_req(request_id))
     if raw is None:
-        raise RelayGone("this request was answered already or is no longer waiting")
+        charged = await r.getdel(_charge(request_id))
+        cost = late_cost(payload) if charged else 0.0
+        trace.warning("relay trace: %s late answer for %s from program %s (%s): nobody is waiting for it%s",
+                      relay_id, request_id, _instance(instance),
+                      "error: " + str(payload.get("error"))[:200] if payload.get("error")
+                      else f"status {payload.get('status')}",
+                      f"; ${cost:.4f} charged to {charged}" if charged else "")
+        raise RelayGone("this request was answered already or is no longer waiting",
+                        charge=json.loads(charged) if charged else None, cost_usd=cost)
     if json.loads(raw).get("relay_id") != relay_id:
         raise RelayGone("no such request")
     # Taking the body is what claims the answer: a second answer finds nothing.
@@ -277,12 +391,14 @@ def check_session_model(model: str) -> None:
 class Channel:
     """A relay to send model calls through: the broker and the relay's id."""
 
-    def __init__(self, broker: Any, relay_id: str) -> None:
+    def __init__(self, broker: Any, relay_id: str, charge: Optional[dict[str, Any]] = None) -> None:
         self.broker = broker
         self.relay_id = check_relay_id(relay_id)
+        # Who its calls are for (a job run's item), for answers that come late.
+        self.charge = charge
 
     async def info(self) -> Optional[dict[str, Any]]:
         return await info(self.broker, self.relay_id)
 
     async def call(self, body: dict[str, Any], timeout: float) -> dict[str, Any]:
-        return await call(self.broker, self.relay_id, body, timeout)
+        return await call(self.broker, self.relay_id, body, timeout, charge=self.charge)

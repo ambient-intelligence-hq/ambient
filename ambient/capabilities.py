@@ -32,9 +32,11 @@ log = logging.getLogger(__name__)
 
 MARGIN = 0.85
 # Videos per request, measured directly on these deployments (2026-11-08: a second
-# video gets "The model rejected the request parameters"). The vlm.fyi probe doesn't
-# measure this yet; a `videos_per_request` limit in the data takes precedence.
-_VIDEOS_PER_REQUEST = {"jarvislabs/qwen3.8-27b": 1, "jarvislabs/gemma-4-31b": 1}
+# video gets "The model rejected the request parameters"; glm-5.3-flash the same on
+# 2026-12-17). The vlm.fyi probe doesn't measure this yet; a `videos_per_request`
+# limit in the data takes precedence.
+_VIDEOS_PER_REQUEST = {"jarvislabs/qwen3.8-27b": 1, "jarvislabs/gemma-4-31b": 1,
+                       "jarvislabs/glm-5.3-flash": 1}
 _USABLE = ("measured", "stated", "at_least")
 
 

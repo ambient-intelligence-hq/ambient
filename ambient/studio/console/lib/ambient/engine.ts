@@ -339,7 +339,11 @@ export function createSession(
   userId?: string,
   // Who is asking, for the engine's usage log. Unlike userId it limits nothing.
   actorId?: string,
-  source: "studio" | "mcp" = "studio"
+  source: "studio" | "mcp" = "studio",
+  // The user's relay (its id is their user id), so the session's model calls
+  // run on their own key through it (lib/mcp/relay.ts), on `model` if given
+  // (else the engine's default). Leave out for the server's key.
+  relay?: { id: string; model?: string }
 ): Promise<EngineSession> {
   const s: SessionScope =
     typeof scope === "string" ? { kind: "video", videoId: scope } : scope;
@@ -363,6 +367,8 @@ export function createSession(
     source,
     ...(userId ? { user_id: userId } : {}),
     ...(actorId ? { actor_id: actorId } : {}),
+    ...(relay ? { relay_id: relay.id } : {}),
+    ...(relay?.model ? { model: relay.model } : {}),
   };
   return json("POST", "/sessions", body, engineScope);
 }

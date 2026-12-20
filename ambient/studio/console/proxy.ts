@@ -23,8 +23,9 @@ export async function proxy(request: NextRequest) {
   }
 
   // AI agents come with an access token, not a sign-in cookie; the route
-  // checks it (lib/mcp/server.ts).
-  if (pathname === "/api/mcp") {
+  // checks it (lib/mcp/server.ts). The relay routes are the same: the local
+  // MCP program calls them with the token.
+  if (pathname === "/api/mcp" || pathname.startsWith("/api/relay/")) {
     return NextResponse.next();
   }
 

@@ -178,6 +178,10 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
 
 
 _IMPORT_LOCK_SECONDS = 120
+# How long an import's own Hugging Face token is kept while the import lists and
+# downloads its source. It is removed as soon as queueing ends; this is the limit
+# if the engine stops before then.
+_HF_TOKEN_SECONDS = 24 * 3600
 
 
 class ImportRunner:
@@ -194,6 +198,7 @@ class ImportRunner:
         self.tasks: dict[str, asyncio.Task] = {}
         self._worker = new_id("imw")
         self._resumer: Optional[asyncio.Task] = None
+        self._tokens: dict[str, str] = {}   # import id -> its Hugging Face token (this worker)
 
     # ---- who is queueing an import ------------------------------------------
     def _redis(self):
@@ -232,6 +237,45 @@ class ImportRunner:
         except Exception:  # noqa: BLE001
             pass
 
+    # ---- an import's own Hugging Face token ---------------------------------
+    # Only for listing and downloading the source: never on the import record,
+    # in its errors or in the logs. Kept in Redis (with an expiry) so another
+    # worker can carry the import on, and removed when queueing ends.
+    def _token_key(self, import_id: str) -> str:
+        return f"ambient:import:{import_id}:hf_token"
+
+    async def _keep_token(self, import_id: str, token: str) -> None:
+        self._tokens[import_id] = token
+        r = self._redis()
+        if r is None:
+            return
+        try:
+            await r.set(self._token_key(import_id), token, ex=_HF_TOKEN_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - this worker still has it
+            log.warning("could not keep the Hugging Face token for import %s: %s", import_id, type(exc).__name__)
+
+    async def _token(self, import_id: str) -> Optional[str]:
+        if import_id in self._tokens:
+            return self._tokens[import_id]
+        r = self._redis()
+        if r is None:
+            return None
+        try:
+            got = await r.get(self._token_key(import_id))
+        except Exception:  # noqa: BLE001
+            return None
+        return got.decode() if isinstance(got, bytes) else got
+
+    async def _forget_token(self, import_id: str) -> None:
+        self._tokens.pop(import_id, None)
+        r = self._redis()
+        if r is None:
+            return
+        try:
+            await r.delete(self._token_key(import_id))
+        except Exception:  # noqa: BLE001 - it runs out on its own
+            pass
+
     # ---- carrying on after a restart ----------------------------------------
     async def resume_unfinished(self) -> list[str]:
         """Carry on imports whose queueing stopped part-way (their worker went
@@ -257,6 +301,9 @@ class ImportRunner:
             if collection is None:
                 raise LookupError(f"collection {rec.get('collection_id')!r} no longer exists")
             body = {"uri": rec["uri"], "collection_id": rec.get("collection_id"), **(rec.get("options") or {})}
+            token = await self._token(iid)
+            if token:
+                body["hf_token"] = token
             connector, refs, _ = await self._list(body)
             log.info("import %s: carrying on (%d files listed)", iid, len(refs))
             await self._queue_all(iid, connector, refs, collection, body)
@@ -265,6 +312,7 @@ class ImportRunner:
             cur = await self.index.get_import(iid) or rec
             errors = list(cur.get("errors") or [])[:19] + [{"uri": rec.get("uri"), "message": error_text(exc)[:300]}]
             await self.index.put_import({**cur, "errors": errors, "queueing_done": True, "updated_at": now()})
+            await self._forget_token(iid)
             await self._let_go(iid)
 
     def start_resumer(self, every: float = 60.0) -> None:
@@ -297,7 +345,7 @@ class ImportRunner:
         uri = body["uri"]
         mapping = body.get("mapping")
         if not mapping or mapping.get("preset") in ("lerobot", "files"):
-            return build_connector(uri)
+            return build_connector(uri, hf_token=body.get("hf_token"))
         # The caller confirmed a mapping: videos get its fields.
         if listing is None:
             listing = await asyncio.to_thread(source_listing, uri)
@@ -360,7 +408,7 @@ class ImportRunner:
         if given is not None:
             shown, source = mapping_mod.validate(given), "given"
         plain = shown is None or shown["preset"] in ("lerobot", "files")
-        connector = build_connector(body["uri"])
+        connector = build_connector(body["uri"], hf_token=body.get("hf_token"))
         overview = getattr(connector, "overview", None)
         found = (await overview(body["uri"], body.get("options"))
                  if overview and plain and not body.get("glob") else None)
@@ -453,6 +501,8 @@ class ImportRunner:
             await self.index.put_import(rec)
             return rec
         await self.index.put_import(rec)
+        if body.get("hf_token"):
+            await self._keep_token(rec["id"], body["hf_token"])
         await self._hold(rec["id"])
         self.tasks[rec["id"]] = asyncio.create_task(
             self._list_and_queue(rec["id"], collection, cfg, body), name=f"import-{rec['id']}")
@@ -466,11 +516,13 @@ class ImportRunner:
             cur = await self.index.get_import(import_id) or {}
             await self.index.put_import({**cur, "listing": False, "queueing_done": True, "updated_at": now(),
                                          "errors": [{"uri": body.get("uri"), "message": error_text(exc)[:300]}]})
+            await self._forget_token(import_id)
             await self._let_go(import_id)
             return
         est = estimate(durations, cfg)
         cur = await self.index.get_import(import_id) or {}
         if cur.get("status") == "cancelled":
+            await self._forget_token(import_id)
             await self._let_go(import_id)
             return
         counts = {**(cur.get("counts") or {}), "listed": len(refs)}
@@ -481,6 +533,7 @@ class ImportRunner:
             cur["errors"] = list(cur.get("errors") or []) + [
                 {"uri": body.get("uri"), "message": f"estimate ${est['cost_usd']} exceeds max_cost_usd ${float(max_cost)}"}]
             await self.index.put_import(cur)
+            await self._forget_token(import_id)
             await self._let_go(import_id)
             return
         await self.index.put_import(cur)
@@ -594,6 +647,7 @@ class ImportRunner:
             if n % 10 == 0:
                 await self._save_counts(import_id, counts, errors)
         await self._save_counts(import_id, counts, errors, done=True)
+        await self._forget_token(import_id)
         await self._let_go(import_id)
 
     async def _save_counts(self, import_id: str, counts: dict, errors: list, done: bool = False) -> None:

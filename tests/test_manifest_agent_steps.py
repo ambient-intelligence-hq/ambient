@@ -206,9 +206,12 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
 class FakeEngine:
     """The session routes an agent step uses, answering from a script."""
 
-    def __init__(self, events: list[dict], refuse_session: int | None = None) -> None:
+    def __init__(self, events: list[dict], refuse_session: int | None = None,
+                 lose_events: bool = False, usage: dict | None = None) -> None:
         self.events = events
         self.refuse_session = refuse_session
+        self.lose_events = lose_events      # reading the session's events fails
+        self.usage = usage or {}            # what the session has saved as spent
         self.seen: list[tuple[str, str, Any]] = []
 
     def client(self) -> httpx.AsyncClient:
@@ -224,6 +227,10 @@ class FakeEngine:
                 return httpx.Response(201, json={"id": "ses_42"})
             if req.method == "POST":
                 return httpx.Response(200, json={})
+            if path == "/v1/sessions/ses_42":
+                return httpx.Response(200, json={"id": "ses_42", "usage": self.usage})
+            if self.lose_events:
+                raise httpx.ConnectError("engine went away")
             return httpx.Response(200, json={"data": self.events, "last_seq": len(self.events)})
         return httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://engine/v1")
 
@@ -264,7 +271,8 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(engine.seen[0][2], {"name": "job:agent-step", "system": "be brief", "model": "agent/model",
                                              "tools": [{"type": "video_agent_20260825"}]})
         self.assertEqual(engine.seen[1][2]["metadata"], {"video_id": "vid_1", "mode": "agent",
-                                                         "max_turns_per_run": 7, "max_seconds_per_run": 120})
+                                                         "max_turns_per_run": 7, "max_seconds_per_run": 120,
+                                                         "job_step": True})
         self.assertEqual(engine.seen[2][2]["output_structure"], {"type": "object"})
         self.assertEqual(engine.seen[2][2]["events"][0]["content"][0]["text"], "Make a record.")
 
@@ -293,6 +301,9 @@ class ServiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((busy.kind, busy.call), ("rate_limit", None))
         gone = await kind_of(FakeEngine([], refuse_session=404))
         self.assertEqual(gone.kind, "missing")
+        # A session that never finished still cost what it spent: its saved usage is charged.
+        lost = await kind_of(FakeEngine([], lose_events=True, usage={"input_tokens": 9000, "cost": 0.21}))
+        self.assertEqual((lost.kind, lost.cost_usd), ("server", 0.21))
 
     async def test_without_an_engine_client_agent_steps_are_unavailable(self):
         with self.assertRaises(ModelCallError) as ctx:

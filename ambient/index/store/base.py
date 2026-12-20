@@ -73,7 +73,15 @@ class SegmentIndex(Protocol):
                                start: Optional[float] = None, end: Optional[float] = None,
                                limit: int = 1000) -> list[dict]: ...
     async def annotation_layers(self, collection_id: Optional[str] = None,
-                                video_id: Optional[str] = None) -> list[dict]: ...
+                                video_id: Optional[str] = None) -> list[dict]:
+        """Each layer with its annotations, videos, and ``stale_videos``: videos
+        whose rows a later run could not replace (see :meth:`mark_stale`)."""
+        ...
+    async def mark_stale(self, video_id: str, layer: str, stale: dict) -> int:
+        """Say on one video's rows of a layer that a later run tried to replace them
+        and could not: ``stale`` (the run, its manifest version, why) goes in each
+        row's source. The next replace_annotations clears it. Returns rows marked."""
+        ...
     async def sample_annotations(self, layer: str, *, collection_id: Optional[str] = None,
                                  video_id: Optional[str] = None, limit: int = 25) -> list[dict]:
         """A few of a layer's annotations, to see what the layer holds."""

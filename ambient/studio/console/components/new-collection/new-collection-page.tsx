@@ -40,7 +40,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { indexApi, indexFetcher, indexPath } from "@/lib/ambient/index-client";
+import {
+  IndexApiError,
+  indexApi,
+  indexFetcher,
+  indexPath,
+} from "@/lib/ambient/index-client";
 import type {
   Collection,
   EstimateRequest,
@@ -152,6 +157,9 @@ export function NewCollectionPage() {
   const [name, setName] = useState("");
   const [source, setSource] = useState<SourceKind>("hf");
   const [hf, setHf] = useState("");
+  // The person's own Hugging Face token, for gated or private datasets, once
+  // they apply it. Sent with this import's preview and start only.
+  const [hfToken, setHfToken] = useState("");
   const [bucket, setBucket] = useState("");
   const [folder, setFolder] = useState("");
   const [glob, setGlob] = useState("");
@@ -230,9 +238,11 @@ export function NewCollectionPage() {
     mapChoice === "skip"
       ? { preset: "files", tables: [], videos: {} }
       : (mapEdit ?? undefined);
+  const token = source === "hf" && hfToken ? hfToken : undefined;
   const listKey = uri
     ? JSON.stringify({
         glob: glob || undefined,
+        hf_token: token,
         limit: limitN,
         mapping,
         options,
@@ -369,6 +379,7 @@ export function NewCollectionPage() {
                 cost === undefined
                   ? undefined
                   : Math.round((cost * 1.25 + 0.05) * 100) / 100,
+              hf_token: token,
               options,
               uri,
             });
@@ -424,9 +435,23 @@ export function NewCollectionPage() {
       recipe,
       router,
       source,
+      token,
       uri,
     ]
   );
+  // Hugging Face answered that a token may help (gated, private, or the
+  // applied token was refused): offer the token field.
+  const previewCode =
+    preview.error instanceof IndexApiError ? preview.error.code : undefined;
+  const showToken =
+    source === "hf" &&
+    (Boolean(hfToken) ||
+      previewCode === "hf_gated" ||
+      previewCode === "hf_not_found" ||
+      previewCode === "hf_token_refused");
+  const dataset = uri?.startsWith("hf://datasets/")
+    ? uri.slice("hf://datasets/".length).split("/").slice(0, 2).join("/")
+    : null;
 
   const title = addTo
     ? `Add videos to ${existing?.name ?? "collection"}`
@@ -497,6 +522,13 @@ export function NewCollectionPage() {
                   value={hf}
                 />
               </Field>
+            ) : null}
+            {showToken ? (
+              <HfTokenField
+                applied={hfToken}
+                dataset={dataset}
+                onApply={setHfToken}
+              />
             ) : null}
             {source === "bucket" ? (
               <BucketFields
@@ -772,6 +804,101 @@ function Section({
   );
 }
 
+// A Hugging Face access token for one gated or private dataset. It is sent with
+// the preview and the import only: the engine uses it to list and download the
+// dataset and discards it when the import has queued every video.
+function HfTokenField({
+  applied,
+  dataset,
+  onApply,
+}: {
+  applied: string;
+  dataset: string | null;
+  // Called with the token to use, or "" to stop using one.
+  onApply: (token: string) => void;
+}) {
+  const [draft, setDraft] = useState(applied);
+  const changed = draft.trim() !== applied;
+  const apply = useCallback(() => onApply(draft.trim()), [draft, onApply]);
+  const clear = useCallback(() => {
+    setDraft("");
+    onApply("");
+  }, [onApply]);
+  const edit = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => setDraft(e.target.value),
+    []
+  );
+  const enter = useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "Enter" && draft.trim() && changed) {
+        e.preventDefault();
+        apply();
+      }
+    },
+    [apply, changed, draft]
+  );
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Eyebrow>Hugging Face token (optional)</Eyebrow>
+      <div className="flex gap-2">
+        <input
+          aria-label="Hugging Face token"
+          autoComplete="off"
+          className={cn(INPUT, "font-ds-mono text-[13px]")}
+          name="hf-token"
+          onChange={edit}
+          onKeyDown={enter}
+          placeholder="hf_…"
+          spellCheck={false}
+          type="password"
+          value={draft}
+        />
+        {applied && !changed ? (
+          <Button onClick={clear} type="button" variant="outline">
+            Remove
+          </Button>
+        ) : (
+          <Button
+            disabled={!draft.trim()}
+            onClick={apply}
+            type="button"
+            variant="outline"
+          >
+            Use token
+          </Button>
+        )}
+      </div>
+      <span className="text-muted-foreground text-xs">
+        {dataset ? (
+          <>
+            Accept the dataset&apos;s terms on{" "}
+            <a
+              className="text-brand-text underline-offset-2 hover:underline"
+              href={`https://huggingface.co/datasets/${dataset}`}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              its page
+            </a>
+            , then use a read token from the same account (
+          </>
+        ) : (
+          "A read token from an account with access ("
+        )}
+        <a
+          className="text-brand-text underline-offset-2 hover:underline"
+          href="https://huggingface.co/settings/tokens"
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          huggingface.co/settings/tokens
+        </a>
+        ). It is used for this import only and is not saved with the collection.
+      </span>
+    </div>
+  );
+}
+
 function Field({
   label,
   hint,
@@ -779,7 +906,7 @@ function Field({
   children,
 }: {
   label: string;
-  hint?: string;
+  hint?: React.ReactNode;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -991,6 +1118,30 @@ function SplitPicker({
   );
 }
 
+// The episodes box takes episode numbers, not a count, so say what it read:
+// "50" is episode #50, and the first 50 are "0-49".
+function episodesHint(text: string): React.ReactNode {
+  if (!text.trim()) {
+    return "Numbers and ranges, e.g. 0-49 for the first 50. Empty for all.";
+  }
+  const list = parseEpisodes(text);
+  if (!list) {
+    return (
+      <span className="text-bad">
+        Use episode numbers and ranges, e.g. 0-49, 120.
+      </span>
+    );
+  }
+  if (list.length <= 5) {
+    const ids = list
+      .sort((a, b) => a - b)
+      .map((n) => `#${n}`)
+      .join(", ");
+    return `${plural(list.length, "episode")}: ${ids}`;
+  }
+  return plural(list.length, "episode");
+}
+
 function SourcePreview({
   preview,
   loading,
@@ -1096,8 +1247,8 @@ function SourcePreview({
         <div className="flex flex-wrap gap-5">
           <Field
             className="flex-[1_1_180px]"
-            hint="e.g. 0-49, 120. Empty for all."
-            label="Episodes"
+            hint={episodesHint(episodes)}
+            label="Episode numbers"
           >
             <input
               className={INPUT}

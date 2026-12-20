@@ -880,6 +880,7 @@ test("a slow answer is streamed: a beat at once, more while waiting, then the an
   const failed = await read(streamAnswer(Promise.reject(new Error("x"))));
   assert.equal(failed, ": working\n\n");
   assert.ok(isSlowTool("analyze_video") && isSlowTool("inspect_moment"));
+  assert.ok(isSlowTool("try_step"));
   assert.ok(!isSlowTool("search_moments"));
 });
 

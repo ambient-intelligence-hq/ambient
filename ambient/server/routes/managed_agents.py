@@ -937,6 +937,9 @@ async def create_session(request: Request, body: dict[str, Any] = Body(...)) -> 
         base_url=record.get("base_url"),
         api_key=record.get("api_key"),
         relay_id=record.get("relay_id"),
+        relay_charge=_job_charge(record),
+        # A job step's session can be stopped from any worker (job probes).
+        stoppable=bool((record.get("metadata") or {}).get("job_step")),
     )
     request.app.state.runners[record["session_id"]] = runner
 
@@ -1005,6 +1008,20 @@ def _extract_user_text(event: dict) -> Optional[str]:
     return None
 
 
+def _job_charge(record: dict) -> Optional[dict]:
+    """For a job step's session on a relay: the run item its model calls are for
+    (metadata.job_charge, set by the jobs engine), so an answer that comes after
+    the session gave up on it is still charged to that run. The owner is the
+    session's own, never the caller's say."""
+    charge = (record.get("metadata") or {}).get("job_charge")
+    if not record.get("relay_id") or not isinstance(charge, dict):
+        return None
+    run_id, item_id = charge.get("run_id"), charge.get("item_id")
+    if not isinstance(run_id, str) or not isinstance(item_id, str):
+        return None
+    return {"run_id": run_id[:100], "item_id": item_id[:200], "owner": record.get("owner") or ""}
+
+
 async def _get_or_rehydrate_runner(session_id: str, request: Request) -> Optional[SessionRunner]:
     """Return this worker's cached runner, or rebuild one from the store.
 
@@ -1040,6 +1057,9 @@ async def _get_or_rehydrate_runner(session_id: str, request: Request) -> Optiona
         base_url=record.get("base_url"),
         api_key=record.get("api_key"),
         relay_id=record.get("relay_id"),
+        relay_charge=_job_charge(record),
+        # A job step's session can be stopped from any worker (job probes).
+        stoppable=bool((record.get("metadata") or {}).get("job_step")),
     )
     await runner.attach_sandbox(sandbox)
     request.app.state.runners[session_id] = runner

@@ -55,9 +55,11 @@ class Connector:
         raise NotImplementedError
 
 
-def _hf_api():
+def _hf_api(token: Optional[str] = None):
+    """The Hub client. ``token`` is an import's own Hugging Face token; without
+    one the library falls back to the engine's HF_TOKEN, if set."""
     from huggingface_hub import HfApi
-    return HfApi()
+    return HfApi(token=token or None)
 
 
 def _take(it, n: int) -> list:
@@ -185,15 +187,18 @@ class LeRobotConnector(Connector):
     """LeRobot v2.1 / v3.0 datasets, local (lerobot:///root) or on the Hub (hf://datasets/org/name)."""
     schemes = ("lerobot",)
 
-    def __init__(self, repo_id: Optional[str] = None, revision: Optional[str] = None) -> None:
+    def __init__(self, repo_id: Optional[str] = None, revision: Optional[str] = None,
+                 token: Optional[str] = None) -> None:
         self.repo_id = repo_id
         self.revision = revision
+        self.token = token
 
     def _fetch(self, root: Optional[str], rel: str) -> str:
         if root:
             return os.path.join(root, rel)
         from huggingface_hub import hf_hub_download
-        return hf_hub_download(self.repo_id, rel, repo_type="dataset", revision=self.revision)
+        return hf_hub_download(self.repo_id, rel, repo_type="dataset", revision=self.revision,
+                               token=self.token or None)
 
     def _episodes(self, root: Optional[str], info: dict) -> list[dict]:
         version = str(info.get("codebase_version", "v2.1"))
@@ -204,7 +209,7 @@ class LeRobotConnector(Connector):
             else:
                 # Only the episodes folder: listing the whole repo takes minutes on
                 # large datasets (tens of thousands of video files).
-                rels = sorted(e.path for e in _hf_api().list_repo_tree(
+                rels = sorted(e.path for e in _hf_api(self.token).list_repo_tree(
                     self.repo_id, path_in_repo="meta/episodes", recursive=True,
                     repo_type="dataset", revision=self.revision)
                     if e.path.endswith(".parquet"))
@@ -379,6 +384,9 @@ class LeRobotConnector(Connector):
 class HFConnector(Connector):
     schemes = ("hf",)
 
+    def __init__(self, token: Optional[str] = None) -> None:
+        self.token = token  # an import's own Hugging Face token, never stored
+
     @staticmethod
     def _repo(uri: str) -> tuple[str, str, Optional[str]]:
         rest = uri[len("hf://"):]
@@ -391,22 +399,21 @@ class HFConnector(Connector):
             repo, revision = repo.split("@", 1)
         return repo, sub, revision
 
-    @staticmethod
-    def _is_lerobot(repo: str, revision: Optional[str]) -> bool:
+    def _is_lerobot(self, repo: str, revision: Optional[str]) -> bool:
         # One request for the one file that marks a LeRobot dataset, instead of
         # listing the whole repo to look for it.
-        return _hf_api().file_exists(repo, "meta/info.json", repo_type="dataset", revision=revision)
+        return _hf_api(self.token).file_exists(repo, "meta/info.json", repo_type="dataset", revision=revision)
 
     async def overview(self, uri: str, options: Optional[dict] = None) -> Optional[dict]:
         repo, sub, revision = self._repo(uri)
         if sub or not await asyncio.to_thread(self._is_lerobot, repo, revision):
             return None
-        return await LeRobotConnector(repo, revision).overview(uri, options)
+        return await LeRobotConnector(repo, revision, self.token).overview(uri, options)
 
     async def list(self, uri, *, glob=None, limit=None, options=None):
         repo, sub, revision = self._repo(uri)
         if not sub and await asyncio.to_thread(self._is_lerobot, repo, revision):
-            inner = LeRobotConnector(repo, revision)
+            inner = LeRobotConnector(repo, revision, self.token)
             async for ref in inner.list(uri, glob=glob, limit=limit, options=options):
                 self.detected = inner.detected
                 self.splits = getattr(inner, "splits", None)
@@ -420,7 +427,7 @@ class HFConnector(Connector):
             return
         # Only the folder asked for, read a page at a time, so a preview or a
         # limit stops early instead of waiting for the whole repo to be listed.
-        entries = iter(_hf_api().list_repo_tree(repo, path_in_repo=sub or None, recursive=True,
+        entries = iter(_hf_api(self.token).list_repo_tree(repo, path_in_repo=sub or None, recursive=True,
                                                 repo_type="dataset", revision=revision))
         n = 0
         while True:
@@ -442,9 +449,10 @@ class HFConnector(Connector):
     async def open(self, ref):
         repo, sub, revision = self._repo(ref.uri)
         if ref.meta.get("episode_index") is not None:
-            return await LeRobotConnector(repo, revision).open(ref)
+            return await LeRobotConnector(repo, revision, self.token).open(ref)
         from huggingface_hub import hf_hub_download
-        path = await asyncio.to_thread(hf_hub_download, repo, sub, repo_type="dataset", revision=revision)
+        path = await asyncio.to_thread(hf_hub_download, repo, sub, repo_type="dataset", revision=revision,
+                                       token=self.token or None)
         return SourceHandle(local_path=path, span=ref.span)
 
 
@@ -512,14 +520,15 @@ class MappedConnector(Connector):
         return SourceHandle(local_path=await asyncio.to_thread(self.listing.fetch, rel), span=ref.span)
 
 
-def build_connector(uri: str) -> Connector:
+def build_connector(uri: str, hf_token: Optional[str] = None) -> Connector:
+    """The connector for a URI. ``hf_token`` is used for hf:// sources only."""
     scheme = urlparse(uri).scheme.lower() if "://" in uri else ""
     if scheme in ("", "file"):
         return FileConnector()
     if scheme in ("s3", "r2", "gs"):
         return ObjectStoreConnector()
     if scheme == "hf":
-        return HFConnector()
+        return HFConnector(token=hf_token)
     if scheme == "lerobot":
         return LeRobotConnector()
     raise ValueError(f"unsupported source URI scheme {scheme!r} (file, s3, r2, gs, hf, lerobot)")

@@ -18,6 +18,7 @@ import {
   parseSSE,
   sendUserMessage,
 } from "@/lib/ambient/engine";
+import { isMember } from "@/lib/ambient/engine-auth";
 import {
   addQuotaUse,
   countResultPages,
@@ -32,7 +33,12 @@ import {
 import { type Bucket, isLimited, quotaSubject } from "@/lib/quota";
 import { takeQuota } from "@/lib/quota-server";
 import { NEW_PAGE_VISIBILITY } from "@/lib/results/visibility";
-import { type JobEngine, type JobTool, jobToolNamed } from "./jobs";
+import {
+  type JobEngine,
+  type JobRelay,
+  type JobTool,
+  jobToolNamed,
+} from "./jobs";
 import {
   framesAllowed,
   mcpLimit,
@@ -41,6 +47,7 @@ import {
   refusal,
 } from "./limits";
 import type { ToolResult } from "./protocol";
+import { connectedRelay } from "./relay";
 import { bearerToken, hashToken } from "./token";
 import { type AskScope, type ToolEnv, toolNamed } from "./tools";
 
@@ -175,6 +182,44 @@ async function sendWhenFree(sessionId: string, question: string, scope: EngineSc
   }
 }
 
+// The session for one question. When the caller's relay is connected (the
+// local MCP program on their machine), the session's model calls go through it
+// on their own key, on the first model the relay allows if it names any. If the
+// engine cannot run the session on a relay (that model takes no images or
+// video, say), it runs on the server's key as it would without one.
+async function createAskSession(
+  caller: McpCaller,
+  scope: AskScope,
+  mode: "agent" | "fast"
+) {
+  const create = (relay?: { id: string; model?: string }) =>
+    createSession(
+      scope,
+      mode,
+      undefined,
+      caller.scope,
+      // Admins may have several answers in progress; everyone else one.
+      caller.role === "admin" ? undefined : caller.userId,
+      caller.userId,
+      "mcp",
+      relay
+    );
+  // Only a member key reaches the caller's own relay.
+  const relay = isMember(caller.scope)
+    ? await connectedRelay(caller.userId)
+    : null;
+  if (relay) {
+    try {
+      return await create({ id: caller.userId, model: relay.models[0] });
+    } catch (error) {
+      if (!(error instanceof EngineError && error.status === 400)) {
+        throw error;
+      }
+    }
+  }
+  return create();
+}
+
 // Ask the Ambient agent and wait for the whole answer.
 async function ask(
   caller: McpCaller,
@@ -182,16 +227,7 @@ async function ask(
   mode: "agent" | "fast",
   question: string
 ): Promise<{ answer: string; sessionId: string }> {
-  const session = await createSession(
-    scope,
-    mode,
-    undefined,
-    caller.scope,
-    // Admins may have several answers in progress; everyone else one.
-    caller.role === "admin" ? undefined : caller.userId,
-    caller.userId,
-    "mcp"
-  );
+  const session = await createAskSession(caller, scope, mode);
   const { seq } = await sendWhenFree(session.id, question, caller.scope);
   const abort = AbortSignal.timeout(ASK_TIMEOUT_MS);
   let answer = "";
@@ -408,14 +444,26 @@ async function jobJson(
   path: string,
   body?: unknown
 ) {
-  const res = await engineFetch(
-    method,
-    path,
-    body === undefined ? undefined : JSON.stringify(body),
-    undefined,
-    caller.userId,
-    "mcp"
-  );
+  const began = Date.now();
+  let res: Response;
+  try {
+    res = await engineFetch(
+      method,
+      path,
+      body === undefined ? undefined : JSON.stringify(body),
+      undefined,
+      caller.userId,
+      "mcp"
+    );
+  } catch (error) {
+    // Studio could not reach the engine at all: say so, with the cause.
+    const e = new EngineError(0, `engine ${method} ${path}`);
+    e.code = "engine_unreachable";
+    const cause = (error as { cause?: { code?: string; message?: string } })
+      ?.cause;
+    e.engineMessage = `Studio could not reach the engine after ${Math.round((Date.now() - began) / 1000)} s (${cause?.code ?? cause?.message ?? (error as Error)?.message ?? "no answer"}).`;
+    throw e;
+  }
   const raw = await res.text();
   if (!res.ok) {
     throw new EngineError(res.status, `engine ${method} ${path}`, raw);
@@ -430,9 +478,18 @@ async function callJobTool(
   tool: JobTool,
   args: Record<string, unknown>
 ): Promise<ToolResult> {
+  // The caller's own relay, looked up once per call and only by the tools
+  // that spend: its id is their user id, never one the agent picks.
+  let relay: Promise<JobRelay | null> | undefined;
   const jobs: JobEngine = {
     get: (path) => jobJson(caller, "GET", path),
     post: (path, body) => jobJson(caller, "POST", path, body ?? {}),
+    relay: () => {
+      relay ??= connectedRelay(caller.userId).then((r) =>
+        r ? { id: caller.userId, provider: r.provider } : null
+      );
+      return relay;
+    },
   };
   const started = Date.now();
   let status = "ok";

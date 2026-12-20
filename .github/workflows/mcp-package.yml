@@ -1,0 +1,56 @@
+name: MCP package
+
+# Tests packages/mcp on every change to it, and publishes it to npm when a tag
+# mcp-v<version> is pushed (the version must match packages/mcp/package.json).
+# Publishing uses npm trusted publishing: no npm token is stored in GitHub.
+# Set it up once on npmjs.com, under the package's settings: trusted publisher
+# GitHub Actions, this repository, workflow file mcp-package.yml.
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ["packages/mcp/**", ".github/workflows/mcp-package.yml"]
+    tags: ["mcp-v*"]
+  pull_request:
+    paths: ["packages/mcp/**", ".github/workflows/mcp-package.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    defaults:
+      run:
+        working-directory: packages/mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/mcp-v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check the tag matches the version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "mcp-v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} does not match version ${version}"; exit 1; }
+      - run: npm publish --access public

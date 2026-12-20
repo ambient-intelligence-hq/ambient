@@ -12,7 +12,7 @@ import os
 import uuid
 from typing import Awaitable, Callable, Optional
 
-from ambient.jobs.executors import HOLD, Executor, ItemError, build_executor
+from ambient.jobs.executors import HOLD, PAUSE, Executor, ItemError, build_executor
 from ambient.jobs.store import JobStore
 
 log = logging.getLogger(__name__)
@@ -40,8 +40,8 @@ async def _run_one(store: JobStore, executor: Executor, spec: dict, item: dict, 
         try:
             result = await executor.run(spec, item_id, item["attempts"])
         except ItemError as exc:
-            if exc.kind in HOLD:
-                await store.release(run_id, item_id, worker)
+            if exc.kind in HOLD or exc.kind in PAUSE:
+                await store.release(run_id, item_id, worker, cost_usd=exc.cost_usd)
                 await store.set_status(run_id, "paused", exc.kind)
                 return
             await store.fail(run_id, item_id, worker, exc.kind, str(exc), retryable=exc.retryable,
@@ -72,7 +72,7 @@ async def work(store: JobStore, run_id: str, *, executor: Optional[Executor] = N
     if recipe is None:
         raise KeyError(f"{run['recipe_name']}@{run['recipe_version']}")
     # The executor learns the run's kind (a trial does not publish its results).
-    spec = {**recipe["spec"], "_run_kind": run.get("kind") or "trial"}
+    spec = {**recipe["spec"], "_run_kind": run.get("kind") or "trial", "_run_id": run_id}
     if run.get("relay_id"):
         # Its model calls go through that user's relay, on their key.
         spec["_relay_id"] = run["relay_id"]

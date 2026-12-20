@@ -118,7 +118,7 @@ def _as_chunk(answer: dict) -> dict:
 async def _through_relay(relay: Any, *, model: str, messages: list[dict], tools: list[dict], max_tokens: int,
                          reasoning_enabled: bool, timeout: int, response_format: Optional[dict],
                          extra_body: Optional[dict]) -> AsyncIterator[dict]:
-    from ambient.server.relay import NeedsRelay
+    from ambient.server.relay import ANSWER_WAIT_SECONDS, NeedsRelay
 
     details = await relay.info()
     if details is None:
@@ -132,7 +132,9 @@ async def _through_relay(relay: Any, *, model: str, messages: list[dict], tools:
     where = urlparse(endpoint).netloc or "the relay's provider"
     logger.info("LLM call to %s through relay %s", model, relay.relay_id)
     for attempt in range(len(_RETRY_DELAYS) + 1):
-        got = await relay.call(body, timeout=timeout + 30)
+        # A relayed answer arrives whole, so nothing shows the provider is still
+        # working: wait as long as the relay itself will (see ANSWER_WAIT_SECONDS).
+        got = await relay.call(body, timeout=max(timeout + 30, ANSWER_WAIT_SECONDS))
         status, answer = got["status"], got["body"]
         if status == 200 and isinstance(answer, dict):
             if answer.get("error") and not answer.get("choices"):

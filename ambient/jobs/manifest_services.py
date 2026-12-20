@@ -78,6 +78,11 @@ def _cut(text: str, limit: int = MAX_TRACE_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + f"… ({len(text)} chars)"
 
 
+# An agent step follows its session by asking for new events: every POLL_SECONDS[0]
+# right after one, backing off to POLL_SECONDS[1] while none come.
+POLL_SECONDS = (0.5, 5.0)
+
+
 def build_services(store: Any, index: Any, broker: Any, rows: Any,
                    engine: Optional[Callable[[], Any]] = None) -> Services:
     """`store` is the engine's Store (file records), `index` the video index
@@ -158,7 +163,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         # A run on a user's relay calls their provider with their key: the daily
         # cap (which guards the server's account) does not apply to it, and its
         # cost is not added to today's spend. The pause switch still applies.
-        channel = relays.Channel(broker, options["relay_id"]) if options.get("relay_id") else None
+        channel = (relays.Channel(broker, options["relay_id"], charge=options.get("charge"))
+                   if options.get("relay_id") else None)
         if channel is not None:
             if (await spend.status(broker))["paused"]:
                 raise ModelCallError("engine_paused", "the engine is paused")
@@ -252,6 +258,19 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                                 "trace": [], "trace_cut": False, "checks": []}
 
         codes: set[str] = set()      # error codes the session reported
+        # What a caller following the step (a probe) is told as it goes.
+        on_progress = options.get("on_progress")
+        live: dict[str, Any] = {"pending_tools": 0, "cost": 0.0, "turn_seconds": [], "since": time.time()}
+        scoped_headers: dict[str, Any] = {}     # "h": the headers the session was made with
+
+        def report(update: dict[str, Any]) -> None:
+            if "phase_since" in update and update.get("phase") == "model":
+                live["since"] = update["phase_since"]
+            if on_progress is not None:
+                try:
+                    on_progress(update)
+                except Exception:  # noqa: BLE001 - progress must never break the step
+                    pass
 
         def note(entry: dict[str, Any]) -> None:
             if len(call["trace"]) < MAX_TRACE_ENTRIES:
@@ -271,10 +290,13 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     _raise_for(resp, "creating the agent")
                     agent_ids[key] = resp.json()["id"]
             meta = {"video_id": video_id, "mode": "agent", "max_turns_per_run": int(options.get("max_turns") or 40),
-                    "max_seconds_per_run": int(limit)}
+                    "max_seconds_per_run": int(limit), "job_step": True}
             if options.get("relay_id"):
                 # The session's model calls go through the run's relay, on its user's key.
                 meta["relay_id"] = options["relay_id"]
+                if options.get("charge"):
+                    # An answer that comes after the session gave up is still the run's cost.
+                    meta["job_charge"] = {k: options["charge"][k] for k in ("run_id", "item_id")}
             # A user's session is in the public scope: public videos only, and the
             # per-run ceilings members have. The agent definition is made without it.
             scoped = {"x-ambient-scope": "public"} if options.get("public") else {}
@@ -285,9 +307,11 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     scoped = {"x-api-key": member_key(options["owner"]), "x-ambient-owner": options["owner"]}
                 except RuntimeError as exc:
                     raise ModelCallError("unavailable", str(exc)) from None
+            scoped_headers["h"] = scoped
             resp = await client.post("/sessions", json={"agent": agent_ids[key], "metadata": meta}, headers=scoped)
             _raise_for(resp, "opening the session")
             session_id = call["session_id"] = resp.json()["id"]
+            report({"session_id": session_id, "phase": "model", "phase_since": time.time()})
             send = {"events": [{"type": "user.message", "content": [{"type": "text", "text": text}]}],
                     "output_structure": schema}
             for _ in range(120):
@@ -297,13 +321,18 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                 await asyncio.sleep(0.5)
             _raise_for(resp, "sending the prompt")
             after = 0
+            # Look again soon after something happened; while the session is quiet
+            # (a model call can take minutes) look less and less often.
+            wait = POLL_SECONDS[0]
             while True:
                 resp = await client.get(f"/sessions/{session_id}/events", params={"after_seq": after},
                                         headers=scoped)
                 _raise_for(resp, "reading the session")
                 page = resp.json()
                 after = page.get("last_seq", after)
-                for ev in page.get("data") or []:
+                events = page.get("data") or []
+                wait = POLL_SECONDS[0] if events else min(wait * 1.5, POLL_SECONDS[1])
+                for ev in events:
                     kind = ev.get("type") or ""
                     words = "".join(b.get("text", "") for b in ev.get("content") or [] if isinstance(b, dict))
                     if kind == "agent.thinking":
@@ -312,8 +341,14 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                         call["tool_calls"] += 1
                         note({"type": "tool_use", "name": ev.get("name"),
                               "input": _cut(json.dumps(ev.get("input") or {}, ensure_ascii=False))})
+                        live["pending_tools"] += 1
+                        report({"phase": "tools", "phase_since": time.time(), "tool_calls": call["tool_calls"],
+                                "last_tool": ev.get("name")})
                     elif kind == "agent.tool_result":
                         note({"type": "tool_result", "is_error": bool(ev.get("is_error")), "text": _cut(words)})
+                        live["pending_tools"] = max(0, live["pending_tools"] - 1)
+                        if not live["pending_tools"]:
+                            report({"phase": "model", "phase_since": time.time()})
                     elif kind == "session.error":
                         err = ev.get("error") or {}
                         if err.get("code"):
@@ -322,29 +357,52 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                     elif kind == "span.model_request_end":
                         call["model_requests"] += 1
                         call["model"] = ev.get("model") or call["model"]
+                        live["cost"] += float(ev.get("cost") or 0)
+                        now = time.time()
+                        live["turn_seconds"] = (live["turn_seconds"] + [round(now - live["since"], 1)])[-8:]
+                        live["since"] = now
+                        report({"turns": call["model_requests"], "cost_usd": live["cost"],
+                                "model": call["model"], "turn_seconds": live["turn_seconds"]})
                     elif kind == "agent.message":
                         call["answer"] = words
                     elif kind == "session.status_idle":
                         call["usage"] = ev.get("usage") or {}
                         call["finish_reason"] = ev.get("stop_reason")
                         return ModelAnswer(output=None, cost_usd=_cost(call["usage"], None), call=call)
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(wait)
 
         def fail(kind: str, message: str, cost: float = 0.0) -> ModelCallError:
             call["seconds"] = round(time.monotonic() - began, 2)
             return ModelCallError(kind, message, cost_usd=cost, call=call if call["session_id"] else None)
 
+        async def spent() -> float:
+            """What a session that did not finish cost so far: its saved usage (the
+            engine saves it after every model request), or the requests seen here."""
+            seen = live["cost"]
+            if not call["session_id"]:
+                return seen
+            try:
+                resp = await asyncio.wait_for(
+                    client.get(f"/sessions/{call['session_id']}", headers=scoped_headers.get("h") or {}), 10)
+                if resp.status_code == 200:
+                    usage = resp.json().get("usage") or {}
+                    call["usage"] = usage or call["usage"]
+                    return max(seen, _cost(usage, None))
+            except Exception:  # noqa: BLE001 - what was seen is the floor
+                pass
+            return seen
+
         try:
             # The session stops itself at `limit`; the extra time is for it to say so.
             done = await asyncio.wait_for(go(), limit + 60)
         except asyncio.TimeoutError:
-            raise fail("timeout", f"the session did not end within {limit:g} s") from None
+            raise fail("timeout", f"the session did not end within {limit:g} s", await spent()) from None
         except ItemError as exc:
-            raise fail(exc.kind, str(exc)) from None
+            raise fail(exc.kind, str(exc), await spent()) from None
         except httpx.TimeoutException as exc:
-            raise fail("timeout", f"the engine did not answer: {exc}") from None
+            raise fail("timeout", f"the engine did not answer: {exc}", await spent()) from None
         except httpx.HTTPError as exc:
-            raise fail("server", f"could not reach the engine: {exc}") from None
+            raise fail("server", f"could not reach the engine: {exc}", await spent()) from None
         cost = done.cost_usd
         call["seconds"] = round(time.monotonic() - began, 2)
         errors = "; ".join(e["text"] for e in call["trace"] if e["type"] == "error")
@@ -373,6 +431,10 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
 
+    async def stale(video_id: str, layer: str, note: dict[str, Any]) -> None:
+        if index is not None:
+            await index.mark_stale(video_id, layer, note)
+
     async def relay_info(relay_id: str) -> Optional[dict[str, Any]]:
         from ambient.server import relay as relays
         if getattr(broker, "redis", None) is None:
@@ -380,4 +442,4 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         return await relays.info(broker, relay_id)
 
     return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model,
-                    publish=publish, relay=relay_info)
+                    publish=publish, relay=relay_info, stale=stale)
