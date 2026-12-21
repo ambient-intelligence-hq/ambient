@@ -485,12 +485,16 @@ function ProgressCard({
         : failed > 0
           ? `${indexed} of ${plural(files, "video")} indexed, ${failed} failed`
           : `All ${plural(files, "video")} indexed`;
+  const fellBack = c.counts.segmenter_fallback ?? 0;
   const note =
-    pending > 0
+    (pending > 0
       ? `Search and the agent already cover the ${indexed} finished videos.`
       : failed > 0
         ? "Failed videos are left out of search until they index."
-        : `${formatDuration(c.counts.duration_s)} of footage is searchable.`;
+        : `${formatDuration(c.counts.duration_s)} of footage is searchable.`) +
+    (fellBack > 0
+      ? ` ${plural(fellBack, "video")} fell back to fixed windows because the segmenter failed; re-index ${fellBack === 1 ? "it" : "them"} for proper segments.`
+      : "");
   return (
     <CornerBox className="flex flex-col gap-3.5 px-5 py-5" ticks="top">
       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1.5">

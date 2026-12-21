@@ -343,13 +343,20 @@ class TestPipelineFailures(unittest.IsolatedAsyncioTestCase):
         settings.video_folder = self._old_folder
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    async def _run(self, captioner, transcribe=False):
+    async def _run(self, captioner, transcribe=False, segmenter="fixed", files=None):
         from ambient.index import pipeline as pl
         from ambient.index.transcriber import NoTranscriber
-        files = MemFiles()
-        cfg = IndexConfig(segmenter="fixed", segment_seconds=10, transcribe=transcribe,
+        files = files or MemFiles()
+        cfg = IndexConfig(segmenter=segmenter, segment_seconds=10, transcribe=transcribe,
                           embedding_provider="hash", embedding_model="hash", embedding_dimensions=64)
+
+        class Broken:
+            async def segment(self, *a, **k):
+                raise RuntimeError("tempora job failed: BillingError 402")
+
+        real = pl.build_segmenter
         with mock.patch.object(pl, "build_captioner", lambda: captioner), \
+                mock.patch.object(pl, "build_segmenter", lambda c: Broken() if c.segmenter != "fixed" else real(c)), \
                 mock.patch.object(pl, "build_transcriber", lambda enabled: NoTranscriber()):
             try:
                 res = await pl.IndexPipeline(self.index, files).run("vid_f", cfg, collection_id=None)
@@ -364,6 +371,20 @@ class TestPipelineFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["index_error"], "caption: TimeoutError")
         self.assertEqual(row["index_stages"]["caption"], "failed")
         self.assertNotIn("processing", row["index_stages"].values())
+
+    async def test_a_segmenter_that_fails_is_a_warning_and_is_cleared_by_a_good_run(self):
+        res, row = await self._run(FlakyCaptioner(), segmenter="tempora_modal")
+        self.assertEqual(res["index_status"], "ready")
+        self.assertIn("tempora_modal failed: RuntimeError: tempora job failed: BillingError 402",
+                      row["index_segmenter_fallback"])
+        self.assertTrue(any(w.startswith("segment: tempora_modal failed") and "fixed 10 s windows" in w
+                            for w in row["index_warnings"]))
+        self.assertEqual(len(await self.index.list_segments("vid_f", level=0)), 3)   # fixed 10 s windows
+        files = MemFiles()
+        files.rows["vid_f"] = dict(row)
+        _, row = await self._run(FlakyCaptioner(), files=files)
+        self.assertIsNone(row["index_segmenter_fallback"])
+        self.assertFalse(any(w.startswith("segment:") for w in row["index_warnings"]))
 
     async def test_partial_captions_and_failed_rollup_still_index(self):
         res, row = await self._run(FlakyCaptioner(partial=True, fail_rollup=True))
@@ -387,6 +408,31 @@ class TestImportPreview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["camera"]["count"], 3)
         self.assertEqual(out["camera"]["values"][0], {"value": "top", "count": 2})
         self.assertEqual(out["episode_index"]["distinct"], 1)
+
+    def test_tempora_is_priced_by_the_hour_it_is_sent(self):
+        from ambient.server.indexing import estimate
+        with mock.patch.object(settings, "estimate_tempora_usd_per_hour", 0.80), \
+                mock.patch.object(settings, "segmenter_window_s", 180.0), \
+                mock.patch.object(settings, "segmenter_overlap_s", 20.0):
+            short = estimate([120.0] * 30, IndexConfig(segmenter="tempora_modal"))     # 1 hour, one window each
+            self.assertAlmostEqual(short["breakdown"]["segment"], 0.80, places=3)
+            long = estimate([3600.0], IndexConfig(segmenter="tempora_modal"))          # windows overlap: 180/160
+            self.assertAlmostEqual(long["breakdown"]["segment"], 0.80 * 180 / 160, places=3)
+            self.assertIn("$0.80 per hour of video", long["assumptions"])
+            fixed = estimate([3600.0], IndexConfig(segmenter="fixed"))
+            self.assertEqual(fixed["breakdown"]["segment"], 0.0)
+        with mock.patch.object(settings, "estimate_tempora_usd_per_hour", 0.0):
+            off = estimate([3600.0], IndexConfig(segmenter="tempora_modal"))
+            self.assertEqual(off["breakdown"]["segment"], 0.0)
+            self.assertIn("not included", off["assumptions"])
+
+    def test_an_estimate_with_unknown_lengths_says_it_is_a_floor(self):
+        from ambient.server.indexing import estimate
+        guess = estimate([None] * 58, IndexConfig(segmenter="tempora_modal"))
+        self.assertTrue(guess["duration_guessed"])
+        self.assertTrue(guess["assumptions"].startswith("Video lengths are not known before this import (0 of 58"))
+        known = estimate([600.0] * 58, IndexConfig(segmenter="tempora_modal"))
+        self.assertFalse(known["duration_guessed"])
 
     def test_text_embedding_costs_less_than_frames(self):
         from ambient.server.indexing import estimate

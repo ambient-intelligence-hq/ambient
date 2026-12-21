@@ -66,6 +66,8 @@ export interface Collection extends Required<CollectionDetails> {
     failed: number;
     pending: number;
     duration_s: number;
+    // Indexed, but in fixed windows because the collection's segmenter failed.
+    segmenter_fallback?: number;
   };
   created_at: string;
   id: string;
@@ -98,6 +100,8 @@ export interface CollectionVideo {
   index_status: IndexStatus | null;
   index_warnings: string[];
   metadata: Record<string, unknown>;
+  // Why the collection's segmenter failed, when fixed windows were used instead.
+  segmenter_fallback?: string | null;
   segments_count: number | null;
   video_id: string;
 }
@@ -121,6 +125,8 @@ export interface CollectionVideosQuery {
 export interface CostEstimate {
   assumptions: string;
   breakdown: Record<"segment" | "caption" | "transcribe" | "embed", number>;
+  // Video lengths were unknown for most files, so the total assumes a typical length.
+  duration_guessed?: boolean;
   cost_usd: number;
   duration_s: number;
 }

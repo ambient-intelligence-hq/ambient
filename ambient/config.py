@@ -167,6 +167,10 @@ class Settings(BaseSettings):
     estimate_embed_text_usd_per_mtok: float = 0.15
     estimate_text_tokens_per_segment: int = 80
     estimate_stt_usd_per_min: float = 0.006
+    # tempora_modal: what the Tempora endpoint costs per hour of video it is sent
+    # (Tempora-1 on Tinker: 3 frames a second as images, measured ~$0.80). Set 0
+    # for an endpoint billed another way (a GPU you already pay for).
+    estimate_tempora_usd_per_hour: float = 0.80
 
     # Local video storage when running from source. The Docker image and installer
     # set VIDEO_FOLDER=/data/videos. Override with VIDEO_FOLDER.
