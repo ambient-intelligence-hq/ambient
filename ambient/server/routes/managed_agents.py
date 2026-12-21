@@ -592,7 +592,13 @@ async def file_content(
         if media_urls.object_key(rec):
             raise APIError(404, "not_on_this_host",
                            f"video {file_id} is in object storage; get its address from /v1/files/{file_id}/url")
-        raise not_found("file content", file_id)
+        from ambient.server import sources
+        try:
+            path = await sources.ensure_local(request.app.state.store, file_id)
+        except sources.SourceMissing as exc:
+            raise APIError(404, "source_missing", str(exc)) from None
+        if path is None:
+            raise not_found("file content", file_id)
 
     file_size = os.path.getsize(path)
     mime = rec.get("mime_type") or mimetypes.guess_type(path)[0] or "video/mp4"

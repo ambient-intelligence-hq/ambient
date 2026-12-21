@@ -51,6 +51,10 @@ class SourceHandle:
     local_path: Optional[str] = None
     url: Optional[str] = None
     span: Optional[tuple[float, float]] = None
+    # The file was downloaded for this video alone (not a user's own file, not a
+    # packed file other episodes are cut from): it is moved into VIDEO_FOLDER,
+    # not linked, so the video does not depend on a download cache staying put.
+    owned: bool = False
 
 
 @dataclass

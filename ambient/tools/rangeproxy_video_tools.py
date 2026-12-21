@@ -81,7 +81,11 @@ class RangeProxyVideoFrameTools:
         # Uploads (mp4) and youtube imports (remuxed to mp4) live here. Non-mp4
         # uploads would need an extension probe; not handled yet.
         key = f"{settings.s3_video_base_key}/{self.video_id}.mp4"
-        return get_s3_client().get_presigned_url(key, expires_in=settings.source_url_ttl)
+        client = get_s3_client()
+        if not client.bucket:
+            raise FileNotFoundError(f"the source file of {self.video_id} is not on this server and no object "
+                                    "storage is configured: import or upload it again")
+        return client.get_presigned_url(key, expires_in=settings.source_url_ttl)
 
     def _source_input(self) -> str:
         """ffmpeg input for this video: the local cached file when present (fast, no
