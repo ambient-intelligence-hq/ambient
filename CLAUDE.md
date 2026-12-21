@@ -92,6 +92,18 @@ over SSE.
   is the read side used at session readiness. At-least-once delivery via consumer
   group PEL + a leader-locked sweeper for stuck rows.
 
+## Where a video's file lives
+
+`VIDEO_FOLDER/<video_id>.<ext>` is a cache, not the source of truth. The file
+record says where the video came from (`r2_key` in object storage, or
+`source_uri` / `source_span` for an import from the Hub or a bucket), and
+`server/sources.py` `ensure_local()` fetches it again on a host that does not
+have it. It is called where work starts (an index job, a session's first run,
+Studio's player), so readers below that keep reading the local file. Hub
+downloads for one video are moved into `VIDEO_FOLDER` (never linked into the
+Hub cache). `VIDEO_CACHE_MAX_GB` caps the folder; only re-fetchable files are
+evicted. Uploads with no bucket have no other copy.
+
 ## Tools and sandbox backends
 
 - **Tools always run in the server process** (`server/sandbox/dispatcher.py`),

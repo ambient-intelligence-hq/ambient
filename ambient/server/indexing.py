@@ -22,6 +22,7 @@ from ambient.index.types import IndexConfig, error_text
 from ambient.server import tables
 from ambient.server.store import Store
 from ambient.server import thumbnails
+from ambient.server import sources
 from ambient.server.video_store import upload_source
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,9 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
         resolve_index_config(collection, rec.get("index_override"))
     box = None
     try:
+        # On another replica, or after a redeploy, the file may not be here: fetch
+        # it from where the record says it is (or fail saying it is gone).
+        await sources.ensure_local(store, video_id)
         use_host = media.local_source(video_id) is not None or settings.sandbox_backend != "e2b"
         token = None
         if not use_host:
@@ -109,6 +113,9 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
         terminal = attempts >= max_attempts
         # Keep the pipeline's stage-prefixed message ("caption: TimeoutError ...") when it set one.
         message = cur.get("index_error") or error_text(exc)
+        if isinstance(exc, sources.SourceMissing):
+            # Trying again will not bring the file back: say so, once.
+            terminal, message = True, f"source: {exc}"
         await store.update_file(video_id, lambda r: {**r, "index_status": "failed" if terminal else "pending",
                                                      "index_error": message[:1000]})
         return None if terminal else "retry"
@@ -626,6 +633,7 @@ class ImportRunner:
                     "video_id": vid, "filename": ref.filename or os.path.basename(local),
                     "mime_type": "video/mp4", "size_bytes": os.path.getsize(local) if os.path.exists(local) else None,
                     "local_path": local, "r2_key": r2_key, "source_type": ref.source_type, "source_uri": ref.uri,
+                    "source_span": list(ref.span) if ref.span else None,
                     "source_status": "ready", "etag": ref.etag, "duration": duration,
                     "collection_id": collection["id"], "metadata": meta, "import_id": import_id,
                     "index_status": "pending", "index_override": override or None, "index_attempts": 0,

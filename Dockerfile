@@ -55,6 +55,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
     SERVER_HOST=0.0.0.0 \
     SERVER_PORT=8080 \
     VIDEO_FOLDER=/data/videos \
+    HF_HOME=/data/hf \
     INDEX_SQLITE_PATH=/data/index/index.sqlite
 
 USER appuser

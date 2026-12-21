@@ -1691,6 +1691,15 @@ class SessionRunner:
         except Exception:  # noqa: BLE001
             rec = None
         if not rec or rec.get("source_type") != "youtube" or rec.get("source_status") == "ready":
+            if rec:
+                # Not on this host (another replica, a redeploy)? Fetch it, unless the
+                # media tools can read it from object storage. If it cannot be fetched
+                # the run goes on: the first tool that needs the video says why.
+                from ambient.server import sources
+                try:
+                    await sources.ensure_local(self.store, self.video_id, whole=False)
+                except sources.SourceMissing as exc:
+                    log.warning("session %s: %s", self.session_id, exc)
             self._source_ready = True
             return
         if on_wait is not None:

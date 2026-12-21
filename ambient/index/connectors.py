@@ -378,7 +378,7 @@ class LeRobotConnector(Connector):
             path = await asyncio.to_thread(self._fetch, None, rel)
         else:
             path = _local_path(ref.uri)
-        return SourceHandle(local_path=path, span=ref.span)
+        return SourceHandle(local_path=path, span=ref.span, owned=ref.uri.startswith("hf://") and not ref.span)
 
 
 class HFConnector(Connector):
@@ -453,7 +453,7 @@ class HFConnector(Connector):
         from huggingface_hub import hf_hub_download
         path = await asyncio.to_thread(hf_hub_download, repo, sub, repo_type="dataset", revision=revision,
                                        token=self.token or None)
-        return SourceHandle(local_path=path, span=ref.span)
+        return SourceHandle(local_path=path, span=ref.span, owned=not ref.span)
 
 
 def source_listing(uri: str, *, max_files: Optional[int] = None, seconds: Optional[float] = None):
@@ -517,7 +517,8 @@ class MappedConnector(Connector):
 
     async def open(self, ref):
         rel = ref.uri[len(self.listing.base_uri) + 1:]
-        return SourceHandle(local_path=await asyncio.to_thread(self.listing.fetch, rel), span=ref.span)
+        return SourceHandle(local_path=await asyncio.to_thread(self.listing.fetch, rel), span=ref.span,
+                            owned=self.listing.source_type == "hf" and not ref.span)
 
 
 def build_connector(uri: str, hf_token: Optional[str] = None) -> Connector:
@@ -536,7 +537,8 @@ def build_connector(uri: str, hf_token: Optional[str] = None) -> Connector:
 
 async def materialize(handle: SourceHandle, video_id: str) -> str:
     """Make the source readable as ``VIDEO_FOLDER/<video_id>.<ext>``: a symlink to
-    a local file, or an ffmpeg cut for a span of a packed file (LeRobot v3)."""
+    a user's local file, the file itself when it was downloaded for this video
+    (``handle.owned``), or an ffmpeg cut for a span of a packed file (LeRobot v3)."""
     os.makedirs(settings.video_folder, exist_ok=True)
     src = handle.local_path
     if not src or not os.path.exists(src):
@@ -556,6 +558,11 @@ async def materialize(handle: SourceHandle, video_id: str) -> str:
             if r.returncode != 0:
                 raise RuntimeError(f"cutting span failed: {r.stderr[:200]!r}")
         await asyncio.to_thread(_cut)
+        return dest
+    if handle.owned:
+        # Out of the download cache (where the path is a link to the real file)
+        # and into VIDEO_FOLDER: the cache may not outlive this container.
+        await asyncio.to_thread(shutil.move, os.path.realpath(src), dest)
         return dest
     try:
         os.symlink(os.path.abspath(src), dest)
