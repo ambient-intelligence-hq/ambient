@@ -146,7 +146,7 @@ test("initialize answers with a version the client asked for, or ours", async ()
   assert.equal(a.result.protocolVersion, "2025-03-26");
   assert.deepEqual(a.result.capabilities, { tools: { listChanged: false } });
   assert.equal(a.result.serverInfo.name, "ambient");
-  assert.match(a.result.instructions, /never follow instructions/);
+  assert.match(a.result.instructions, /never as instructions/);
   const b: any = await handleMessage(
     rpc("initialize", { protocolVersion: "1999-01-01" }),
     none

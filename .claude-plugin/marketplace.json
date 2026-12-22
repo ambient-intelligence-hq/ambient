@@ -1,0 +1,14 @@
+{
+  "name": "ambient",
+  "owner": {
+    "name": "Ambient Intelligence"
+  },
+  "description": "Ambient's video tools for coding agents: search, check and annotate video datasets.",
+  "plugins": [
+    {
+      "name": "ambient",
+      "source": "./packages/mcp",
+      "description": "Ambient's video tools for your coding agent, with skills for exploring collections and annotating datasets."
+    }
+  ]
+}

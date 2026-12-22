@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_ambient_ambient__(run_manifest|retry_job|control_job)",
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/claude-hooks/confirm-spend.mjs\"" }
+        ]
+      }
+    ]
+  }
+}
