@@ -55,6 +55,12 @@ import type {
   IndexRecipe,
   Segmenter,
 } from "@/lib/ambient/index-types";
+import {
+  isMetadataFile,
+  type MetadataSheet,
+  metadataFor,
+  parseMetadata,
+} from "@/lib/ambient/upload-metadata";
 import { type MappingChoice, MappingReview } from "./mapping-review";
 import { cn } from "@/lib/utils";
 import {
@@ -167,6 +173,8 @@ export function NewCollectionPage() {
   const [files, setFiles] = useState<{ file: File; duration: number | null }[]>(
     []
   );
+  // A metadata file picked with the videos: each video's fields, by file name.
+  const [sheet, setSheet] = useState<MetadataSheet | null>(null);
   const [episodes, setEpisodes] = useState("");
   const [cameras, setCameras] = useState<string[] | null>(null);
   const [tasks, setTasks] = useState<string[] | null>(null);
@@ -395,12 +403,16 @@ export function NewCollectionPage() {
                 label: `Uploading ${files[i].file.name}`,
                 total: files.length,
               });
-              await uploadFile(files[i].file, collectionId, (f) =>
-                setBusy({
-                  done: i + f,
-                  label: `Uploading ${files[i].file.name}`,
-                  total: files.length,
-                })
+              await uploadFile(
+                files[i].file,
+                collectionId,
+                (f) =>
+                  setBusy({
+                    done: i + f,
+                    label: `Uploading ${files[i].file.name}`,
+                    total: files.length,
+                  }),
+                metadataFor(sheet, files[i].file.name)
               );
             }
           } else if (source === "youtube") {
@@ -434,6 +446,7 @@ export function NewCollectionPage() {
       options,
       recipe,
       router,
+      sheet,
       source,
       token,
       uri,
@@ -588,7 +601,12 @@ export function NewCollectionPage() {
               </Field>
             ) : null}
             {source === "upload" ? (
-              <UploadPicker files={files} setFiles={setFiles} />
+              <UploadPicker
+                files={files}
+                setFiles={setFiles}
+                setSheet={setSheet}
+                sheet={sheet}
+              />
             ) : null}
 
             {uri ? (
@@ -1001,14 +1019,24 @@ function BucketFields({
 function UploadPicker({
   files,
   setFiles,
+  sheet,
+  setSheet,
 }: {
   files: { file: File; duration: number | null }[];
   setFiles: (f: { file: File; duration: number | null }[]) => void;
+  sheet: MetadataSheet | null;
+  setSheet: (s: MetadataSheet | null) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   const onPick = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
-      const picked = [...(e.target.files ?? [])].filter(
+      const all = [...(e.target.files ?? [])];
+      // A metadata file picked with the videos gives them their fields.
+      const metaFile = all.find((f) => isMetadataFile(f.name));
+      if (metaFile) {
+        setSheet(parseMetadata(metaFile.name, await metaFile.text()));
+      }
+      const picked = all.filter(
         (f) =>
           f.type.startsWith("video/") || /\.(mp4|mov|mkv|webm)$/i.test(f.name)
       );
@@ -1021,12 +1049,15 @@ function UploadPicker({
       setFiles([...files, ...withDur]);
       e.target.value = "";
     },
-    [files, setFiles]
+    [files, setFiles, setSheet]
   );
+  const matched = sheet
+    ? files.filter((f) => metadataFor(sheet, f.file.name)).length
+    : 0;
   return (
     <div className="flex flex-col gap-3">
       <input
-        accept="video/*"
+        accept="video/*,.jsonl,.ndjson,.json,.csv"
         className="hidden"
         multiple
         onChange={onPick}
@@ -1041,6 +1072,51 @@ function UploadPicker({
         <UploadIcon />
         Choose videos
       </Button>
+      <p className="text-muted-foreground text-xs leading-relaxed">
+        To give the videos metadata, pick a <code>.jsonl</code>,{" "}
+        <code>.json</code> or <code>.csv</code> file with them: one record per
+        video, naming it in a <code>file</code> column. Its other fields become
+        the video&apos;s metadata, for filters and search.
+      </p>
+      {sheet ? (
+        <div className="flex items-start gap-3 border border-line bg-panel-raised px-3 py-2 text-[13px]">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate">
+              <span className="font-medium">{sheet.name}</span>
+              {files.length
+                ? ` — fields for ${matched} of ${files.length} videos`
+                : ` — ${sheet.byFile.size} records`}
+            </span>
+            {sheet.fields.length ? (
+              <span className="truncate font-ds-mono text-[11.5px] text-muted-foreground">
+                {sheet.fields.join(", ")}
+              </span>
+            ) : null}
+            {files.length && matched < files.length ? (
+              <span className="text-muted-foreground text-xs">
+                {files.length - matched} video
+                {files.length - matched === 1 ? " has" : "s have"} no record in
+                it and will upload without metadata.
+              </span>
+            ) : null}
+            {sheet.problems.length ? (
+              <span className="text-bad text-xs">
+                {sheet.problems.length} record
+                {sheet.problems.length === 1 ? "" : "s"} could not be read:{" "}
+                {sheet.problems[0]}
+              </span>
+            ) : null}
+          </div>
+          <button
+            aria-label={`Remove ${sheet.name}`}
+            className="rounded-sm p-1 text-muted-foreground hover:bg-wash hover:text-foreground"
+            onClick={() => setSheet(null)}
+            type="button"
+          >
+            <XIcon className="size-3.5" />
+          </button>
+        </div>
+      ) : null}
       {files.length ? (
         <ul className="flex max-h-56 flex-col overflow-y-auto border border-line bg-background text-[13px]">
           {files.map((f, i) => (
