@@ -62,6 +62,14 @@ def _segment_row(s: Any) -> dict[str, Any]:
             "text": (s.caption or "")[:MAX_TEXT], "data": data}
 
 
+async def video_metadata(index: Any, video_id: str) -> dict[str, Any]:
+    """The video's metadata as the index keeps it (written with its segments
+    from the file record): scalar fields, without the source path."""
+    segs = await index.list_segments(video_id, level=2) or await index.list_segments(video_id)
+    meta = dict(segs[0].meta or {}) if segs else {}
+    return {k: v for k, v in meta.items() if k != "path" and _scalar(v)}
+
+
 async def list_layers(index: Any, video_id: str) -> list[dict[str, Any]]:
     """The layers a video has: name, rows, fields and, for the index's own,
     what they are. Index layers first, then stored ones by name."""

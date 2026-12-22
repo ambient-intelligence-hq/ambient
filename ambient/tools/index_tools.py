@@ -130,9 +130,13 @@ async def read_layer(video_id: str, layer: Optional[str] = None, start_time: Opt
     index = get_index()
     if not layer:
         found = await layers.list_layers(index, video_id)
-        if not found:
+        meta = await layers.video_metadata(index, video_id)
+        if not found and not meta:
             return f"{video_id} has no layers yet (it may not be indexed)."
-        lines = [f"Layers on {video_id} (read one with layer=<name>):"]
+        lines = []
+        if meta:
+            lines.append(f"Metadata of {video_id}: " + ", ".join(f"{k}={_fmt(v)}" for k, v in meta.items()))
+        lines.append(f"Layers on {video_id} (read one with layer=<name>):")
         for x in found:
             about = f"  ({x['about']})" if x.get("about") else ""
             fields = ", ".join(x["fields"]) or "text only"

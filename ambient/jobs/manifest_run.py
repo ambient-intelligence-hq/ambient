@@ -39,6 +39,7 @@ from typing import Any, Awaitable, Callable, Optional, Protocol
 from ambient.jobs.executors import ItemError, ItemResult
 from ambient.jobs.manifest import (
     SOURCE,
+    VIDEO,
     CodeStepError,
     Manifest,
     ManifestError,
@@ -155,6 +156,8 @@ class Services:
     video: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
     # (relay_id) -> what that relay reported about itself, or None when it is not connected
     relay: Optional[Callable[[str], Awaitable[Optional[dict[str, Any]]]]] = None
+    # (video_id) -> the video's metadata, read by steps as video.<key>
+    meta: Optional[Callable[[str], Awaitable[dict[str, Any]]]] = None
     # (video_id, layer, note) -> None: a full run could not replace that video's published
     # rows; the note (run, version, why) is put on the rows that stay
     stale: Optional[Callable[[str, str, dict[str, Any]], Awaitable[None]]] = None
@@ -343,7 +346,7 @@ class _VideoRun:
         self.unsettled: dict[str, set[str]] = {}          # step id -> row ids failed or waiting
         self.tally: dict[str, _Tally] = {}
         self.stop: Optional[ModelCallError] = None
-        self.layers = {SOURCE, *(st.id for st in manifest.steps)}
+        self.layers = {SOURCE, VIDEO, *(st.id for st in manifest.steps)}
         self._frames: dict[tuple, list[Any]] = {}
         self._frame_locks: dict[tuple, asyncio.Lock] = {}
         self.on_progress: Optional[Callable[[dict[str, Any]], None]] = None   # a probe following along
@@ -412,7 +415,13 @@ class _VideoRun:
                 rows = video_rows(self.video_id, self.m.source, await self.s.video(self.video_id))
         except FileNotFoundError as exc:
             raise ItemError("missing", f"no such video: {exc}") from None
+        # The video's metadata, as video.<key> on every row (read like a field;
+        # a key the video lacks reads as none and fails a filter on it).
+        meta = await self.s.meta(self.video_id) if self.s.meta is not None else {}
+        video_fields = {f"{VIDEO}.{k}": v for k, v in (meta or {}).items()
+                        if k != "path" and isinstance(v, (str, int, float, bool))}
         for row in rows:
+            row.values.update(video_fields)
             self.rows[row.id] = row
             self.order.append(row.id)
         self.present[SOURCE] = set(self.order)

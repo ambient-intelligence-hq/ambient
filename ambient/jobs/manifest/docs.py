@@ -348,6 +348,21 @@ Fields: {", ".join(f"`source.{f}`" for f in S.WINDOW_SOURCE_FIELDS)} (`index` co
 A video whose length is not known fails with `no_duration` for the last two
 sources.
 
+## The video's metadata: `video.<key>`
+
+Every row, whatever the source, carries its video's metadata as
+`video.<key>`: the fields its dataset gave it, an import mapping's, or a
+metadata file uploaded with it (`describe_dataset` lists the keys). Read them
+like any field, in `read` and in prompts, and filter on them:
+
+```
+read: [source.text, video.task, video.factory_id]
+rows: source where video.worker_id == worker_002
+```
+
+A key a video does not have reads as `(none)` in a prompt, and a filter on it
+does not match that video's rows. `video` is reserved: no step can be named it.
+
 ## What follows from one source per manifest
 
 - A step answers once per row it takes, so rows never multiply or merge inside

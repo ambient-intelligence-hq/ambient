@@ -1608,6 +1608,13 @@ class SessionRunner:
             f"Title: {untrusted.wrap(title, 'title').replace(chr(10), ' ') if title else 'unknown'}\n"
             f"Duration: {duration if duration is not None else 'unknown'} seconds\n"   
         )
+        # The video's metadata (from its dataset, an import mapping or a sheet
+        # uploaded with it), as data: it says what the video is, e.g. its task.
+        meta = {k: v for k, v in ((rec or {}).get("metadata") or {}).items()
+                if k != "path" and isinstance(v, (str, int, float, bool)) and v != ""}
+        if meta:
+            lines = "\n".join(f"{k}: {v}" for k, v in meta.items())
+            seed_text += f"Metadata:\n{untrusted.wrap(lines, 'metadata')}\n"
 
         if self.video_description:
             seed_text += f"\nDescription: {untrusted.wrap(self.video_description, 'description')}\n\n"

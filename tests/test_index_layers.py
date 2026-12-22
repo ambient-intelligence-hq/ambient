@@ -86,6 +86,12 @@ class Tool(Base):
         self.assertIn("- index/segments  2 rows  fields: label, tool, transcript  (the index's segments", out)
         self.assertIn("- task  1 rows  fields: step_count", out)
 
+    async def test_the_listing_starts_with_the_videos_metadata(self):
+        out = await index_tools.read_layer("vid_a")
+        self.assertEqual(out.splitlines()[:2], ["Metadata of vid_a: factory=f1",
+                                                "Layers on vid_a (read one with layer=<name>):"])
+        self.assertNotIn("Metadata of", await index_tools.read_layer("vid_b"))   # none: no line, no error
+
     async def test_with_a_layer_it_reads_moments(self):
         out = await index_tools.read_layer("vid_a@0-30", layer="index/segments")
         self.assertEqual(out.splitlines(), [
@@ -150,6 +156,38 @@ class Manifests(Base):
         rows = source_rows("vid_a", m.source_layer, await services.source("vid_a", m.source_layer))
         self.assertEqual([(r.start, r.end, r.values["source.text"], r.values["source.label"]) for r in rows],
                          [(0.0, 12.0, "picks up the bracket", "pick"), (12.0, 30.0, "tightens two screws", "fasten")])
+
+    async def test_steps_read_and_filter_by_the_videos_metadata(self):
+        from ambient.jobs.manifest import matches
+        from ambient.jobs.manifest_run import _getter, _VideoRun
+
+        def review_by_factory(doc):
+            doc["source"] = {"layer": "index/segments"}
+            first = next(iter(doc["steps"].values()))
+            first["read"] = list(first.get("read") or []) + ["video.factory"]
+            first["rows"] = "source where video.factory == f1"
+        m = load_manifest(self.files(review_by_factory))
+        step = m.steps[0]
+        self.assertIn(("video", "factory"), step.read)
+        services = build_services(None, self.index, None, None)
+        run = _VideoRun(services, m, "vid_a", 1)
+        await run._load_source()
+        rows = [run.rows[r] for r in run.order]
+        self.assertEqual({r.values["video.factory"] for r in rows}, {"f1"})
+        self.assertTrue(all(matches(step.where, _getter(r, step.rows_from, run.layers)) for r in rows))
+        # A video without metadata: its rows have no video.* fields, and the filter
+        # leaves them out instead of failing.
+        other = _VideoRun(services, m, "vid_b", 1)
+        await other._load_source()
+        rows_b = [other.rows[r] for r in other.order]
+        self.assertTrue(rows_b and not any(k.startswith("video.") for r in rows_b for k in r.values))
+        self.assertFalse(any(matches(step.where, _getter(r, step.rows_from, other.layers)) for r in rows_b))
+
+    def test_video_is_reserved(self):
+        def step_named_video(doc):
+            doc["steps"] = {"video": next(iter(doc["steps"].values()))}
+        with self.assertRaises(ManifestError):
+            load_manifest(self.files(step_named_video))
 
     def test_publishing_under_index_is_refused(self):
         def publish_to_index(doc):
