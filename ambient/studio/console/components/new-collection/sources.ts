@@ -95,15 +95,20 @@ export function fileDuration(file: File): Promise<number | null> {
 }
 
 // Uploads one file into a collection through the Studio's streaming upload
-// route, reporting progress (0..1).
+// route, reporting progress (0..1). `metadata` becomes the video's metadata,
+// as an import's fields do (filters, search, the agent's context).
 export function uploadFile(
   file: File,
   collectionId: string,
-  onProgress: (fraction: number) => void
+  onProgress: (fraction: number) => void,
+  metadata?: Record<string, string | number | boolean> | null
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
     form.append("collection_id", collectionId);
+    if (metadata && Object.keys(metadata).length) {
+      form.append("metadata", JSON.stringify(metadata));
+    }
     form.append("file", file, file.name);
     const xhr = new XMLHttpRequest();
     xhr.open(
