@@ -477,6 +477,14 @@ class Store:
             f"WHERE payload_json->>'{key}' = $1 GROUP BY 1", value)
         return {r["s"]: int(r["n"]) for r in rows}
 
+    async def count_segmenter_fallbacks(self, collection_id: str) -> int:
+        """Indexed videos of a collection whose segmenter failed, so they were
+        split into fixed windows instead."""
+        return int(await self._pool.fetchval(
+            "SELECT count(*) FROM files WHERE payload_json->>'collection_id' = $1"
+            " AND payload_json->>'index_status' = 'ready'"
+            " AND coalesce(payload_json->>'index_segmenter_fallback', '') <> ''", collection_id) or 0)
+
     async def delete_file(self, file_id: str) -> Optional[dict[str, Any]]:
         async with self._pool.acquire() as conn:
             async with conn.transaction():
