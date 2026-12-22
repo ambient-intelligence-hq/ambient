@@ -52,6 +52,48 @@ test("CSV: a header row, quoted cells, numbers and booleans kept as such", () =>
   });
 });
 
+test("a CSV saved by Excel, with a byte-order mark, still finds its file column", () => {
+  const sheet = parseMetadata("excel.csv", "﻿filename,site\r\na.mp4,Plant 1\r\n");
+  assert.deepEqual(sheet.problems, []);
+  assert.deepEqual(metadataFor(sheet, "a.mp4"), { site: "Plant 1" });
+  const lines = parseMetadata("m.jsonl", '﻿{"file": "b.mp4", "lab": "B"}');
+  assert.deepEqual(metadataFor(lines, "b.mp4"), { lab: "B" });
+});
+
+test("CSV IDs written with leading zeros stay as written", () => {
+  const sheet = parseMetadata(
+    "ids.csv",
+    "file,worker,episode,zero,half,neg\na.mp4,001,0042,0,0.5,-01\n"
+  );
+  assert.deepEqual(metadataFor(sheet, "a.mp4"), {
+    episode: "0042",
+    half: 0.5,
+    neg: "-01",
+    worker: "001",
+    zero: 0,
+  });
+});
+
+test("two files with one name in different folders: neither record is used", () => {
+  const sheet = parseMetadata(
+    "m.jsonl",
+    [
+      '{"file": "taskA/episode_1.mp4", "task": "A"}',
+      '{"file": "taskB/episode_1.mp4", "task": "B"}',
+      '{"file": "taskC/episode_1.mp4", "task": "C"}',
+      '{"file": "copy/episode_2.mp4", "task": "D"}',
+      '{"file": "episode_2.mp4", "task": "D"}',
+    ].join("\n")
+  );
+  assert.equal(metadataFor(sheet, "episode_1.mp4"), null);
+  assert.deepEqual(sheet.problems, [
+    "taskA/episode_1.mp4 and taskB/episode_1.mp4 are both named episode_1.mp4, with different fields: neither is used",
+  ]);
+  // The same fields under two names is no conflict.
+  assert.deepEqual(metadataFor(sheet, "episode_2.mp4"), { task: "D" });
+  assert.deepEqual(sheet.fields, ["task"]);
+});
+
 test("JSON: an array, or an object keyed by file name", () => {
   const arr = parseMetadata("m.json", '[{"name": "x.mp4", "lab": "A"}]');
   assert.deepEqual(metadataFor(arr, "x.mp4"), { lab: "A" });

@@ -68,12 +68,12 @@ function csvRows(text: string): string[][] {
   let row: string[] = [];
   let cell = "";
   let quoted = false;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
     if (quoted) {
       if (c === '"' && text[i + 1] === '"') {
         cell += '"';
-        i++;
+        i += 1;
       } else if (c === '"') {
         quoted = false;
       } else {
@@ -86,7 +86,7 @@ function csvRows(text: string): string[][] {
       cell = "";
     } else if (c === "\n" || c === "\r") {
       if (c === "\r" && text[i + 1] === "\n") {
-        i++;
+        i += 1;
       }
       row.push(cell);
       rows.push(row);
@@ -103,10 +103,12 @@ function csvRows(text: string): string[][] {
   return rows.filter((r) => r.some((c) => c.trim()));
 }
 
-// A CSV cell that is a plain number or true/false is kept as one.
+// A CSV cell that is a plain number or true/false is kept as one. A number
+// written with leading zeros ("001", "0042") is an ID: it stays text, as
+// written, so different IDs don't collapse into the same number.
 function csvValue(s: string): MetadataValue {
   const t = s.trim();
-  if (/^-?\d+(\.\d+)?$/.test(t) && t.length < 16) {
+  if (/^-?\d+(\.\d+)?$/.test(t) && t.length < 16 && !/^-?0\d/.test(t)) {
     return Number(t);
   }
   if (/^(true|false)$/i.test(t)) {
@@ -171,7 +173,12 @@ export function parseMetadata(name: string, text: string): MetadataSheet {
   const problems: string[] = [];
   const byFile = new Map<string, VideoMetadata>();
   const fields: string[] = [];
-  for (const rec of records(name, text, problems)) {
+  // Where each file name came from, to tell two folders' same-named files apart.
+  const seen = new Map<string, { key: string; meta: string }>();
+  const ambiguous = new Set<string>();
+  // Excel and other Windows tools start UTF-8 files with a byte-order mark,
+  // which would otherwise become part of the first column's name.
+  for (const rec of records(name, text.replace(/^﻿/, ""), problems)) {
     const key = keyOf(rec);
     if (!key) {
       problems.push(
@@ -180,7 +187,26 @@ export function parseMetadata(name: string, text: string): MetadataSheet {
       continue;
     }
     const meta = clean(rec, key);
-    byFile.set(baseName(key), meta);
+    const base = baseName(key);
+    const sig = JSON.stringify(meta);
+    const before = seen.get(base);
+    if (before && before.meta !== sig) {
+      // An uploaded file carries only its name, not its folder, so there is no
+      // telling which record is meant: use neither, and say so.
+      if (!ambiguous.has(base)) {
+        problems.push(
+          `${before.key} and ${key} are both named ${base}, with different fields: neither is used`
+        );
+      }
+      ambiguous.add(base);
+      byFile.delete(base);
+      continue;
+    }
+    seen.set(base, { key, meta: sig });
+    if (ambiguous.has(base)) {
+      continue;
+    }
+    byFile.set(base, meta);
     for (const f of Object.keys(meta)) {
       if (!fields.includes(f)) {
         fields.push(f);
