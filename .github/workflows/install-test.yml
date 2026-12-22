@@ -108,9 +108,12 @@ jobs:
           test "$(e TABLES_FOLDER)" = "/data/tables"
           test "$(e HF_HOME)" = "/data/hf"
           test "$(e MEMBER_KEY_SECRET | wc -c)" -gt 32
+          # Bound to this machine only, so an agent's token sees private collections.
+          test "$(docker compose exec -T studio printenv MCP_ADMIN_SEES_PRIVATE)" = "1"
 
-      # A stand-in `claude` records what it is asked, so this proves the Studio
-      # makes a token for an open install and the right server gets added.
+      # The installer only prints this command. A stand-in `claude` records what
+      # it is asked, so this proves the Studio makes a token for an open install
+      # and the right server gets added.
       - name: Check connecting Claude Code
         run: |
           mkdir -p /tmp/fakebin

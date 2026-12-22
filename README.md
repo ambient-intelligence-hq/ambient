@@ -41,11 +41,10 @@ curl -fsSL https://goambient.ai/install.sh | bash
 It asks no questions. The first install takes a few minutes:
 
 1. Your browser opens OpenRouter to approve a new key, with a $5 spending limit you can change there. That one key runs the agent, video captions and search.
-2. Three short sample clips are indexed into their own collection, so you can see search work right away (a cent or two on your key).
-3. If [Claude Code](https://claude.com/claude-code) is installed, it gets Ambient's tools (`claude mcp remove ambient` undoes it).
-4. The Studio opens on the sample.
+2. Three short sample clips are indexed into their own collection, so you can see search work right away (a cent or two on your key). Skip it with `--no-sample` (after `bash -s --`).
+3. The Studio opens on the sample.
 
-Skip the extras with `--no-sample` or `--no-claude` (after `bash -s --`). Later, `ambientctl login` connects a new key and `ambientctl connect-claude` adds Claude Code.
+To give [Claude Code](https://claude.com/claude-code) Ambient's tools, run `ambientctl connect-claude`: it makes a token and adds an `ambient` MCP server (`claude mcp remove ambient` undoes it). On an install only your machine can reach, the agent sees your private collections too. For other agents, the Studio's Connect page has the token and the snippet. `ambientctl login` connects a new model key at any time.
 
 **Another provider.** Set the endpoint, model and key before installing, for example DeepSeek V4.1 Flash on [Together](https://www.together.ai):
 
@@ -54,7 +53,7 @@ curl -fsSL https://goambient.ai/install.sh | AMBIENT_LLM_BASE_URL=https://api.to
   AMBIENT_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017 AMBIENT_LLM_KEY=<your-key> bash
 ```
 
-Search embeddings default to `google/gemini-embedding-2` on the same endpoint, which only OpenRouter serves. With another provider, point them at one that has it: `ambientctl config set EMBEDDING_BASE_URL https://openrouter.ai/api/v1` and `ambientctl config set EMBEDDING_API_KEY <openrouter-key>`.
+Search embeddings default to `google/gemini-embedding-2` on the same endpoint, which only OpenRouter serves. With another provider the installer says so and skips the sample; point them at one that has it: `ambientctl config set EMBEDDING_BASE_URL https://openrouter.ai/api/v1` and `ambientctl config set EMBEDDING_API_KEY <openrouter-key>`.
 
 **Or let your coding agent do it.** Paste this into Claude Code, Codex, Cursor, or any agent that can run commands. It checks Docker, asks for your model and API key, and waits for your OK before installing:
 

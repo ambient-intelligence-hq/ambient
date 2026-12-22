@@ -8,8 +8,8 @@
 # plugin on Linux). It asks nothing: it writes ~/.ambient/{docker-compose.yml,
 # .env,bin/ambientctl}, pulls the images, opens OpenRouter in your browser to
 # connect a key (one key runs the agent, captions and search), starts the stack,
-# indexes a three-clip sample, connects Claude Code if you have it, and opens
-# the Studio.
+# indexes a three-clip sample (first install only), and opens the Studio. It
+# ends with the one command that connects Claude Code.
 #
 # Re-running it is safe: it keeps your generated secrets and settings, refreshes
 # docker-compose.yml + ambientctl, pulls newer images, and restarts.
@@ -19,13 +19,12 @@
 #
 # Options:
 #   -y, --yes          accept defaults; don't prompt or open anything (key from
-#                      AMBIENT_LLM_KEY; no sample, no Claude Code unless asked)
+#                      AMBIENT_LLM_KEY; no sample unless asked)
 #   --dir DIR          install directory (default: ~/.ambient)
 #   --version TAG      image tag (default: latest)
 #   --no-start         write the config only; don't pull or start anything
 #   --no-open          don't open the browser at the end
 #   --no-sample        don't index the sample clips
-#   --no-claude        don't connect Claude Code
 #   -h, --help         show this help
 #
 # Environment (all optional):
@@ -36,8 +35,11 @@
 #   AMBIENT_MODEL          model for planning, answering and watching clips
 #                          (must accept video; default below)
 #   AMBIENT_VIDEO_MODEL    separate model for watching clips (default: AMBIENT_MODEL)
-#   AMBIENT_SAMPLE=0       same as --no-sample; AMBIENT_SAMPLE=1 indexes it even with --yes
-#   AMBIENT_CONNECT_CLAUDE=0   same as --no-claude; =1 connects it even with --yes
+#   AMBIENT_SAMPLE=0       same as --no-sample; AMBIENT_SAMPLE=1 indexes it even with
+#                          --yes, or when re-running on an existing install
+#   AMBIENT_EMBEDDINGS=llm on an install from before the installer set up search
+#                          embeddings: switch them to the LLM endpoint and key
+#                          (videos indexed before need indexing again)
 #   AMBIENT_BIND           address the ports bind to (default: 127.0.0.1 — this
 #                          machine only; use 0.0.0.0 on a server behind a proxy)
 #   AMBIENT_STUDIO_PORT    Studio port (default: 3000)
@@ -73,9 +75,9 @@ usage() {
     sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'
   else  # piped (`curl | bash -s -- --help`): no file to read the header from
     say "usage: install.sh [--yes] [--dir DIR] [--version TAG] [--no-start] [--no-open]"
-    say "                  [--no-sample] [--no-claude]"
+    say "                  [--no-sample]"
     say "env:   AMBIENT_LLM_KEY AMBIENT_KEY_LIMIT_USD AMBIENT_LLM_BASE_URL AMBIENT_MODEL"
-    say "       AMBIENT_VIDEO_MODEL AMBIENT_SAMPLE AMBIENT_CONNECT_CLAUDE"
+    say "       AMBIENT_VIDEO_MODEL AMBIENT_SAMPLE AMBIENT_EMBEDDINGS"
     say "       AMBIENT_BIND AMBIENT_STUDIO_PORT AMBIENT_ENGINE_PORT AMBIENT_PROJECT"
   fi
 }
@@ -163,8 +165,12 @@ open_url() {
 }
 
 # ------------------------------------------------------------- templates ----
+# write_compose FILE EMBEDDINGS — EMBEDDINGS=0 leaves the engine's embedding
+# settings out (an install from before the installer set them: see main).
 write_compose() {
-  cat >"$1" <<'COMPOSE'
+  local target="$1" embeddings="${2:-1}" tmp
+  tmp="$(mktemp "$(dirname "$1")/.compose.XXXXXX")"
+  cat >"$tmp" <<'COMPOSE'
 # Ambient — written by install.sh. Settings live in .env (see `ambientctl config`);
 # re-running the installer regenerates this file, so don't edit it by hand.
 
@@ -219,6 +225,7 @@ services:
       LLM_API_KEY: ${LLM_API_KEY}
       AGENT_MODEL: ${AGENT_MODEL}
       LLM_MODEL: ${LLM_MODEL}
+      # embeddings>
       # Search embeddings: the same endpoint and key as the LLM unless set apart
       # (EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL in .env). The
       # default model is served by OpenRouter.
@@ -226,6 +233,7 @@ services:
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-${LLM_BASE_URL}}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-${LLM_API_KEY}}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-google/gemini-embedding-2}
+      # <embeddings
       # Lets each Studio user run model calls on their own key (the MCP relay).
       MEMBER_KEY_SECRET: ${MEMBER_KEY_SECRET}
       # Media runs on this machine with ffmpeg (no cloud sandbox, no S3).
@@ -261,6 +269,9 @@ services:
       ENGINE_URL: http://engine:8080
       ENGINE_API_KEY: ${ENGINE_API_KEY}
       MEMBER_KEY_SECRET: ${MEMBER_KEY_SECRET}
+      # 1 = an agent connected with a token (MCP) sees private collections too.
+      # Set on an install only this machine can reach, where every token is yours.
+      MCP_ADMIN_SEES_PRIVATE: ${MCP_ADMIN_SEES_PRIVATE:-}
     ports:
       - "${AMBIENT_BIND}:${AMBIENT_STUDIO_PORT}:3000"
     healthcheck:
@@ -275,6 +286,12 @@ volumes:
   redis:
   videos:
 COMPOSE
+  if [ "$embeddings" = 1 ]; then
+    grep -vE '^ *# (embeddings>|<embeddings)$' "$tmp" >"$target"
+  else
+    sed '/# embeddings>$/,/# <embeddings$/d' "$tmp" >"$target"
+  fi
+  rm -f "$tmp"
 }
 
 write_ambientctl() {
@@ -377,7 +394,10 @@ JS
   echo "Opening OpenRouter to connect a key (limit \$${limit}, you can change it there)." >&2
   echo "If no browser opens, go to:" >&2
   echo "  $link" >&2
-  ( sleep 2; open_url "$link" ) &
+  # Its output goes nowhere: this runs inside $(...), which would otherwise wait
+  # for it, and on some desktops opening a browser does not return until the
+  # browser is closed.
+  ( sleep 2; open_url "$link" ) >/dev/null 2>&1 &
   docker run --rm -p "127.0.0.1:${port}:${port}" -e PORT="$port" -e STATE="$state" -e VERIFIER="$verifier" \
     -e WAIT_S="$wait_s" --entrypoint node "$image" -e "$js"
 }
@@ -486,6 +506,7 @@ print('started', col['id'])
   connect-claude)
     # Adds this install's MCP endpoint to Claude Code (user scope, so it works
     # in every folder), with a token made for it. Studio must be open access.
+    # The installer never runs this: it prints the command for you to run.
     command -v claude >/dev/null 2>&1 || { echo "Claude Code (the 'claude' command) is not installed." >&2; exit 1; }
     if claude mcp get ambient >/dev/null 2>&1; then
       echo "Claude Code already has an MCP server named 'ambient'; left as it is (claude mcp remove ambient, then run this again, to replace it)."
@@ -552,7 +573,7 @@ CTL
 # ------------------------------------------------------------------ main ----
 main() {
   local assume_yes=0 no_start=0 no_open=0
-  local sample="${AMBIENT_SAMPLE:-}" connect_claude="${AMBIENT_CONNECT_CLAUDE:-}"
+  local sample="${AMBIENT_SAMPLE:-}"
   local dir="${AMBIENT_DIR:-$HOME/.ambient}"
   local version="${AMBIENT_VERSION:-}"
 
@@ -564,18 +585,12 @@ main() {
       --no-start) no_start=1 ;;
       --no-open) no_open=1 ;;
       --no-sample) sample=0 ;;
-      --no-claude) connect_claude=0 ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
   done
   [ "$assume_yes" = 1 ] && HAVE_TTY=0
-  # The sample costs a cent or two and connecting Claude Code changes its
-  # settings: both happen by default for a person at a terminal, and only when
-  # asked for in a --yes run.
-  sample="${sample:-$HAVE_TTY}"
-  connect_claude="${connect_claude:-$HAVE_TTY}"
 
   say "${BOLD}Ambient${RESET} — video-understanding agent (engine + Studio)"
 
@@ -595,6 +610,12 @@ main() {
   dir="$(cd "$dir" && pwd)"
   local env_file="$dir/.env"
   local existing=0; [ -f "$env_file" ] && existing=1
+  # The sample costs a cent or two on your key: by default only for a person at
+  # a terminal, on a first install (a re-run must not bring back a sample you
+  # removed, or pay for it again). AMBIENT_SAMPLE=1 asks for it anyway.
+  if [ -z "$sample" ]; then
+    sample=0; [ "$HAVE_TTY" = 1 ] && [ "$existing" = 0 ] && sample=1
+  fi
 
   # -- configuration ---------------------------------------------------------
   # Keep everything from a previous install (secrets above all: a new database
@@ -623,6 +644,24 @@ main() {
   emb_base="$(env_get "$env_file" EMBEDDING_BASE_URL)"
   emb_key="$(env_get "$env_file" EMBEDDING_API_KEY)"
   emb_model="$(env_get "$env_file" EMBEDDING_MODEL)"
+  # Who sets the engine's embedding settings: "llm" = this installer (the LLM
+  # endpoint and key), "own" = left alone. An install from before the installer
+  # set them keeps what it had: its videos are embedded with that model, and
+  # another model's vectors do not match them. AMBIENT_EMBEDDINGS=llm switches.
+  local embeddings
+  embeddings="${AMBIENT_EMBEDDINGS:-$(env_get "$env_file" AMBIENT_EMBEDDINGS)}"
+  if [ -z "$embeddings" ]; then
+    embeddings=llm; [ "$existing" = 1 ] && embeddings=own
+  fi
+  case "$embeddings" in llm|own) ;; *) die "AMBIENT_EMBEDDINGS must be llm or own (got: $embeddings)" ;; esac
+  # An agent's token sees private collections too, by default where only this
+  # machine reaches the install. A value already in .env (even empty) is kept.
+  local mcp_private
+  if grep -qE '^MCP_ADMIN_SEES_PRIVATE=' "$env_file" 2>/dev/null; then
+    mcp_private="$(env_get "$env_file" MCP_ADMIN_SEES_PRIVATE)"
+  else
+    mcp_private=""; [ "$bind" = "127.0.0.1" ] && mcp_private=1
+  fi
 
   # -- ports -----------------------------------------------------------------
   # Checked before any prompt, so nothing typed is wasted. A port you asked for
@@ -652,11 +691,28 @@ main() {
   # (AMBIENT_VIDEO_MODEL, or LLM_MODEL kept from an existing .env).
   video_model="${video_model:-$model}"
   ok "LLM: $base_url · agent $model · video $video_model · key $([ -n "$llm_key" ] && echo set || echo "to connect")"
+  # Search embeddings default to a model only OpenRouter serves. On another
+  # endpoint they need their own settings; until then indexing fails at its
+  # last step, so say so now and don't index a sample that cannot finish.
+  local embed_note=""
+  if [ "$embeddings" = own ]; then
+    embed_note="Search embeddings are left as this install had them. To run them on your LLM key, re-run with AMBIENT_EMBEDDINGS=llm (videos indexed before then need indexing again)."
+  else
+    case "${emb_base:-$base_url}" in
+      https://openrouter.ai/*) ;;
+      *) embed_note="Search needs an embedding model, and ${emb_base:-$base_url} does not serve the default (google/gemini-embedding-2). Point it at OpenRouter:
+       ambientctl config set EMBEDDING_BASE_URL https://openrouter.ai/api/v1
+       ambientctl config set EMBEDDING_API_KEY <openrouter-key>
+     or set EMBEDDING_MODEL to one your endpoint has. Until then videos fail to index."
+         sample=0 ;;
+    esac
+  fi
+  if [ -n "$embed_note" ]; then warn "$embed_note"; fi
 
 
   # -- files -----------------------------------------------------------------
   step "Writing $dir"
-  write_compose "$dir/docker-compose.yml"
+  write_compose "$dir/docker-compose.yml" "$([ "$embeddings" = llm ] && echo 1 || echo 0)"
   ok "docker-compose.yml"
 
   local tmp_env
@@ -681,8 +737,10 @@ LLM_API_KEY=$llm_key
 AGENT_MODEL=$model
 LLM_MODEL=$video_model
 
-# Search embeddings. Empty = the LLM endpoint and key above, with
-# google/gemini-embedding-2 (served by OpenRouter).
+# Search embeddings. llm = set here: empty values below mean the LLM endpoint
+# and key above, with google/gemini-embedding-2 (served by OpenRouter).
+# own = the installer leaves them alone (an install from before it set them).
+AMBIENT_EMBEDDINGS=$embeddings
 EMBEDDING_BASE_URL=$emb_base
 EMBEDDING_API_KEY=$emb_key
 EMBEDDING_MODEL=$emb_model
@@ -696,6 +754,9 @@ POSTGRES_PASSWORD=$pg_pass
 ENGINE_API_KEY=$engine_key
 AUTH_SECRET=$auth_secret
 MEMBER_KEY_SECRET=$member_secret
+
+# 1 = an agent connected with a token (MCP) also sees your private collections.
+MCP_ADMIN_SEES_PRIVATE=$mcp_private
 ENV
   mv "$tmp_env" "$env_file"
   ok ".env (private: only you can read it)"
@@ -779,10 +840,6 @@ ENV
       warn "The sample did not start: $out"
     fi
   fi
-  if [ "$connect_claude" = 1 ] && [ "$bind" != "0.0.0.0" ] && command -v claude >/dev/null 2>&1; then
-    step "Connecting Claude Code"
-    if out="$(AMBIENT_DIR="$dir" "$ctl" connect-claude 2>&1)"; then ok "$out"; else warn "$out"; fi
-  fi
 
   say ""
   say "${GREEN}${BOLD}Ambient is running.${RESET}"
@@ -797,6 +854,15 @@ ENV
     say "       $ctl_hint login          (OpenRouter, in your browser)"
     say "       $ctl_hint config set LLM_API_KEY <your-key>"
   fi
+  if [ -n "$embed_note" ]; then
+    say ""
+    warn "$embed_note"
+  fi
+  # Connecting a coding agent is yours to do: it changes that agent's settings.
+  say ""
+  say "  Connect Claude Code (makes a token and adds the 'ambient' tools):"
+  say "       $ctl_hint connect-claude"
+  say "  Other agents: the Studio's Connect page has the token and the snippet ($studio_url/connect)"
   say ""
   say "  Manage:  $ctl_hint status | logs | stop | start | update | config | login | uninstall"
   if [ "$ctl_hint" != "ambientctl" ]; then
