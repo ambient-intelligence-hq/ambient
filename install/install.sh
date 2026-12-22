@@ -2,32 +2,42 @@
 #
 # Ambient installer — a video-understanding agent (engine + Studio) on Docker.
 #
-#   curl -fsSL https://ambient-intelligence-hq.github.io/ambient/install.sh | bash
+#   curl -fsSL https://goambient.ai/install.sh | bash
 #
 # Needs only Docker (Docker Desktop on macOS/Windows, Docker Engine + the compose
-# plugin on Linux). Writes ~/.ambient/{docker-compose.yml,.env,bin/ambientctl},
-# pulls the images, starts the stack, and opens the Studio.
+# plugin on Linux). It asks nothing: it writes ~/.ambient/{docker-compose.yml,
+# .env,bin/ambientctl}, pulls the images, opens OpenRouter in your browser to
+# connect a key (one key runs the agent, captions and search), starts the stack,
+# indexes a three-clip sample, connects Claude Code if you have it, and opens
+# the Studio.
 #
 # Re-running it is safe: it keeps your generated secrets and settings, refreshes
 # docker-compose.yml + ambientctl, pulls newer images, and restarts.
 #
 # Non-interactive:
-#   curl -fsSL https://ambient-intelligence-hq.github.io/ambient/install.sh | AMBIENT_LLM_KEY=sk-or-... bash -s -- --yes
+#   curl -fsSL https://goambient.ai/install.sh | AMBIENT_LLM_KEY=sk-or-... bash -s -- --yes
 #
 # Options:
-#   -y, --yes          accept defaults; don't prompt (key from AMBIENT_LLM_KEY)
+#   -y, --yes          accept defaults; don't prompt or open anything (key from
+#                      AMBIENT_LLM_KEY; no sample, no Claude Code unless asked)
 #   --dir DIR          install directory (default: ~/.ambient)
 #   --version TAG      image tag (default: latest)
 #   --no-start         write the config only; don't pull or start anything
 #   --no-open          don't open the browser at the end
+#   --no-sample        don't index the sample clips
+#   --no-claude        don't connect Claude Code
 #   -h, --help         show this help
 #
 # Environment (all optional):
-#   AMBIENT_LLM_KEY        LLM API key (OpenRouter by default)
+#   AMBIENT_LLM_KEY        LLM API key; without one (OpenRouter only) the browser
+#                          sign-in makes one, else you are asked to paste one
+#   AMBIENT_KEY_LIMIT_USD  spending limit suggested for that new key (default 5)
 #   AMBIENT_LLM_BASE_URL   OpenAI-compatible base URL (default: OpenRouter)
 #   AMBIENT_MODEL          model for planning, answering and watching clips
 #                          (must accept video; default below)
 #   AMBIENT_VIDEO_MODEL    separate model for watching clips (default: AMBIENT_MODEL)
+#   AMBIENT_SAMPLE=0       same as --no-sample; AMBIENT_SAMPLE=1 indexes it even with --yes
+#   AMBIENT_CONNECT_CLAUDE=0   same as --no-claude; =1 connects it even with --yes
 #   AMBIENT_BIND           address the ports bind to (default: 127.0.0.1 — this
 #                          machine only; use 0.0.0.0 on a server behind a proxy)
 #   AMBIENT_STUDIO_PORT    Studio port (default: 3000)
@@ -63,7 +73,9 @@ usage() {
     sed -n '2,/^set -euo/p' "$0" | sed -e '/^set -euo/d' -e 's/^# \{0,1\}//'
   else  # piped (`curl | bash -s -- --help`): no file to read the header from
     say "usage: install.sh [--yes] [--dir DIR] [--version TAG] [--no-start] [--no-open]"
-    say "env:   AMBIENT_LLM_KEY AMBIENT_LLM_BASE_URL AMBIENT_MODEL AMBIENT_VIDEO_MODEL"
+    say "                  [--no-sample] [--no-claude]"
+    say "env:   AMBIENT_LLM_KEY AMBIENT_KEY_LIMIT_USD AMBIENT_LLM_BASE_URL AMBIENT_MODEL"
+    say "       AMBIENT_VIDEO_MODEL AMBIENT_SAMPLE AMBIENT_CONNECT_CLAUDE"
     say "       AMBIENT_BIND AMBIENT_STUDIO_PORT AMBIENT_ENGINE_PORT AMBIENT_PROJECT"
   fi
 }
@@ -207,9 +219,22 @@ services:
       LLM_API_KEY: ${LLM_API_KEY}
       AGENT_MODEL: ${AGENT_MODEL}
       LLM_MODEL: ${LLM_MODEL}
+      # Search embeddings: the same endpoint and key as the LLM unless set apart
+      # (EMBEDDING_BASE_URL / EMBEDDING_API_KEY / EMBEDDING_MODEL in .env). The
+      # default model is served by OpenRouter.
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-${LLM_BASE_URL}}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-${LLM_API_KEY}}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-google/gemini-embedding-2}
+      # Lets each Studio user run model calls on their own key (the MCP relay).
+      MEMBER_KEY_SECRET: ${MEMBER_KEY_SECRET}
       # Media runs on this machine with ffmpeg (no cloud sandbox, no S3).
       SANDBOX_BACKEND: inprocess
+      # Everything the engine keeps lives on the volume, so an update or a
+      # restart loses nothing: videos, dataset downloads, built tables.
       VIDEO_FOLDER: /data/videos
+      HF_HOME: /data/hf
+      TABLES_FOLDER: /data/tables
       YOUTUBE_IMPORT_ENABLED: "true"
       ENABLE_BASH_TOOL: ${ENABLE_BASH_TOOL}
     volumes:
@@ -235,6 +260,7 @@ services:
       AUTH_SECRET: ${AUTH_SECRET}
       ENGINE_URL: http://engine:8080
       ENGINE_API_KEY: ${ENGINE_API_KEY}
+      MEMBER_KEY_SECRET: ${MEMBER_KEY_SECRET}
     ports:
       - "${AMBIENT_BIND}:${AMBIENT_STUDIO_PORT}:3000"
     healthcheck:
@@ -292,6 +318,77 @@ urls() {
 
 redact() { case "$1" in *KEY*|*SECRET*|*PASSWORD*) local v="$2"; [ -n "$v" ] && echo "${v:0:6}…" || echo "(not set)";; *) echo "$2";; esac; }
 
+open_url() {
+  if command -v open >/dev/null 2>&1; then open "$1" >/dev/null 2>&1 || true
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+port_busy() { (: </dev/tcp/127.0.0.1/"$1") >/dev/null 2>&1; }
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# OpenRouter sign-in (their OAuth PKCE flow): your browser approves a new key
+# on your OpenRouter account and sends a one-time code to a page on this
+# machine, which trades it for the key. That page runs in the Studio image (it
+# has Node), so nothing needs installing. Prints the key on stdout.
+openrouter_key() {
+  local limit="$1" wait_s="${2:-300}" port verifier challenge state link image
+  command -v openssl >/dev/null 2>&1 || { echo "ambientctl: openssl is needed for the sign-in" >&2; return 1; }
+  port=53682
+  while port_busy "$port"; do port=$((port + 1)); done
+  verifier="$(openssl rand 32 | b64url)"
+  challenge="$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | b64url)"
+  state="$(openssl rand 12 | b64url)"
+  link="https://openrouter.ai/auth?callback_url=http%3A%2F%2Flocalhost%3A${port}%2Fcallback%2F${state}"
+  link="${link}&code_challenge=${challenge}&code_challenge_method=S256&key_label=Ambient&expiration=30-days"
+  [ "$limit" != "0" ] && link="${link}&limit=${limit}"
+  image="$(env_get AMBIENT_STUDIO_IMAGE):$(env_get AMBIENT_VERSION)"
+  read -r -d '' js <<'JS' || true
+const http = require("node:http");
+const { PORT, STATE, VERIFIER, WAIT_S } = process.env;
+const page = (title, text) =>
+  "<!doctype html><title>Ambient</title><body style='font:16px system-ui;margin:4rem;max-width:36rem'>" +
+  `<h1>${title}</h1><p>${text}</p></body>`;
+setTimeout(() => { console.error("no approval came back in time"); process.exit(2); }, Number(WAIT_S) * 1000);
+http.createServer(async (req, res) => {
+  const u = new URL(req.url || "/", "http://localhost");
+  if (u.pathname !== `/callback/${STATE}`) { res.writeHead(404).end(); return; }
+  const code = u.searchParams.get("code");
+  if (!code) { res.writeHead(400, { "content-type": "text/html" }).end(page("Not connected", "No code came back from OpenRouter.")); return; }
+  try {
+    const r = await fetch("https://openrouter.ai/api/v1/auth/keys", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code, code_verifier: VERIFIER, code_challenge_method: "S256" }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || typeof body.key !== "string") throw new Error(`OpenRouter did not give a key (HTTP ${r.status})`);
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      .end(page("Ambient is connected", "Your OpenRouter key is saved in your Ambient install. You can close this tab."));
+    process.stdout.write(body.key + "\n");
+    setTimeout(() => process.exit(0), 300);
+  } catch (e) {
+    res.writeHead(502, { "content-type": "text/html" }).end(page("Not connected", String(e.message)));
+    console.error(e.message);
+    setTimeout(() => process.exit(1), 300);
+  }
+}).listen(Number(PORT), "0.0.0.0");
+JS
+  echo "Opening OpenRouter to connect a key (limit \$${limit}, you can change it there)." >&2
+  echo "If no browser opens, go to:" >&2
+  echo "  $link" >&2
+  ( sleep 2; open_url "$link" ) &
+  docker run --rm -p "127.0.0.1:${port}:${port}" -e PORT="$port" -e STATE="$state" -e VERIFIER="$verifier" \
+    -e WAIT_S="$wait_s" --entrypoint node "$image" -e "$js"
+}
+
+# Run Python in the engine container (it has the API key and reaches the API on
+# localhost), so the host needs neither jq nor Python.
+engine_py() { dc exec -T engine python -c "$1"; }
+
+SAMPLE_NAME="Sample: robot pick and place"
+SAMPLE_URI="hf://datasets/lerobot/svla_so101_pickplace"
+
 cmd="${1:-help}"; shift || true
 case "$cmd" in
   status)
@@ -330,8 +427,80 @@ case "$cmd" in
         env_set "$1" "$2"
         echo "Updated $1. Applying…"
         dc up -d --wait ;;
-      *) echo "usage: ambientctl config [show | get KEY | set KEY VALUE]" >&2; exit 2 ;;
+      put)  # set without restarting anything (the installer uses it before the first start)
+        [ $# -eq 2 ] || { echo "usage: ambientctl config put KEY VALUE" >&2; exit 2; }
+        env_set "$1" "$2" ;;
+      *) echo "usage: ambientctl config [show | get KEY | set KEY VALUE | put KEY VALUE]" >&2; exit 2 ;;
     esac ;;
+  login)
+    # A new OpenRouter key from your browser, saved as LLM_API_KEY (which also
+    # runs search embeddings unless EMBEDDING_API_KEY is set apart).
+    apply=1; limit="${AMBIENT_KEY_LIMIT_USD:-5}"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --limit) shift; limit="${1:?--limit needs dollars (0 = none)}" ;;
+        --no-restart) apply=0 ;;
+        *) echo "usage: ambientctl login [--limit USD] [--no-restart]" >&2; exit 2 ;;
+      esac
+      shift
+    done
+    case "$(env_get LLM_BASE_URL)" in
+      https://openrouter.ai/*) ;;
+      *) echo "Sign-in works with OpenRouter only. For $(env_get LLM_BASE_URL), run: ambientctl config set LLM_API_KEY <key>" >&2; exit 1 ;;
+    esac
+    key="$(openrouter_key "$limit")" || { echo "Not connected. Try again, or paste a key: ambientctl config set LLM_API_KEY <key>" >&2; exit 1; }
+    key="$(printf '%s' "$key" | tr -d '\r\n')"
+    [ -n "$key" ] || { echo "Not connected: OpenRouter sent no key." >&2; exit 1; }
+    env_set LLM_API_KEY "$key"
+    echo "Connected: an OpenRouter key (…${key: -4}) is saved in $ENV_FILE."
+    if [ "$apply" = 1 ] && [ -n "$(dc ps -q 2>/dev/null)" ]; then dc up -d --wait >/dev/null; echo "Applied."; fi ;;
+  sample)
+    # Three short clips from a public robot dataset (Apache-2.0), indexed into
+    # their own collection: proof that indexing, captions and search work.
+    [ -n "$(env_get LLM_API_KEY)" ] || { echo "No LLM key yet: run 'ambientctl login' first." >&2; exit 1; }
+    out="$(engine_py "
+import json, os, urllib.request, urllib.error
+base, key = 'http://127.0.0.1:8080/v1', os.environ['API_KEY']
+def call(method, path, body=None):
+    req = urllib.request.Request(base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={'x-api-key': key, 'content-type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f'error: {method} {path}: HTTP {e.code}: {e.read().decode()[:300]}')
+name = '''$SAMPLE_NAME'''
+found = [c for c in call('GET', '/collections')['data'] if c.get('name') == name]
+if found and found[0]['counts']['files']:
+    print('exists', found[0]['id']); raise SystemExit
+col = found[0] if found else call('POST', '/collections', {'name': name, 'visibility': 'public',
+      'description': 'Three short clips of a robot arm picking and placing objects (lerobot/svla_so101_pickplace, Apache-2.0), added by the installer to show indexing and search working.',
+      'licence': 'Apache-2.0', 'source_url': 'https://huggingface.co/datasets/lerobot/svla_so101_pickplace'})
+call('POST', '/imports', {'uri': '''$SAMPLE_URI''', 'collection_id': col['id'], 'limit': 3})
+print('started', col['id'])
+")" || { echo "$out" >&2; exit 1; }
+    set -- $out
+    url="http://localhost:$(env_get AMBIENT_STUDIO_PORT)/library/$2"
+    if [ "$1" = exists ]; then echo "The sample is already there: $url"
+    else echo "Indexing three sample clips (about a minute, a cent or two on your key): $url"; fi ;;
+  connect-claude)
+    # Adds this install's MCP endpoint to Claude Code (user scope, so it works
+    # in every folder), with a token made for it. Studio must be open access.
+    command -v claude >/dev/null 2>&1 || { echo "Claude Code (the 'claude' command) is not installed." >&2; exit 1; }
+    if claude mcp get ambient >/dev/null 2>&1; then
+      echo "Claude Code already has an MCP server named 'ambient'; left as it is (claude mcp remove ambient, then run this again, to replace it)."
+      exit 0
+    fi
+    base="http://localhost:$(env_get AMBIENT_STUDIO_PORT)"
+    jar="$(mktemp)"; trap 'rm -f "$jar"' EXIT
+    # Visiting the Studio signs you in as its (only) user on an open install.
+    curl -fsSL --max-redirs 10 -c "$jar" -b "$jar" -o /dev/null "$base/" \
+      || { echo "Could not reach the Studio at $base." >&2; exit 1; }
+    resp="$(curl -sS -b "$jar" -X POST -H 'content-type: application/json' -d '{"name":"Claude Code"}' "$base/api/tokens")"
+    token="$(printf '%s' "$resp" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    [ -n "$token" ] || { echo "The Studio did not make a token: $(printf '%s' "$resp" | head -c 300)" >&2; exit 1; }
+    claude mcp add --scope user --transport http ambient "$base/api/mcp" --header "Authorization: Bearer $token" >/dev/null
+    echo "Claude Code is connected: its 'ambient' tools reach $base (remove with: claude mcp remove ambient)." ;;
   open)
     url="http://localhost:$(env_get AMBIENT_STUDIO_PORT)"
     if command -v open >/dev/null 2>&1; then open "$url"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url"; else echo "$url"; fi ;;
@@ -365,6 +534,9 @@ ambientctl — manage your Ambient install ($AMBIENT_DIR)
   config get KEY         print one setting (e.g. ENGINE_API_KEY)
   config set KEY VALUE   change a setting and apply it
                          (LLM_API_KEY, LLM_BASE_URL, AGENT_MODEL, LLM_MODEL, …)
+  login [--limit USD]    connect a new OpenRouter key in your browser
+  sample                 index three sample clips into their own collection
+  connect-claude         add this install's tools to Claude Code
   open                   open the Studio in your browser
   version                image versions
   uninstall [--purge]    remove containers (keep data) / everything incl. data
@@ -380,6 +552,7 @@ CTL
 # ------------------------------------------------------------------ main ----
 main() {
   local assume_yes=0 no_start=0 no_open=0
+  local sample="${AMBIENT_SAMPLE:-}" connect_claude="${AMBIENT_CONNECT_CLAUDE:-}"
   local dir="${AMBIENT_DIR:-$HOME/.ambient}"
   local version="${AMBIENT_VERSION:-}"
 
@@ -390,12 +563,19 @@ main() {
       --version) shift; version="${1:?--version needs a tag}" ;;
       --no-start) no_start=1 ;;
       --no-open) no_open=1 ;;
+      --no-sample) sample=0 ;;
+      --no-claude) connect_claude=0 ;;
       -h|--help) usage; exit 0 ;;
       *) die "unknown option: $1 (see --help)" ;;
     esac
     shift
   done
   [ "$assume_yes" = 1 ] && HAVE_TTY=0
+  # The sample costs a cent or two and connecting Claude Code changes its
+  # settings: both happen by default for a person at a terminal, and only when
+  # asked for in a --yes run.
+  sample="${sample:-$HAVE_TTY}"
+  connect_claude="${connect_claude:-$HAVE_TTY}"
 
   say "${BOLD}Ambient${RESET} — video-understanding agent (engine + Studio)"
 
@@ -437,6 +617,12 @@ main() {
   pg_pass="$(env_get "$env_file" POSTGRES_PASSWORD)"; pg_pass="${pg_pass:-$(gen_secret)}"
   engine_key="$(env_get "$env_file" ENGINE_API_KEY)"; engine_key="${engine_key:-$(gen_secret)}"
   auth_secret="$(env_get "$env_file" AUTH_SECRET)"; auth_secret="${auth_secret:-$(gen_secret)}"
+  local member_secret emb_base emb_key emb_model
+  member_secret="$(env_get "$env_file" MEMBER_KEY_SECRET)"; member_secret="${member_secret:-$(gen_secret)}"
+  # Search embeddings follow the LLM endpoint and key unless set apart (kept from .env).
+  emb_base="$(env_get "$env_file" EMBEDDING_BASE_URL)"
+  emb_key="$(env_get "$env_file" EMBEDDING_API_KEY)"
+  emb_model="$(env_get "$env_file" EMBEDDING_MODEL)"
 
   # -- ports -----------------------------------------------------------------
   # Checked before any prompt, so nothing typed is wasted. A port you asked for
@@ -457,24 +643,15 @@ main() {
   if [ "$existing" = 1 ]; then
     ok "Existing install in $dir — keeping its settings and secrets"
   fi
-  if [ -z "$base_url" ]; then
-    ask base_url "LLM endpoint (OpenAI-compatible)" "$DEFAULT_BASE_URL"
-  fi
-  if [ -z "$model" ]; then
-    ask model "Model (must accept video)" "$DEFAULT_MODEL"
-  fi
-  if [ -z "$llm_key" ]; then
-    if [ "$HAVE_TTY" = 1 ]; then
-      say "  An API key for $base_url (OpenRouter keys: https://openrouter.ai/keys)."
-      ask_secret llm_key "API key (leave empty to add later)"
-    fi
-  fi
+  # No questions: the endpoint and model have defaults (AMBIENT_LLM_BASE_URL,
+  # AMBIENT_MODEL to choose others), and the key comes from the browser sign-in
+  # once the images are here (below).
   base_url="${base_url:-$DEFAULT_BASE_URL}"
   model="${model:-$DEFAULT_MODEL}"
   # One model does both jobs unless a separate video model was set
   # (AMBIENT_VIDEO_MODEL, or LLM_MODEL kept from an existing .env).
   video_model="${video_model:-$model}"
-  ok "LLM: $base_url · agent $model · video $video_model · key $([ -n "$llm_key" ] && echo set || echo "${YELLOW}not set${RESET}")"
+  ok "LLM: $base_url · agent $model · video $video_model · key $([ -n "$llm_key" ] && echo set || echo "to connect")"
 
 
   # -- files -----------------------------------------------------------------
@@ -504,6 +681,12 @@ LLM_API_KEY=$llm_key
 AGENT_MODEL=$model
 LLM_MODEL=$video_model
 
+# Search embeddings. Empty = the LLM endpoint and key above, with
+# google/gemini-embedding-2 (served by OpenRouter).
+EMBEDDING_BASE_URL=$emb_base
+EMBEDDING_API_KEY=$emb_key
+EMBEDDING_MODEL=$emb_model
+
 # Lets the agent run shell commands inside the engine container.
 ENABLE_BASH_TOOL=$bash_tool
 
@@ -512,6 +695,7 @@ ENABLE_BASH_TOOL=$bash_tool
 POSTGRES_PASSWORD=$pg_pass
 ENGINE_API_KEY=$engine_key
 AUTH_SECRET=$auth_secret
+MEMBER_KEY_SECRET=$member_secret
 ENV
   mv "$tmp_env" "$env_file"
   ok ".env (private: only you can read it)"
@@ -554,6 +738,25 @@ ENV
     rm -f "$pull_log"
   fi
 
+  # -- model key ---------------------------------------------------------------
+  # With OpenRouter (the default) the browser makes the key: no account page to
+  # find, nothing to paste. Elsewhere, or if that doesn't work, paste one.
+  if [ -z "$llm_key" ] && [ "$HAVE_TTY" = 1 ]; then
+    step "Connecting a model key"
+    case "$base_url" in
+      https://openrouter.ai/*)
+        say "  Approve a new OpenRouter key in your browser. One key runs the agent, captions and search."
+        if AMBIENT_DIR="$dir" "$ctl" login --no-restart </dev/tty; then
+          llm_key="$(env_get "$env_file" LLM_API_KEY)"
+        fi ;;
+    esac
+    if [ -z "$llm_key" ]; then
+      ask_secret llm_key "Or paste an API key for $base_url (empty = add it later)"
+      if [ -n "$llm_key" ]; then AMBIENT_DIR="$dir" "$ctl" config put LLM_API_KEY "$llm_key"; fi
+    fi
+    if [ -n "$llm_key" ]; then ok "Model key connected"; else warn "No model key yet (later: $ctl_hint login)"; fi
+  fi
+
   step "Starting Ambient"
   if ! docker compose up -d --wait; then
     warn "Something didn't come up healthy. Recent logs:"
@@ -564,7 +767,22 @@ ENV
   ok "All services healthy"
 
   local host="localhost"; [ "$bind" = "0.0.0.0" ] && host="<this-host>"
-  local studio_url="http://$host:$port_s"
+  local studio_url="http://$host:$port_s" open_at="" out
+
+  # -- first steps -------------------------------------------------------------
+  if [ "$sample" = 1 ] && [ -n "$llm_key" ]; then
+    step "Indexing a sample"
+    if out="$(AMBIENT_DIR="$dir" "$ctl" sample 2>&1)"; then
+      ok "$out"
+      open_at="$(printf '%s' "$out" | grep -oE 'http://[^ ]+' | tail -1 || true)"
+    else
+      warn "The sample did not start: $out"
+    fi
+  fi
+  if [ "$connect_claude" = 1 ] && [ "$bind" != "0.0.0.0" ] && command -v claude >/dev/null 2>&1; then
+    step "Connecting Claude Code"
+    if out="$(AMBIENT_DIR="$dir" "$ctl" connect-claude 2>&1)"; then ok "$out"; else warn "$out"; fi
+  fi
 
   say ""
   say "${GREEN}${BOLD}Ambient is running.${RESET}"
@@ -575,17 +793,18 @@ ENV
   say "  Data     $dir  +  Docker volumes (${project}_videos, ${project}_postgres)"
   if [ -z "$llm_key" ]; then
     say ""
-    warn "No LLM API key yet — add one before asking questions:"
+    warn "No model key yet — connect one before asking questions:"
+    say "       $ctl_hint login          (OpenRouter, in your browser)"
     say "       $ctl_hint config set LLM_API_KEY <your-key>"
   fi
   say ""
-  say "  Manage:  $ctl_hint status | logs | stop | start | update | config | uninstall"
+  say "  Manage:  $ctl_hint status | logs | stop | start | update | config | login | uninstall"
   if [ "$ctl_hint" != "ambientctl" ]; then
     say "  ${DIM}(add ~/.local/bin to your PATH to run it as just 'ambientctl')${RESET}"
   fi
 
   if [ "$no_open" = 0 ] && [ "$HAVE_TTY" = 1 ] && [ "$bind" != "0.0.0.0" ]; then
-    open_url "$studio_url"
+    open_url "${open_at:-$studio_url}"
   fi
 }
 

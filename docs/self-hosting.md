@@ -151,6 +151,13 @@ curl -fsSL https://raw.githubusercontent.com/ambient-intelligence-hq/ambient/mai
 that tag. Use `AMBIENT_LLM_BASE_URL` for a non-OpenRouter endpoint. Everything
 lands in `~/.ambient/` (`docker-compose.yml`, `.env`, `bin/ambientctl`).
 
+`--yes` skips the browser sign-in, the sample clips and Claude Code. Search
+embeddings use the same endpoint and key as the LLM with
+`google/gemini-embedding-2`; with another endpoint, set `EMBEDDING_BASE_URL`,
+`EMBEDDING_API_KEY` and `EMBEDDING_MODEL` in `~/.ambient/.env`. Videos, dataset
+downloads and built tables all live on the `videos` volume (`/data`), so
+updates keep them.
+
 ### 3. Add e2b + S3 (recommended)
 
 The installer's `docker-compose.yml` is regenerated on every re-run, so put your
