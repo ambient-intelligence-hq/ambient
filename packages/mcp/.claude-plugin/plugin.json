@@ -1,0 +1,50 @@
+{
+  "name": "ambient",
+  "displayName": "Ambient",
+  "version": "0.1.0",
+  "description": "Search, check and annotate video datasets with Ambient: the Ambient MCP tools, with model calls on your own key from your machine, plus skills for exploring collections and annotating datasets.",
+  "author": {
+    "name": "Ambient Intelligence"
+  },
+  "homepage": "https://github.com/ambient-intelligence-hq/ambient/tree/main/packages/mcp",
+  "repository": "https://github.com/ambient-intelligence-hq/ambient",
+  "keywords": [
+    "video",
+    "dataset",
+    "annotation",
+    "mcp"
+  ],
+  "userConfig": {
+    "ambient_url": {
+      "type": "string",
+      "title": "Studio address",
+      "description": "Your Ambient Studio's address, e.g. https://studio.example.com"
+    },
+    "ambient_token": {
+      "type": "string",
+      "title": "Personal access token",
+      "description": "From the Connect page in Studio (starts with amb_)",
+      "sensitive": true
+    },
+    "spend_cap": {
+      "type": "string",
+      "title": "Daily spend cap (USD)",
+      "description": "Model calls made on your key stop once this much is spent today on this computer. 0 = no cap.",
+      "default": "1"
+    }
+  },
+  "hooks": "./claude-hooks/hooks.json",
+  "mcpServers": {
+    "ambient": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/ambient-mcp.mjs"
+      ],
+      "env": {
+        "AMBIENT_URL": "${user_config.ambient_url}",
+        "AMBIENT_TOKEN": "${user_config.ambient_token}",
+        "AMBIENT_SPEND_CAP_USD": "${user_config.spend_cap}"
+      }
+    }
+  }
+}

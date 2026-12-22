@@ -9,6 +9,10 @@
   "files": [
     "bin",
     "src",
+    "skills",
+    "claude-hooks",
+    ".claude-plugin",
+    "plugin.json",
     "README.md"
   ],
   "engines": {

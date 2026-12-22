@@ -3,11 +3,48 @@
 Ambient's video tools for your coding agent over MCP, with the model calls
 Ambient makes for you running on **your own model key**, from your machine.
 
+Make a token on the Studio's **Connect** page first.
+
+## As a plugin (Claude Code, Codex)
+
+The plugin adds two skills on top of the tools: **explore-videos** (find,
+check and cite moments) and **annotate-dataset** (the manifest workflow, from
+a first look at the data to a published layer). Each loads when a task needs
+it.
+
+**Claude Code** installs the tools too, and asks for your Studio address,
+token and daily spend cap:
+
+```bash
+/plugin install ambient --marketplace ambient-intelligence-hq/ambient
+```
+
+It also adds a check that asks you before a full annotation run (which writes
+a dataset's published layer) or a run with a budget over $2
+(`AMBIENT_CONFIRM_OVER_USD`).
+
+**Codex** installs the skills:
+
+```bash
+codex plugin marketplace add ambient-intelligence-hq/ambient
+codex plugin add ambient@ambient
+```
+
+and the tools are added in `~/.codex/config.toml` (Codex plugins can't yet
+start a local server):
+
+```toml
+[mcp_servers.ambient]
+command = "npx"
+args = ["-y", "@ambientintelligence/mcp", "--url", "https://<studio>"]
+env_vars = ["AMBIENT_TOKEN"]
+```
+
+## As an MCP server only
+
 ```bash
 claude mcp add ambient -- npx -y @ambientintelligence/mcp --url https://<studio> --token amb_…
 ```
-
-Make the token on the Studio's **Connect** page.
 
 ## What it does
 

@@ -49,6 +49,24 @@ curl -s https://<your-studio>/api/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_collections","arguments":{}}}'
 ```
 
+## Or: the plugin, for Claude Code and Codex
+
+The same program is also a plugin. It adds two skills that load when a task
+needs them: **explore-videos** (find, check and cite moments) and
+**annotate-dataset** (the manifest workflow). In Claude Code it also installs
+the tools and asks before a full annotation run or a large budget:
+
+```bash
+/plugin install ambient --marketplace ambient-intelligence-hq/ambient
+```
+
+Codex installs the skills (`codex plugin marketplace add ambient-intelligence-hq/ambient`,
+then `codex plugin add ambient@ambient`); add the tools in its `config.toml`
+as [packages/mcp/README.md](../packages/mcp/README.md) shows.
+
+The server's own instructions are kept short so no client cuts them off; the
+full annotation guide is `read_docs("workflow")`.
+
 ## Or: the local program, with model calls on your own key
 
 `@ambientintelligence/mcp` (in `packages/mcp`) is a small program your agent starts

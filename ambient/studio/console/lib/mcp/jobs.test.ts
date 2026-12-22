@@ -143,10 +143,12 @@ test("job tools are listed, described and callable for admins only", async () =>
   // The job guide is in an admin's instructions only.
   const i1: any = await handleMessage(rpc("initialize", {}), handlers(false));
   const i2: any = await handleMessage(rpc("initialize", {}), handlers(true));
-  assert.ok(!i1.result.instructions.includes("save_manifest"));
-  assert.ok(i2.result.instructions.includes("save_manifest"));
+  assert.ok(!i1.result.instructions.includes("read_docs"));
+  assert.ok(i2.result.instructions.includes('read_docs("workflow")'));
+  // Short enough that a client which cuts long instructions keeps all of it;
+  // the whole guide is read_docs("workflow").
+  assert.ok(i2.result.instructions.length < 2000, String(i2.result.instructions.length));
   // The guide sends the agent to tools, never to a file in the repository.
-  assert.ok(i2.result.instructions.includes("read_docs"));
   assert.ok(!/docs\/\w+\.md/.test(i2.result.instructions));
   assert.ok(i1.result.instructions.includes("describe_dataset"));
   for (const t of listed) {
@@ -230,7 +232,11 @@ test("read_docs lists the topics, returns one, and refuses an unknown one", asyn
     "GET /jobs/docs/sources": { text: "# Sources\nsource: {video: true}" },
   });
   const all = await docs.run({}, eng.jobs);
-  assert.match(textOf(all), /- manifest: The files and fields\.\n- sources:/);
+  assert.match(textOf(all), /- workflow: start here.*\n- manifest: The files and fields\.\n- sources:/);
+  // The workflow guide is Studio's own: it needs no engine call.
+  const guide = await docs.run({ topic: "workflow" }, eng.jobs);
+  assert.match(textOf(guide), /^# Annotating a dataset with a manifest/);
+  assert.match(textOf(guide), /The order of work:/);
   const one = await docs.run({ topic: "sources" }, eng.jobs);
   assert.equal(textOf(one), "# Sources\nsource: {video: true}");
   assert.deepEqual(one.summary, { topic: "sources" });
@@ -240,7 +246,7 @@ test("read_docs lists the topics, returns one, and refuses an unknown one", asyn
   );
   const bad = await docs.run({ topic: "../recipes" }, eng.jobs);
   assert.ok(bad.isError);
-  assert.match(textOf(bad), /Topics: manifest, sources, model_steps/);
+  assert.match(textOf(bad), /Topics: workflow, manifest, sources, model_steps/);
   assert.equal(eng.seen.length, 2);
 });
 

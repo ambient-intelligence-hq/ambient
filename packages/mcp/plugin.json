@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ambient",
+  "version": "0.1.0",
+  "description": "Skills for exploring Ambient video collections and annotating datasets with manifests. Pair it with the Ambient MCP server (see README: Codex).",
+  "author": { "name": "Ambient Intelligence" },
+  "homepage": "https://github.com/ambient-intelligence-hq/ambient/tree/main/packages/mcp",
+  "keywords": ["video", "dataset", "annotation", "mcp"]
+}

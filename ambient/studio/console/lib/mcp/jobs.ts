@@ -10,7 +10,21 @@
 
 import type { Content } from "./protocol";
 
-export const JOB_MANUAL = `# Annotating a dataset with a manifest (admins only)
+// Short, so a client that cuts long instructions keeps all of it. The full
+// guide (JOB_GUIDE) is read_docs topic "workflow".
+export const JOB_MANUAL = `# Annotating datasets (admins only)
+
+Annotation runs a manifest (steps of model calls, agent sessions or code over
+a dataset's videos). Before any job tool, call read_docs("workflow"): the
+order of work, what each tool does, who pays and what to do when a run
+pauses. read_docs("manifest") is the format.
+
+Always: try_step on one video before any run; tell the person what a run
+will cost before starting it; run_manifest kind "full" (it writes the
+published layer) only after the person has agreed to a trial's rows.`;
+
+// The whole job guide, returned by read_docs("workflow").
+export const JOB_GUIDE = `# Annotating a dataset with a manifest (admins only)
 
 A manifest is a set of files (manifest.yaml, prompts/*.md, schemas/*.json,
 steps/*.py) that says how to annotate videos in steps. Its rows come from one
@@ -488,6 +502,7 @@ const runIdArg = {
 };
 
 const DOC_TOPICS = [
+  "workflow",
   "manifest",
   "sources",
   "model_steps",
@@ -519,10 +534,21 @@ export const JOB_TOOLS: JobTool[] = [
             about: string;
             topic: string;
           }[];
+          const all = [
+            {
+              about:
+                "start here: the order of work, every job tool, who pays, and what to do when a run pauses",
+              topic: "workflow",
+            },
+            ...topics,
+          ];
           return say(
-            `Topics (call read_docs with one):\n${topics.map((t) => `- ${t.topic}: ${t.about}`).join("\n")}`,
-            { topics: topics.length }
+            `Topics (call read_docs with one):\n${all.map((t) => `- ${t.topic}: ${t.about}`).join("\n")}`,
+            { topics: all.length }
           );
+        }
+        if (topic === "workflow") {
+          return say(JOB_GUIDE, { topic });
         }
         if (!DOC_TOPICS.includes(topic)) {
           return fail(`No topic "${topic}". Topics: ${DOC_TOPICS.join(", ")}.`);
