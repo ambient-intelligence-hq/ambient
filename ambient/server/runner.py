@@ -336,7 +336,10 @@ class SessionRunner:
             from ambient.tools.index_tools import INDEX_TOOLS
             self.tools = INDEX_TOOLS + own_tools
         else:
-            self.tools = own_tools
+            # One video: its layers (the index's segments, a dataset's labels, a
+            # job's results) through read_layer, scoped to that video.
+            from ambient.tools.index_tools import READ_LAYER_TOOL
+            self.tools = [READ_LAYER_TOOL] + own_tools
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box
@@ -1605,6 +1608,13 @@ class SessionRunner:
             f"Title: {untrusted.wrap(title, 'title').replace(chr(10), ' ') if title else 'unknown'}\n"
             f"Duration: {duration if duration is not None else 'unknown'} seconds\n"   
         )
+        # The video's metadata (from its dataset, an import mapping or a sheet
+        # uploaded with it), as data: it says what the video is, e.g. its task.
+        meta = {k: v for k, v in ((rec or {}).get("metadata") or {}).items()
+                if k != "path" and isinstance(v, (str, int, float, bool)) and v != ""}
+        if meta:
+            lines = "\n".join(f"{k}: {v}" for k, v in meta.items())
+            seed_text += f"Metadata:\n{untrusted.wrap(lines, 'metadata')}\n"
 
         if self.video_description:
             seed_text += f"\nDescription: {untrusted.wrap(self.video_description, 'description')}\n\n"

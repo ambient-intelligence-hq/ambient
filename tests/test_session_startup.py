@@ -105,6 +105,18 @@ class BuildSeedTextTests(unittest.TestCase):
         self.assertIn("Duration: 321 seconds", seed)
         self.assertNotIn("Description:", seed)  # must not claim a description yet
 
+    def test_seed_carries_the_videos_metadata_as_data(self):
+        rec = {"filename": "ego.mp4", "duration": 180, "metadata": {
+            "factory_id": "factory_016", "worker_id": "worker_002", "window_s": 180.0,
+            "path": "a/b.mp4", "nested": {"x": 1}, "empty": ""}}
+        seed = _run(_make_runner(file_rec=rec)._build_seed_text())
+        self.assertIn('Metadata:\n<video_content source="metadata">\nfactory_id: factory_016\n'
+                      'worker_id: worker_002\nwindow_s: 180.0\n</video_content>', seed)
+        self.assertNotIn("path:", seed)
+        self.assertNotIn("nested", seed)
+        no_meta = _run(_make_runner(file_rec={"filename": "x.mp4", "duration": 5})._build_seed_text())
+        self.assertNotIn("Metadata:", no_meta)
+
     def test_metadata_seed_unknown_when_no_row(self):
         r = _make_runner(file_rec=None)
         seed = _run(r._build_seed_text())

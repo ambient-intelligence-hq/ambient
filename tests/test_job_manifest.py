@@ -87,7 +87,7 @@ class ProblemsTest(unittest.TestCase):
             d["steps"]["status"]["rows"] = "chek"
         found = problems(edit(ego_files(), change))
         msgs = " | ".join(f"{w}: {m}" for w, m in found)
-        self.assertIn("steps.check.read[4]: 'sea' is neither `source` nor a step", msgs)
+        self.assertIn("steps.check.read[4]: 'sea' is neither `source`, `video` nor a step", msgs)
         self.assertIn("steps.status.rows: 'chek' is neither `source` nor a step", msgs)
 
     def test_one_pass_reports_every_problem(self):

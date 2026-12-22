@@ -35,6 +35,9 @@ MANIFEST_FILE = "manifest.yaml"
 DEFAULT_ENVIRONMENT = "ambient/python@1"
 ENVIRONMENTS = {"ambient/python@1"}
 SOURCE = "source"
+# The row's video: its metadata (from its dataset, an import mapping or a sheet
+# uploaded with it) as `video.<key>`, on every row whatever the source.
+VIDEO = "video"
 
 # Bumped when the engine changes how a kind of step runs, so earlier results
 # are not reused for it.
@@ -162,7 +165,8 @@ MANIFEST_SCHEMA: dict[str, Any] = {
             "maxProperties": 1,
             "properties": {
                 "layer": {"type": "string", "pattern": _LAYER,
-                          "description": "One row per annotation of this layer of the video."},
+                          "description": "One row per annotation of this layer of the video. The index's own "
+                                         "output reads as layers too: index/segments, index/spans, index/summary."},
                 "video": {"const": True, "description": "One row per video, covering all of it."},
                 "windows": {"oneOf": [{"type": "number", "minimum": MIN_WINDOW_SECONDS, "maximum": MAX_WINDOW_SECONDS},
                                       {"type": "string", "pattern": _DURATION}],
@@ -178,7 +182,7 @@ MANIFEST_SCHEMA: dict[str, Any] = {
             "type": "object",
             "minProperties": 1,
             "maxProperties": MAX_STEPS,
-            "propertyNames": {"pattern": _STEP_ID, "not": {"const": SOURCE}},
+            "propertyNames": {"pattern": _STEP_ID, "not": {"enum": [SOURCE, VIDEO]}},
             "additionalProperties": _STEP,
         },
     },
@@ -425,8 +429,8 @@ def load_manifest(files: dict[str, str]) -> Manifest:
                 problems.append((f"{at}.read[{i}]", f"{ref!r} should be <layer>.<field>, e.g. see.line"))
                 continue
             layer, _ = parsed
-            if layer != SOURCE and layer not in step_ids:
-                problems.append((f"{at}.read[{i}]", f"{layer!r} is neither `source` nor a step"))
+            if layer not in (SOURCE, VIDEO) and layer not in step_ids:
+                problems.append((f"{at}.read[{i}]", f"{layer!r} is neither `source`, `video` nor a step"))
             elif layer == sid:
                 problems.append((f"{at}.read[{i}]", "a step cannot read its own output"))
             read.append(parsed)
@@ -569,7 +573,10 @@ def load_manifest(files: dict[str, str]) -> Manifest:
             problems.append((f"{at}.max_rows", "max_rows goes with group: video"))
 
         if step.publish:
-            if step.publish == source.get("layer"):
+            if step.publish.startswith("index/"):
+                problems.append((f"{at}.publish", f"{step.publish!r}: layers named index/... are the index's own "
+                                                  "output and are read-only; publish under another name"))
+            elif step.publish == source.get("layer"):
                 problems.append((f"{at}.publish", "cannot publish over the source layer"))
             elif step.publish in published:
                 problems.append((f"{at}.publish", f"{published[step.publish]} already publishes {step.publish!r}"))
@@ -585,7 +592,7 @@ def load_manifest(files: dict[str, str]) -> Manifest:
         if s.where is not None:
             for f in filter_fields(s.where):
                 parsed = _layer_and_field(f)
-                layer, name = parsed if parsed and (parsed[0] == SOURCE or parsed[0] in by_id) \
+                layer, name = parsed if parsed and (parsed[0] in (SOURCE, VIDEO) or parsed[0] in by_id) \
                     else (s.rows_from, f)
                 refs.append((f"steps.{s.id}.rows", layer, name))
         known_source = WINDOW_SOURCE_FIELDS if "windows" in source else \
@@ -593,7 +600,7 @@ def load_manifest(files: dict[str, str]) -> Manifest:
         for where_, layer, name in refs:
             if layer == SOURCE and known_source is not None and name not in known_source:
                 problems.append((where_, f"this source has no field {name!r} (it has: {', '.join(known_source)})"))
-            if layer == SOURCE or layer not in by_id:
+            if layer in (SOURCE, VIDEO) or layer not in by_id:
                 continue
             known = by_id[layer].output_fields()
             if known is not None and name not in known and name not in ("start", "end"):
@@ -631,7 +638,7 @@ def _depends(step: Step) -> list[str]:
     deps: list[str] = []
 
     def add(layer: str) -> None:
-        if layer != SOURCE and layer not in deps:
+        if layer not in (SOURCE, VIDEO) and layer not in deps:
             deps.append(layer)
 
     add(step.rows_from)
@@ -685,7 +692,7 @@ def _hash_steps(manifest: Manifest) -> None:
             "source": manifest.source_layer or manifest.source,
             "rows": [s.rows_from if s.rows_from == SOURCE else hashes[s.rows_from],
                      to_text(s.where) if s.where is not None else None],
-            "read": sorted([layer if layer == SOURCE else hashes[layer], name] for layer, name in s.read),
+            "read": sorted([layer if layer in (SOURCE, VIDEO) else hashes[layer], name] for layer, name in s.read),
             "depends": sorted(hashes[d] for d in s.depends_on),
             "output": s.output_schema,
             "frames": None if s.frames is None else [s.frames.fps, s.frames.before, s.frames.after,

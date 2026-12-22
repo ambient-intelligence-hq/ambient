@@ -98,9 +98,10 @@ class ToolDispatcher:
 
         func = registry.get(name)
         multi = self.collection_id is not None or self.allowed_video_ids is not None
-        if func is None and multi:
-            from ambient.tools.index_tools import INDEX_TOOL_REGISTRY
-            func = INDEX_TOOL_REGISTRY.get(name)
+        if func is None:
+            from ambient.tools.index_tools import INDEX_TOOL_REGISTRY, SINGLE_VIDEO_TOOLS
+            if multi or name in SINGLE_VIDEO_TOOLS:
+                func = INDEX_TOOL_REGISTRY.get(name)
         if func is None:
             yield ToolEvent(
                 type="failed",

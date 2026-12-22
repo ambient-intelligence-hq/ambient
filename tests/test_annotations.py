@@ -203,7 +203,10 @@ class TestRoutes(Base):
         # A private collection and its videos are not there for the public scope.
         self.assertEqual(c.get("/v1/collections/col_t/details", headers=PUBLIC).status_code, 404)
         self.assertEqual(c.get("/v1/files/vid_a/details", headers=PUBLIC).status_code, 404)
-        self.assertEqual(c.get("/v1/files/vid_a/details").json()["layers"], [])
+        # vid_a has no annotation layers, but the index's own segments read as one.
+        index_layer, = c.get("/v1/files/vid_a/details").json()["layers"]
+        self.assertEqual((index_layer["layer"], index_layer["read_only"], index_layer["annotations"],
+                          index_layer["sample"]["text"]), ("index/segments", True, 3, "a person stands in a kitchen"))
 
     def test_bad_requests(self):
         c = self.client

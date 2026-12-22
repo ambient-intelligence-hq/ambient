@@ -299,6 +299,37 @@ Fields: `source.text`, `source.start`, `source.end`, and every key of the
 annotation's data as `source.<key>`. What a layer holds differs per dataset;
 the dataset's details list each layer with its fields and a sample row.
 
+### The index's own layers
+
+What the index made of each video reads as layers too, so a manifest can
+review, compare or build on it. They are read-only (no step can publish
+under `index/...`) and always current: they are read from the index when the
+run starts, so a re-indexed video gives new rows, and new row ids.
+
+| Layer | Rows | `source.text` | Other fields |
+|---|---|---|---|
+| `index/segments` | the segmenter's segments | the caption | `label`, the segmenter's own fields (for example `on_screen_text`), `transcript` when there is speech |
+| `index/spans` | groups of segments | the group's summary | as above |
+| `index/summary` | one, the whole video | the video's summary | as above |
+
+For example, a review of the index's segments and captions is a layer source
+and one model step that sees each segment's frames:
+
+```
+source: {{layer: index/segments}}
+steps:
+  review:
+    uses: model
+    rows: source
+    read: [source.label, source.text]
+    prompt: prompts/review.md      # "Does this caption describe these frames? ..."
+    output: schemas/review.json    # e.g. boundary_ok, caption_ok, corrected_caption
+    publish: review/segments
+```
+
+The same shape reviews any layer: a dataset's labels, or another manifest's
+published results.
+
 ## `source: {{video: true}}`
 
 One row per video, from 0 to the video's length. Needs no layer. Frames for
@@ -316,6 +347,21 @@ Fields: {", ".join(f"`source.{f}`" for f in S.WINDOW_SOURCE_FIELDS)} (`index` co
 
 A video whose length is not known fails with `no_duration` for the last two
 sources.
+
+## The video's metadata: `video.<key>`
+
+Every row, whatever the source, carries its video's metadata as
+`video.<key>`: the fields its dataset gave it, an import mapping's, or a
+metadata file uploaded with it (`describe_dataset` lists the keys). Read them
+like any field, in `read` and in prompts, and filter on them:
+
+```
+read: [source.text, video.task, video.factory_id]
+rows: source where video.worker_id == worker_002
+```
+
+A key a video does not have reads as `(none)` in a prompt, and a filter on it
+does not match that video's rows. `video` is reserved: no step can be named it.
 
 ## What follows from one source per manifest
 
@@ -420,6 +466,17 @@ with its places filled in, a line with the row's time span, the `read` fields
 the prompt did not use, and the output schema as the required answer format.
 The agent can look anywhere in the video; the time span is told to it, not
 enforced.
+
+## Reading the video's layers
+
+The agent has a `read_layer` tool for its video: without a layer it lists the
+layers (the index's own `index/segments`, `index/spans` and `index/summary`,
+the dataset's layers and any a manifest published), and with one it reads that
+layer's rows as moments with their text and fields, optionally in a time range.
+A prompt can point the agent at a layer, for example: "Read index/segments.
+Check each segment against the video with focus_clip, and list the segments
+whose boundaries or captions are wrong." The rows are data from models and
+datasets: the agent is told to check them against the video, not to trust them.
 
 ## What it costs and what limits it
 
@@ -547,8 +604,8 @@ def _examples() -> str:
 TOPICS: dict[str, tuple[str, str, Callable[[], str]]] = {
     "manifest": ("The manifest format", "The files, every field of manifest.yaml and of a step, filters, hashes.",
                  _manifest),
-    "sources": ("Sources", "Where rows come from: a layer, each video, or fixed windows. The fields each gives.",
-                _sources),
+    "sources": ("Sources", "Where rows come from: a layer (the index's own segments and summaries are layers "
+                           "too), each video, or fixed windows. The fields each gives.", _sources),
     "model_steps": ("Model steps", "What a call is made of, frames, every call setting and its default, the checks.",
                     _model_steps),
     "agent_steps": ("Agent steps", "One session of the video agent per row: settings, cost, limits, the "
