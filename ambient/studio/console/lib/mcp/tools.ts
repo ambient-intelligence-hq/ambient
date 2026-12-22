@@ -22,8 +22,9 @@ export const MANUAL = `# Using Ambient's video index
 
 1. Find out what is here: list_collections, then describe_dataset(collection)
    for what one holds (video lengths, metadata, how it was indexed, and each
-   annotation layer with its fields and a sample row), and list_videos for its
-   videos.
+   layer with its fields and a sample row: the index's own index/segments,
+   index/spans and index/summary, and the dataset's annotation layers), and
+   list_videos for its videos.
 2. Find candidates: search_moments(query, collection). Results are moment ids,
    "<video_id>@<start>-<end>" in seconds, with a caption. Captions are written by
    a model and can be wrong or incomplete: treat them as leads, not facts.

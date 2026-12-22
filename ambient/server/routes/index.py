@@ -760,11 +760,47 @@ def _type_name(value: Any) -> str:
             "array" if isinstance(value, list) else "object")
 
 
+async def _index_layer_details(idx, *, collection_id: Optional[str] = None,
+                               video_id: Optional[str] = None) -> list[dict]:
+    """The index's own output as read-only layers (index/segments, ...): what a
+    manifest or an agent's read_layer reads. For a collection, the fields and
+    sample come from one of its indexed videos."""
+    from ambient.index import layers
+    videos = [video_id] if video_id else [v["video_id"] for v in (await idx.list_videos(collection_id))[:1]]
+    count = 1 if video_id else len(await idx.list_videos(collection_id))
+    out = []
+    for vid in videos:
+        for x in await layers.list_layers(idx, vid):
+            if not x.get("read_only"):
+                continue
+            rows = await layers.read_layer(idx, vid, x["layer"], limit=_DETAIL_SAMPLE_ROWS)
+            fields: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                for k, v in r["data"].items():
+                    f = fields.setdefault(k, {"name": k, "types": [], "rows": 0, "example": _short(v, 80)})
+                    f["rows"] += 1
+                    if _type_name(v) not in f["types"]:
+                        f["types"].append(_type_name(v))
+            first = rows[0] if rows else None
+            out.append({"layer": x["layer"], "read_only": True, "about": x["about"], "videos": count,
+                        "annotations": x["rows"] if video_id else None,
+                        "rows_looked_at": len(rows), "kinds": {"span": len(rows)} if rows else {},
+                        "with_text": sum(1 for r in rows if r["text"]),
+                        "fields": sorted(fields.values(), key=lambda f: f["name"]),
+                        "written_by": {"origin": "index"},
+                        "sample": None if first is None else {
+                            "video_id": vid, "kind": "span", "start": first["start"], "end": first["end"],
+                            "text": _short(first["text"], 300),
+                            "data": {k: _short(v) for k, v in first["data"].items()}}})
+    return out
+
+
 async def _layer_details(idx, *, collection_id: Optional[str] = None,
                          video_id: Optional[str] = None) -> list[dict]:
-    """Each annotation layer with what a few of its rows hold: how they are
-    placed in time, the fields of their data and one row as an example."""
-    out = []
+    """Each layer with what a few of its rows hold: how they are placed in time,
+    the fields of their data and one row as an example. The index's own output
+    (index/segments, ...) comes first, then the stored annotation layers."""
+    out = await _index_layer_details(idx, collection_id=collection_id, video_id=video_id)
     for layer in (await idx.annotation_layers(collection_id=collection_id, video_id=video_id))[:_DETAIL_MAX_LAYERS]:
         rows = [annotation_view(r) for r in await idx.sample_annotations(
             layer["layer"], collection_id=collection_id, video_id=video_id, limit=_DETAIL_SAMPLE_ROWS)]

@@ -336,7 +336,10 @@ class SessionRunner:
             from ambient.tools.index_tools import INDEX_TOOLS
             self.tools = INDEX_TOOLS + own_tools
         else:
-            self.tools = own_tools
+            # One video: its layers (the index's segments, a dataset's labels, a
+            # job's results) through read_layer, scoped to that video.
+            from ambient.tools.index_tools import READ_LAYER_TOOL
+            self.tools = [READ_LAYER_TOOL] + own_tools
         self._media_box: Optional[object] = None
         self.sandbox_id: Optional[str] = None
         # Signals the per-session media box has finished booting. For "e2b" the box

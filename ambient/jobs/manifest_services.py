@@ -93,11 +93,13 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
     from ambient.server import spend
 
     async def source(video_id: str, layer: str) -> list[dict[str, Any]]:
+        # Stored layers and the index's own (index/segments, ...) read the same way.
+        from ambient.index import layers
         if index is None:
             raise RuntimeError("the video index is not available in this engine")
         if store is not None and await store.get_file(video_id) is None:
             raise FileNotFoundError(video_id)
-        return await index.list_annotations(video_id, layer=layer, limit=100000)
+        return await layers.read_layer(index, video_id, layer)
 
     async def video(video_id: str) -> dict[str, Any]:
         rec = await store.get_file(video_id) if store is not None else None
@@ -427,6 +429,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
     async def publish(video_id: str, layer: str, rows_: list[dict[str, Any]], src: dict[str, Any]) -> None:
         if index is None:
             raise RuntimeError("the video index is not available in this engine")
+        from ambient.index import layers
+        layers.check_writable(layer)
         rec = await store.get_file(video_id) if store is not None else None
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))

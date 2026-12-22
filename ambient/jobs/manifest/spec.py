@@ -162,7 +162,8 @@ MANIFEST_SCHEMA: dict[str, Any] = {
             "maxProperties": 1,
             "properties": {
                 "layer": {"type": "string", "pattern": _LAYER,
-                          "description": "One row per annotation of this layer of the video."},
+                          "description": "One row per annotation of this layer of the video. The index's own "
+                                         "output reads as layers too: index/segments, index/spans, index/summary."},
                 "video": {"const": True, "description": "One row per video, covering all of it."},
                 "windows": {"oneOf": [{"type": "number", "minimum": MIN_WINDOW_SECONDS, "maximum": MAX_WINDOW_SECONDS},
                                       {"type": "string", "pattern": _DURATION}],
@@ -569,7 +570,10 @@ def load_manifest(files: dict[str, str]) -> Manifest:
             problems.append((f"{at}.max_rows", "max_rows goes with group: video"))
 
         if step.publish:
-            if step.publish == source.get("layer"):
+            if step.publish.startswith("index/"):
+                problems.append((f"{at}.publish", f"{step.publish!r}: layers named index/... are the index's own "
+                                                  "output and are read-only; publish under another name"))
+            elif step.publish == source.get("layer"):
                 problems.append((f"{at}.publish", "cannot publish over the source layer"))
             elif step.publish in published:
                 problems.append((f"{at}.publish", f"{published[step.publish]} already publishes {step.publish!r}"))
