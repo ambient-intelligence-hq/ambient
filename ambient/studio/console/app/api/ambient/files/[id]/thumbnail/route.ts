@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { proxyThumbnail } from "@/lib/ambient/engine";
-import { requireViewer } from "@/lib/auth-guard";
+import { mediaViewer } from "@/lib/results/media-access";
 
 // GET /api/ambient/files/:id/thumbnail?t=12.5 — a still image for an <img>:
 // the video's poster, or the frame at t seconds. The engine made these when it
@@ -10,11 +10,12 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const viewer = await requireViewer();
+  const { id } = await params;
+  // Signed in, or a results page's key for this video (its frame sends no cookie).
+  const viewer = await mediaViewer(request, id);
   if (!viewer.ok) {
     return viewer.response;
   }
-  const { id } = await params;
   const t = request.nextUrl.searchParams.get("t");
   if (t !== null && !/^\d+(\.\d+)?$/.test(t)) {
     return new Response(null, { status: 400 });

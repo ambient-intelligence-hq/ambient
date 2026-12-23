@@ -34,6 +34,16 @@ export async function proxy(request: NextRequest) {
   if (request.method === "GET" && RESULT_FRAME.test(pathname)) {
     return NextResponse.next();
   }
+  // So is the frame's video and its stills: a request that carries a key goes
+  // to the route, which checks it is a valid key for that very video
+  // (lib/results/media-key.ts) and otherwise asks for sign-in as usual.
+  if (
+    request.method === "GET" &&
+    FILE_CONTENT.test(pathname) &&
+    request.nextUrl.searchParams.has("k")
+  ) {
+    return NextResponse.next();
+  }
 
   // Terms, privacy and attributions can be read by anyone, signed in or not.
   if (request.method === "GET" && isLegalPage(pathname)) {

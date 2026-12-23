@@ -113,6 +113,7 @@ export function ResultsPage({
   visibility,
   isOwner = false,
   frameKey,
+  mediaKeys,
 }: {
   pageId: string;
   visibility: Visibility;
@@ -120,6 +121,8 @@ export function ResultsPage({
   isOwner?: boolean;
   // For the agent's own frame, when the page is not open to everyone.
   frameKey?: string;
+  // For the frame's videos and stills: a key per video id (lib/results/media-key).
+  mediaKeys?: Record<string, string>;
   title: string;
   content: ResultContent;
   updatedAt: string;
@@ -168,7 +171,12 @@ export function ResultsPage({
             The part inside the dashed line was written by an AI agent. It runs
             sealed off: it cannot see your account or send anything anywhere.
           </p>
-          <AgentFrame content={content} frameKey={frameKey} pageId={pageId} />
+          <AgentFrame
+            content={content}
+            frameKey={frameKey}
+            mediaKeys={mediaKeys}
+            pageId={pageId}
+          />
         </section>
       ) : (
         content.groups.map((g, gi) => (

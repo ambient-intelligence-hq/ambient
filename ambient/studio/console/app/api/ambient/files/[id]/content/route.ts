@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { proxyContent } from "@/lib/ambient/engine";
 import { mediaUrlFor } from "@/lib/ambient/media-url";
-import { requireViewer } from "@/lib/auth-guard";
+import { mediaViewer } from "@/lib/results/media-access";
 
 // GET /api/ambient/files/:id/content — what a <video src> points at. When the
 // video is in object storage the browser is sent there (a public or signed
@@ -11,11 +11,12 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const viewer = await requireViewer();
+  const { id } = await params;
+  // Signed in, or a results page's key for this video (its frame sends no cookie).
+  const viewer = await mediaViewer(request, id);
   if (!viewer.ok) {
     return viewer.response;
   }
-  const { id } = await params;
   const direct = await mediaUrlFor(id, viewer.scope);
   if (direct) {
     return new Response(null, {
