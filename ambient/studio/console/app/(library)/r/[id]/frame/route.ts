@@ -40,15 +40,20 @@ export async function GET(
   ) {
     return new Response("Not found", { status: 404 });
   }
-  // The page may play its own moments, from wherever those videos are stored,
-  // as someone who is not signed in would be given them.
+  // The page may play its own moments from wherever those videos are stored.
+  // Each video is looked up with full access, because a public lookup finds
+  // nothing for a video in a private collection, and then its storage would
+  // be missing from the policy and the browser would block it even for a
+  // viewer allowed to see it. Only the storage's host (and bucket) goes into
+  // the policy, never a video's address; who may load a video is decided by
+  // its media key (lib/results/media-key.ts).
   const videos = [
     ...new Set(
       row.content.groups.flatMap((g) => g.moments.map((m) => m.videoId))
     ),
   ];
   const stored = await Promise.all(
-    videos.map(async (v) => storageSource(await mediaUrlFor(v, "public")))
+    videos.map(async (v) => storageSource(await mediaUrlFor(v, undefined)))
   );
   const storage = [...new Set(stored.filter((s): s is string => s !== null))];
   return new Response(frameDocument(html), {
