@@ -151,6 +151,19 @@ curl -fsSL https://raw.githubusercontent.com/ambient-intelligence-hq/ambient/mai
 that tag. Use `AMBIENT_LLM_BASE_URL` for a non-OpenRouter endpoint. Everything
 lands in `~/.ambient/` (`docker-compose.yml`, `.env`, `bin/ambientctl`).
 
+`--yes` skips the browser sign-in and the sample clips. Search embeddings use
+the same endpoint and key as the LLM with `google/gemini-embedding-2`; with
+another endpoint, set `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY` and
+`EMBEDDING_MODEL` in `~/.ambient/.env`. An install made before the installer
+set these keeps its own embedding settings on a re-run (its videos are embedded
+with that model); `AMBIENT_EMBEDDINGS=llm` switches it, after which earlier
+videos need indexing again. Videos, dataset downloads and built tables all live
+on the `videos` volume (`/data`), so updates keep them.
+
+With `AMBIENT_BIND=0.0.0.0` an agent's token sees public collections only. Set
+`MCP_ADMIN_SEES_PRIVATE=1` in `.env` to let admins' tokens see private ones too
+(the default where only this machine reaches the install).
+
 ### 3. Add e2b + S3 (recommended)
 
 The installer's `docker-compose.yml` is regenerated on every re-run, so put your
