@@ -39,9 +39,22 @@ function readTheme(): Record<string, string> {
   return out;
 }
 
+// A media URL with the video's key, when there is one (it may already have a
+// query, e.g. ?t= on a still).
+function keyed(url: string, key: string | undefined): string {
+  if (!key) {
+    return url;
+  }
+  return `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(key)}`;
+}
+
 // What the page gets for each moment: what was saved with the page, plus where
-// its still image and its video are. Nothing here is fetched for the page.
-function momentsFor(content: ResultContent) {
+// its still image and its video are. Nothing here is fetched for the page. The
+// frame sends no sign-in cookie, so each URL carries its video's key.
+function momentsFor(
+  content: ResultContent,
+  mediaKeys: Record<string, string> | undefined
+) {
   const { origin } = window.location;
   return content.groups.flatMap((g) =>
     g.moments.map((m) => ({
@@ -52,8 +65,14 @@ function momentsFor(content: ResultContent) {
       label: m.label,
       note: m.note,
       start: m.start,
-      thumb: `${origin}${thumbPath(m.videoId, m.start, m.end)}`,
-      video: `${origin}${contentPath(m.videoId)}`,
+      thumb: keyed(
+        `${origin}${thumbPath(m.videoId, m.start, m.end)}`,
+        mediaKeys?.[m.videoId]
+      ),
+      video: keyed(
+        `${origin}${contentPath(m.videoId)}`,
+        mediaKeys?.[m.videoId]
+      ),
       videoId: m.videoId,
     }))
   );
@@ -72,11 +91,14 @@ export function AgentFrame({
   pageId,
   content,
   frameKey,
+  mediaKeys,
 }: {
   pageId: string;
   content: ResultContent;
   // Lets the frame load a page that is not open to everyone.
   frameKey?: string;
+  // Lets the frame load each video and its stills (lib/results/media-key).
+  mediaKeys?: Record<string, string>;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const loads = useRef(0);
@@ -95,7 +117,7 @@ export function AgentFrame({
         case "pageData":
           return content.page?.data ?? null;
         case "moments":
-          return momentsFor(content);
+          return momentsFor(content, mediaKeys);
         case "feedbackCounts": {
           const res = await fetch(feedbackUrl);
           if (!res.ok) {
@@ -202,7 +224,7 @@ export function AgentFrame({
       frameEl?.removeEventListener("load", onLoad);
       window.removeEventListener("message", onMessage);
     };
-  }, [pageId, content]);
+  }, [pageId, content, mediaKeys]);
 
   if (stopped) {
     return (

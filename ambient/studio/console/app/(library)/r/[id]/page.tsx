@@ -7,7 +7,9 @@ import { ResultsPage } from "@/components/results/results-page";
 import { currentUser } from "@/lib/auth-guard";
 import { getResultPage } from "@/lib/db/queries";
 import { parsePageId } from "@/lib/mcp/results";
+import { engineScopeFor } from "@/lib/ambient/engine-auth";
 import { frameKey } from "@/lib/results/frame-key";
+import { mediaKeys } from "@/lib/results/media-key";
 import { canOpen, parseVisibility } from "@/lib/results/visibility";
 
 // Opened by link only: kept out of search engines.
@@ -59,14 +61,22 @@ async function Body({ params }: { params: Promise<{ id: string }> }) {
     );
   }
   const visibility = parseVisibility(row.visibility) ?? "private";
+  const secret = process.env.AUTH_SECRET ?? "";
   return (
     <ResultsPage
       content={row.content}
       // The frame is asked for without the viewer's sign-in, so it gets a
       // short-lived key from here, where the viewer was checked.
-      frameKey={
+      frameKey={row.content.page ? frameKey(row.id, secret) : undefined}
+      // So are its videos and stills: one key per video on the page, opening
+      // only that video, with no more than this viewer could see signed in.
+      mediaKeys={
         row.content.page
-          ? frameKey(row.id, process.env.AUTH_SECRET ?? "")
+          ? mediaKeys(
+              row.content.groups.flatMap((g) => g.moments.map((m) => m.videoId)),
+              user ? engineScopeFor(user) : "public",
+              secret
+            )
           : undefined
       }
       isOwner={user?.id === row.userId}
