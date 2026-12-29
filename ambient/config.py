@@ -175,6 +175,12 @@ class Settings(BaseSettings):
     # Past it, the files used longest ago are removed, but only ones that can be
     # fetched again: kept in object storage, or imported from a bucket or the Hub.
     video_cache_max_gb: float = 0.0
+    # Disk to leave free on the volume that holds video_folder, in GB. Before a
+    # video is downloaded, files used longest ago (only ones that can be fetched
+    # again) are removed until the download fits with this much to spare. It
+    # counts everything on the volume (Hub cache, thumbnails, tables), so it works
+    # without knowing the volume's size. 0 = only make room for the file itself.
+    video_cache_min_free_gb: float = 2.0
     # Clips and frames a session's agent has seen, kept so a resumed session has the
     # same media. Used when S3 isn't configured. Defaults to "session-media" next to
     # video_folder, which is /data/session-media in the Docker image.

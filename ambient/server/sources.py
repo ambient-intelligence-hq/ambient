@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
 from typing import Any, Optional
 
 from ambient.config import settings
@@ -33,6 +34,15 @@ _locks: dict[str, asyncio.Lock] = {}
 
 class SourceMissing(RuntimeError):
     """The video's file is not on this host and there is nowhere to fetch it from."""
+
+
+class DiskFull(RuntimeError):
+    """There is not enough disk for a video, even after removing every file that can
+    be fetched again."""
+
+
+# Room to ask for when a download's size is not known in advance.
+UNKNOWN_SIZE = 512 * 1024 * 1024
 
 
 def _bucket() -> Optional[str]:
@@ -98,6 +108,7 @@ async def ensure_local(store: Any, video_id: str, *, whole: bool = True) -> Opti
         local = media.local_source(video_id)
         if local:
             return local
+        await make_room(store, rec.get("size_bytes") or UNKNOWN_SIZE, keep={video_id})
         try:
             path = await asyncio.to_thread(_from_bucket, rec) if where == "bucket" else await _from_source(rec)
         except Exception as exc:  # noqa: BLE001 - say what could not be fetched
@@ -107,7 +118,6 @@ async def ensure_local(store: Any, video_id: str, *, whole: bool = True) -> Opti
         finally:
             _locks.pop(video_id, None)
     log.info("source of %s fetched again from %s", video_id, where)
-    await trim_cache(store, keep={video_id})
     return path
 
 
@@ -131,17 +141,33 @@ def _cached() -> list[tuple[float, int, str, str]]:
     return out
 
 
-async def trim_cache(store: Any, keep: set[str] = frozenset()) -> int:
-    """Keep the video cache under VIDEO_CACHE_MAX_GB (0 = no limit): remove the
-    files used longest ago, but only ones that can be fetched again and are not
-    being indexed. Returns how many were removed."""
-    limit = float(settings.video_cache_max_gb or 0) * 1e9
-    if limit <= 0:
-        return 0
+def _free_bytes() -> Optional[int]:
+    try:
+        os.makedirs(settings.video_folder, exist_ok=True)
+        return shutil.disk_usage(settings.video_folder).free
+    except OSError:
+        return None
+
+
+async def make_room(store: Any, need: int = 0, keep: set[str] = frozenset()) -> int:
+    """Make room for a download of ``need`` bytes before it starts: remove the
+    video files used longest ago until the volume has ``need`` plus
+    VIDEO_CACHE_MIN_FREE_GB free, and the files stay under VIDEO_CACHE_MAX_GB
+    (if set). Only files that can be fetched again are removed, never one being
+    indexed or in ``keep``. Raises DiskFull when the download still cannot fit.
+    Returns how many files were removed."""
+    floor = float(settings.video_cache_min_free_gb or 0) * 1e9
+    cap = float(settings.video_cache_max_gb or 0) * 1e9
+    free = await asyncio.to_thread(_free_bytes)
     files = await asyncio.to_thread(_cached)
     total, removed = sum(f[1] for f in files), 0
+
+    def short() -> bool:
+        return ((free is not None and free < need + floor)
+                or (cap > 0 and total + need > cap))
+
     for _, size, vid, path in sorted(files):
-        if total <= limit:
+        if not short():
             break
         if vid in keep:
             continue
@@ -153,7 +179,50 @@ async def trim_cache(store: Any, keep: set[str] = frozenset()) -> int:
         except OSError:
             continue
         total -= size
+        if free is not None:
+            free += size
         removed += 1
     if removed:
-        log.info("video cache: removed %d file(s) to stay under %.1f GB", removed, limit / 1e9)
+        log.info("video cache: removed %d file(s) to make room for %.2f GB", removed, need / 1e9)
+    if need and free is not None and free < need:
+        raise DiskFull(f"not enough disk for a {need / 1e9:.2f} GB video: {free / 1e9:.2f} GB free on the "
+                       f"volume of {settings.video_folder} after removing every video that can be fetched "
+                       f"again. Make the volume bigger, or remove videos with no other copy.")
     return removed
+
+
+def _hub_repo(uri: str) -> Optional[str]:
+    """``org/name`` of a ``hf://datasets/org/name/...`` source, else None."""
+    if not uri.startswith("hf://datasets/"):
+        return None
+    parts = uri[len("hf://datasets/"):].split("/")
+    return "/".join(parts[:2]).split("@")[0] if len(parts) >= 2 else None
+
+
+def drop_hub_cache(uri: str) -> int:
+    """Remove a Hub dataset's files from the Hub download cache once an import is
+    done with them. Whole videos were already moved into VIDEO_FOLDER; what is left
+    is metadata and packed files (LeRobot v3) that episodes were cut from, which
+    can be downloaded again. Returns the bytes freed."""
+    repo = _hub_repo(uri)
+    if not repo:
+        return 0
+    try:
+        from huggingface_hub import scan_cache_dir
+        info = scan_cache_dir()
+        hashes = [r.commit_hash for c in info.repos if c.repo_type == "dataset" and c.repo_id == repo
+                  for r in c.revisions]
+        if not hashes:
+            return 0
+        strategy = info.delete_revisions(*hashes)
+        strategy.execute()
+        log.info("Hub cache: removed %s (%.2f GB)", repo, strategy.expected_freed_size / 1e9)
+        return int(strategy.expected_freed_size)
+    except Exception:  # noqa: BLE001 - a cache we cannot clear is not an import failure
+        log.exception("could not clear the Hub cache of %s", repo)
+        return 0
+
+
+async def trim_cache(store: Any, keep: set[str] = frozenset()) -> int:
+    """Bring the cache back under its limits without a download in view."""
+    return await make_room(store, 0, keep)

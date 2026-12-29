@@ -533,6 +533,8 @@ class IngestWorker:
         log.info("metadata ready (host) for %s (title=%r)", video_id, info.get("title"))
 
         try:
+            from ambient.server import sources
+            await sources.make_room(self.store, sources.UNKNOWN_SIZE, keep={video_id})
             local_path, _ = await asyncio.to_thread(
                 download_youtube, video_id, source_url
             )

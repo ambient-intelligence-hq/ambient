@@ -159,7 +159,9 @@ class ObjectStoreConnector(Connector):
             client = self._client(u.scheme)
             await asyncio.to_thread(client.download_file, u.netloc, u.path.lstrip("/"), dest + ".part")
             os.replace(dest + ".part", dest)
-        return SourceHandle(local_path=dest, span=ref.span)
+        # Downloaded for this video: materialize moves it into VIDEO_FOLDER, where
+        # the cache can remove it, instead of linking to a copy nothing cleans up.
+        return SourceHandle(local_path=dest, span=ref.span, owned=not ref.span)
 
 
 def lerobot_splits(info: dict):
