@@ -101,8 +101,11 @@ record says where the video came from (`r2_key` in object storage, or
 have it. It is called where work starts (an index job, a session's first run,
 Studio's player), so readers below that keep reading the local file. Hub
 downloads for one video are moved into `VIDEO_FOLDER` (never linked into the
-Hub cache). `VIDEO_CACHE_MAX_GB` caps the folder; only re-fetchable files are
-evicted. Uploads with no bucket have no other copy.
+Hub cache). Every download (import, re-fetch, YouTube) first calls `sources.make_room`,
+which evicts the least recently used re-fetchable files until the file fits
+with `VIDEO_CACHE_MIN_FREE_GB` (default 2) left free on the volume;
+`VIDEO_CACHE_MAX_GB` is an optional extra cap. A Hub import clears that
+dataset from the Hub cache when it ends. Uploads with no bucket have no other copy.
 
 ## Tools and sandbox backends
 

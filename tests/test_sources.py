@@ -34,7 +34,8 @@ class Case(unittest.IsolatedAsyncioTestCase):
         self.videos = os.path.join(self.dir.name, "videos")
         os.makedirs(self.videos)
         for p in (mock.patch.object(settings, "video_folder", self.videos),
-                  mock.patch.object(settings, "video_cache_max_gb", 0.0)):
+                  mock.patch.object(settings, "video_cache_max_gb", 0.0),
+                  mock.patch.object(settings, "video_cache_min_free_gb", 0.0)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -143,7 +144,105 @@ class Cache(Case):
         self.assertEqual(sorted(os.listdir(self.videos)), ["vid_busy.mp4", "vid_kept.mp4", "vid_mid.mp4"])
 
 
+class MakeRoom(Case):
+    """Room is made before a download, against what the disk really has free."""
+
+    def disk(self, free: int):
+        """Pretend the volume has `free` bytes free; removing a file frees its size."""
+        state = {"free": free}
+        real_remove = os.remove
+
+        def remove(path):
+            state["free"] += os.path.getsize(path)
+            real_remove(path)
+        for p in (mock.patch.object(sources, "_free_bytes", lambda: state["free"]),
+                  mock.patch.object(sources.os, "remove", remove)):
+            p.start()
+            self.addCleanup(p.stop)
+        return state
+
+    def store(self):
+        self.bucket({"videos/vid_new.mp4": b"n" * 3_000_000})
+        mb = b"x" * 1_000_000
+        self.put("vid_a", mb, age=300)         # oldest, in object storage
+        self.put("vid_b", mb, age=200)         # an upload with no other copy
+        self.put("vid_c", mb, age=100)         # newest, from the Hub
+        return Store({"video_id": "vid_a", "r2_key": "videos/vid_a.mp4"},
+                     {"video_id": "vid_b", "source_type": "upload"},
+                     {"video_id": "vid_c", "source_type": "hf", "source_uri": "hf://datasets/o/s/c.mp4"},
+                     {"video_id": "vid_new", "r2_key": "videos/vid_new.mp4", "size_bytes": 3_000_000})
+
+    async def test_the_oldest_refetchable_files_go_until_the_download_fits(self):
+        store = self.store()
+        self.disk(1_500_000)
+        self.assertEqual(await sources.make_room(store, 2_000_000), 1)      # vid_a alone frees enough
+        self.assertEqual(sorted(os.listdir(self.videos)), ["vid_b.mp4", "vid_c.mp4"])
+
+    async def test_the_free_floor_is_kept_too(self):
+        store = self.store()
+        self.disk(2_100_000)
+        with mock.patch.object(settings, "video_cache_min_free_gb", 0.001):  # keep 1 MB spare
+            self.assertEqual(await sources.make_room(store, 2_000_000), 1)
+
+    async def test_it_says_so_when_only_files_with_no_other_copy_are_left(self):
+        store = self.store()
+        self.disk(100_000)
+        with self.assertRaisesRegex(sources.DiskFull, "not enough disk for a 5.00 GB video"):
+            await sources.make_room(store, 5_000_000_000)
+        self.assertEqual(os.listdir(self.videos), ["vid_b.mp4"])            # the upload is never removed
+
+    async def test_a_fetch_makes_room_before_it_downloads(self):
+        store = self.store()
+        self.disk(1_000_000)
+        seen = []
+        real = sources._from_bucket
+        def fetch(rec):
+            seen.append(sorted(os.listdir(self.videos)))                    # what is left when it starts
+            return real(rec)
+        with mock.patch.object(sources, "_from_bucket", fetch):
+            path = await sources.ensure_local(store, "vid_new")
+        self.assertEqual(seen, [["vid_b.mp4"]])                             # vid_a and vid_c went first
+        self.assertEqual(os.path.getsize(path), 3_000_000)
+
+    async def test_with_room_to_spare_nothing_is_removed(self):
+        store = self.store()
+        self.disk(10_000_000_000)
+        self.assertEqual(await sources.make_room(store, 2_000_000), 0)
+        self.assertEqual(len(os.listdir(self.videos)), 3)
+
+
+class HubCache(unittest.TestCase):
+    def test_the_repo_is_read_from_a_hub_uri(self):
+        self.assertEqual(sources._hub_repo("hf://datasets/PerceptronAI/EgoHome/data/test/a.mp4"), "PerceptronAI/EgoHome")
+        self.assertEqual(sources._hub_repo("hf://datasets/org/name@main/x.mp4"), "org/name")
+        self.assertIsNone(sources._hub_repo("s3://bucket/a.mp4"))
+        self.assertEqual(sources.drop_hub_cache("s3://bucket/a.mp4"), 0)
+
+    def test_only_that_datasets_revisions_are_deleted(self):
+        rev = lambda h: SimpleNamespace(commit_hash=h)
+        info = mock.Mock(repos=[SimpleNamespace(repo_type="dataset", repo_id="o/n", revisions=[rev("a"), rev("b")]),
+                                SimpleNamespace(repo_type="dataset", repo_id="o/other", revisions=[rev("c")]),
+                                SimpleNamespace(repo_type="model", repo_id="o/n", revisions=[rev("d")])])
+        info.delete_revisions.return_value = mock.Mock(expected_freed_size=5)
+        with mock.patch("huggingface_hub.scan_cache_dir", return_value=info):
+            self.assertEqual(sources.drop_hub_cache("hf://datasets/o/n/v.mp4"), 5)
+        info.delete_revisions.assert_called_once_with("a", "b")
+
+
 class Materialize(Case):
+    async def test_a_bucket_download_is_moved_into_the_cache_not_linked(self):
+        conn = connectors.ObjectStoreConnector.__new__(connectors.ObjectStoreConnector)
+        def download_file(bucket, key, dest):
+            with open(dest, "wb") as f:
+                f.write(b"clip")
+        conn._client = lambda scheme: SimpleNamespace(download_file=download_file)
+        from ambient.index.types import SourceRef
+        handle = await conn.open(SourceRef(uri="s3://b/a.mp4", source_type="s3"))
+        self.assertTrue(handle.owned)
+        dest = await connectors.materialize(handle, "vid_s")
+        self.assertFalse(os.path.islink(dest))
+        self.assertFalse(os.path.exists(handle.local_path))                # nothing left behind in _imports
+
     async def test_a_downloaded_file_is_moved_and_a_users_file_is_linked(self):
         cache = os.path.join(self.dir.name, "hub-cache")
         os.makedirs(os.path.join(cache, "blobs"))

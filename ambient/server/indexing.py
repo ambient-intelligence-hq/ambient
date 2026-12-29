@@ -622,6 +622,9 @@ class ImportRunner:
                         await self.index.set_video_meta(vid, meta)
                     counts["skipped_duplicate"] += 1
                     continue
+                if getattr(ref, "source_type", None) != "file":     # a local file is linked, not copied
+                    await sources.make_room(self.store, getattr(ref, "size_bytes", None) or sources.UNKNOWN_SIZE,
+                                            keep={vid})
                 handle = await connector.open(ref)
                 local = await materialize(handle, vid)
                 duration = ref.duration_s or await asyncio.to_thread(media._ffprobe_duration, local)
@@ -655,6 +658,8 @@ class ImportRunner:
             if n % 10 == 0:
                 await self._save_counts(import_id, counts, errors)
         await self._save_counts(import_id, counts, errors, done=True)
+        if refs:   # a Hub import's leftovers in the download cache (packed files, metadata)
+            await asyncio.to_thread(sources.drop_hub_cache, refs[0].uri)
         await self._forget_token(import_id)
         await self._let_go(import_id)
 
