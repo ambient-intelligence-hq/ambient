@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
 from ambient.jobs.executors import ItemError, ItemResult
+from ambient.jobs.manifest.apis import CHAT
 from ambient.jobs.manifest import (
     SOURCE,
     VIDEO,
@@ -124,7 +125,8 @@ class ModelAnswer:
 
 
 class ModelCallError(Exception):
-    """`kind`: rate_limit, timeout, server, spend_cap, engine_paused, bad_answer."""
+    """`kind`: rate_limit, timeout, server, spend_cap, engine_paused, bad_answer,
+    rejected (the provider refused this request itself: asking again changes nothing)."""
 
     def __init__(self, kind: str, message: str, cost_usd: float = 0.0,
                  call: Optional[dict[str, Any]] = None) -> None:
@@ -143,7 +145,8 @@ class Services:
     # (video_id, start, end, fps, max_side, max_frames) -> frames; start/end None = the whole video
     frames: Callable[..., Awaitable[list[Any]]]
     # (model, text, frames, schema, options) -> ModelAnswer, raising ModelCallError.
-    # options: system, max_tokens, thinking, temperature, params
+    # options: system, max_tokens, thinking, temperature, params; and for a step whose
+    # model takes another request than a chat completion, api and api_files
     model: Callable[[str, str, list[Any], dict[str, Any], dict[str, Any]], Awaitable[ModelAnswer]]
     # (video_id, layer, rows, source) -> None; rows are {start, end, text, data}
     publish: Callable[[str, str, list[dict[str, Any]], dict[str, Any]], Awaitable[None]]
@@ -611,7 +614,8 @@ class _VideoRun:
         parts = [text.strip(), when]
         if extra:
             parts.append("Fields for this row:\n" + json.dumps(extra, ensure_ascii=False, indent=1))
-        parts.append("Answer with one JSON object that matches the required schema.")
+        if step.api == CHAT:
+            parts.append("Answer with one JSON object that matches the required schema.")
         return "\n\n".join(parts)
 
     async def _request(self, step: Step, rids: list[str]) -> dict[str, Any]:
@@ -676,7 +680,8 @@ class _VideoRun:
             "request": {
                 "system": step.system, "prompt": _clip(prompt, MAX_KEPT_PROMPT_CHARS),
                 "settings": {"max_tokens": step.max_tokens, "thinking": step.thinking,
-                             "temperature": step.temperature, "params": step.params, "repair": step.repair},
+                             "temperature": step.temperature, "params": step.params, "repair": step.repair}
+                if step.api == CHAT else {"api": step.api, "params": step.params, **step.api_files},
                 "schema": req["schema"],
                 "frames": {"taken": len(frames), "sent": len(sent), "taken_at": stamps(frames),
                            "sent_at": stamps(sent), "max_side": step.frames.max_side if step.frames else None},
@@ -719,6 +724,8 @@ class _VideoRun:
         else:
             options = {"system": step.system, "max_tokens": step.max_tokens, "thinking": step.thinking,
                        "temperature": step.temperature, "params": step.params}
+            if step.api != CHAT:
+                options.update(api=step.api, api_files=step.api_files)
             if self.relay_id:
                 options["relay_id"] = self.relay_id
                 options.update(self._charge())

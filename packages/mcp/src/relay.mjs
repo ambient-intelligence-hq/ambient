@@ -29,12 +29,42 @@ const PROVIDER_TIMEOUT_MS = 600_000;
 const RETRY_MS = 3_000;
 const DRAIN_MS = 120_000; // on exit, how long calls in flight may take to finish
 
+// What a provider's error says, without what it quotes: its message and code.
+// A moderation error can carry the flagged input itself (OpenRouter's
+// `metadata.flagged_input`), and that text says nothing about the key.
+function errorSaid(body) {
+  if (typeof body === "string") {
+    return body;
+  }
+  const err = body?.error;
+  if (typeof err === "string") {
+    return err;
+  }
+  if (err && typeof err === "object") {
+    return [err.message, err.code, err.type].filter((v) => typeof v === "string" || typeof v === "number").join(" ");
+  }
+  return JSON.stringify(body ?? "");
+}
+
+// A refusal of what was sent (a flagged or blocked input), which is about this
+// one call whatever the status.
+export function contentRefusal(body) {
+  const err = body && typeof body === "object" ? body.error : null;
+  if (err && typeof err === "object" && err.metadata && (err.metadata.reasons || err.metadata.flagged_input)) {
+    return true;
+  }
+  return /flagged|moderat|blocked|violat|safety|content polic/i.test(errorSaid(body));
+}
+
 // A provider answer that means the key itself is refused, not this one call:
 // 401 (invalid), 402 (out of credit), 403 about the key or its limit (OpenRouter
 // also answers 403 for a flagged input, which is about the call).
 export function keyRefusal(status, body) {
-  const text = typeof body === "string" ? body : JSON.stringify(body ?? "");
+  const text = errorSaid(body);
   const said = text.slice(0, 300);
+  if (status === 403 && contentRefusal(body)) {
+    return null;
+  }
   if (status === 401) {
     return `the provider does not accept this key (401: ${said})`;
   }
@@ -46,6 +76,11 @@ export function keyRefusal(status, body) {
   }
   return null;
 }
+
+// The provider calls this program makes, by path. A chat completion is streamed
+// (see handle); any other is one request and one whole answer. A path that is
+// not here is refused: the key goes only to calls this program knows.
+export const PATHS = { "/chat/completions": { stream: true }, "/decisions": { stream: false } };
 
 export class Relay {
   constructor(
@@ -138,8 +173,8 @@ export class Relay {
 
   // Why a request is refused, or null to make the call.
   refuseReason(req) {
-    if (req.path !== "/chat/completions") {
-      return `this relay only makes chat completion calls, not ${JSON.stringify(req.path)}`;
+    if (!Object.hasOwn(PATHS, req.path)) {
+      return `this relay makes these calls only: ${Object.keys(PATHS).join(", ")}; not ${JSON.stringify(req.path)}`;
     }
     const body = req.body;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -211,14 +246,15 @@ export class Relay {
     // sends it back whole. Streaming keeps the provider's connection busy while
     // a model thinks for minutes: a request that returns nothing until the end
     // can be cut off by the provider (OpenRouter answered 504 after ~300 s).
-    const sent = { ...body, stream: true, stream_options: { include_usage: true } };
+    const streamed = PATHS[req.path].stream;
+    const sent = streamed ? { ...body, stream: true, stream_options: { include_usage: true } } : body;
     const began = Date.now();
     let res;
     let out;
     try {
       // The only request that carries the key, and it goes to the address
       // set in this program's settings, never to one from the request.
-      res = await this.fetch(this.endpoint, {
+      res = await this.fetch(streamed ? this.endpoint : `${this.config.providerUrl}${req.path}`, {
         method: "POST",
         headers: { authorization: `Bearer ${this.key}`, "content-type": "application/json" },
         body: JSON.stringify(sent),
@@ -272,8 +308,9 @@ export class Relay {
       status: res.status,
       seconds,
       cost_usd: cost,
-      tokens_in: usage?.prompt_tokens ?? null,
-      tokens_out: usage?.completion_tokens ?? null,
+      ...(streamed ? {} : { path: req.path }),
+      tokens_in: usage?.prompt_tokens ?? usage?.input_tokens ?? null,
+      tokens_out: usage?.completion_tokens ?? usage?.output_tokens ?? null,
       request_bytes: JSON.stringify(sent).length,
       streamed: Boolean(out?.object === "chat.completion" && out?.streamed),
       ...streamTiming(timing, began),

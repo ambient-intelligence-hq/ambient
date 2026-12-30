@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from ambient.jobs.manifest import apis as A
 from ambient.jobs.manifest import spec as S
 
 # The limits of an agent session's trace (the same numbers the engine's services use).
@@ -252,6 +253,8 @@ with where it is (`steps.check.read[1]`).
     ("output", "A JSON Schema file, or an inline schema. Every answer is checked against it (required)"),
     ("publish", "A layer name. On a full run this step's rows become annotations people see and search. Rows of other steps stay internal"),
     ("model, prompt, frames, group, max_rows", "Model steps (topic `model_steps`)"),
+    ("api, " + ", ".join(A.EXTRA_KEYS), "Model steps whose model takes another request than a chat completion "
+                                        "(topic `model_steps`)"),
     *[(k, "Model steps (topic `model_steps`)") for k in [", ".join(S._CALL)]],
     ("max_turns, timeout, at_once", "Agent steps (topic `agent_steps`)"),
     ("entry, rows_per_call, limits", "Code steps (topic `code_steps`)"),
@@ -431,6 +434,53 @@ Per step, or in `defaults`. All are part of the step's hash.
 `response_format`. Saving a manifest returns, for each model step, the values
 its calls will use with defaults filled in.
 
+## Models that take another request (`api`)
+
+Most models take a chat completion, and that is what a model step makes. A
+model that takes another request is called with `api`:
+
+{_table([(f"`{name}`" + (" (default)" if name == A.CHAT else ""), api.what[0].upper() + api.what[1:])
+         for name, api in A.APIS.items()], ("api", ""))}
+
+The step is written the same way: `model`, `rows`, `read`, `frames`, `prompt`
+and `output` mean what they mean above, and `params` still go to the provider
+as they are.
+
+### `api: decisions`
+
+For a decision model, which answers yes/no questions with a number from 0 to 1.
+
+```yaml
+gemini:
+  uses: model
+  model: google/gemini-decision-2
+  api: decisions
+  rows: look
+  read: [source.text, look.report]
+  frames: {{fps: 2, before: 1, after: 1, max: 16}}
+  prompt: prompts/state.md
+  questions: questions/rubric.json
+  output: schemas/gemini.json
+```
+
+- **What is sent.** `state`: the prompt (filled in as above, with the row's
+  time span and unused `read` fields), then each frame as a line
+  `Frame at <seconds> s:` and the image. `questions`: the questions file as
+  it is.
+- **`questions`** (required): a JSON file, a name for each question and the
+  question as the provider takes it, for example
+  `{{"object": {{"type": "noul", "instructions": "...", "criteria": {{"true": "...", "false": "..."}}}}}}`.
+- **`output`**: one number per question, under the question's name:
+  `{{"object": 0.02, "action": 0.9}}`. The schema's properties must be the
+  questions' names, each of type `number`. Saving the manifest checks this.
+- **Not taken:** {", ".join(f"`{k}`" for k in A.APIS[A.DECISIONS].refuses)}. The call has no text
+  answer to cap, repair or think about, and one call is one row. Values of
+  these in `defaults` are for the manifest's chat steps and are left out here.
+- **Checks:** `decisions` (a number came back for every question), then
+  `schema`.
+- **Through a relay:** the relay must be one that makes this call. An older
+  one refuses it and the run pauses, saying so: update `ambient-mcp`.
+
 ## The answer
 
 The first JSON object in the answer counts; it may sit inside a code fence or
@@ -438,6 +488,11 @@ after a `<think>` block. It is checked against `output`. Checks are recorded
 per call: `json`, `schema`, and for a group call `row_present` and
 `row_schema` per row. An answer that fails a check fails its row (kind
 `bad_answer`); with `repair: true` the model is asked once more first.
+
+A request the provider refuses for what it is (HTTP 400, 404, 413 or 422: a
+shape it does not take, a body too large, an image its filter blocks) fails
+its row with kind `rejected`. The same request would be refused again, so it
+is not tried again in the run.
 """
 
 
@@ -571,10 +626,11 @@ def _runs() -> str:
 - **What is tried again in the same run.** Only rows that got no answer:
   kinds `rate_limit`, `timeout`, `server`, `error`, `code_timeout`, up to the
   run's `max_attempts` (default 3). A row whose answer came and failed a
-  check is left as it is.
+  check, or whose request the provider refused (`rejected`), is left as it is.
 - **How a video ends.** `done` when no row failed. `rows_failed` when some row
   still has no answer after every attempt. `rows_rejected` when every failure
-  is an answer or code that did not pass a check. A new run, or a retry of the
+  is an answer or code that did not pass a check, or a request the provider
+  refused. A new run, or a retry of the
   run, runs every failed row once more whatever its kind.
 - **Publishing.** When a video of a full run is done, the rows of a step with
   `publish` replace that video's rows in the named layer. The annotation's
@@ -626,7 +682,7 @@ def read_topic(topic: str) -> dict[str, str]:
     return {"topic": topic, "title": title, "about": about, "text": render()}
 
 
-_MODEL_KEYS = {"model", "prompt", "frames", "group", "max_rows", "system", *S._CALL}
+_MODEL_KEYS = {"model", "prompt", "frames", "group", "max_rows", "system", "api", *A.EXTRA_KEYS, *S._CALL}
 _CODE_KEYS = {"entry", "rows_per_call", "limits"}
 _AGENT_KEYS = set(S._AGENT)
 

@@ -44,6 +44,8 @@ ANSWER_WAIT_SECONDS = 660
 # What a relay may report about itself, and how long each text may be.
 INFO_FIELDS = {"provider_base_url": 300, "client": 100, "version": 40}
 MAX_MODELS = 200
+# The provider path of a request that names none.
+CHAT_PATH = "/chat/completions"
 
 
 class RelayError(Exception):
@@ -224,9 +226,10 @@ async def info(broker: Any, relay_id: str) -> Optional[dict[str, Any]]:
 
 
 async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float,
-               charge: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+               charge: Optional[dict[str, Any]] = None, path: str = CHAT_PATH) -> dict[str, Any]:
     """One request through a user's relay: `body` is what the provider gets at
-    `/chat/completions`. Returns `{"status", "body"}` as the provider answered.
+    `path` (a chat completion unless said; a relay makes only the calls it knows,
+    and refuses any other path). Returns `{"status", "body"}` as the provider answered.
     Raises NeedsRelay, RelayTimeout or RelayRefused. `charge` says who the call
     is for (a job run's item); if the caller gives up before the answer comes,
     the answer's cost is still charged there when it arrives (see `answer`)."""
@@ -234,7 +237,7 @@ async def call(broker: Any, relay_id: str, body: dict[str, Any], timeout: float,
     if not await r.exists(_seen(relay_id)):
         raise NeedsRelay(f"no relay is connected for {relay_id}")
     request_id = f"rreq_{uuid.uuid4().hex}"
-    raw_body = json.dumps({"relay_id": relay_id, "body": body})
+    raw_body = json.dumps({"relay_id": relay_id, "body": body, **({"path": path} if path != CHAT_PATH else {})})
     await r.set(_req(request_id), raw_body, ex=int(timeout) + 60)
     await r.rpush(_pending(relay_id), request_id)
     began = time.monotonic()
@@ -324,7 +327,7 @@ async def next_request(broker: Any, relay_id: str, wait: float = MAX_WAIT_SECOND
         who = _instance(instance)
         await r.set(_taken(request_id), json.dumps({"instance": who, "at": time.time()}), ex=3600)
         trace.info("relay trace: %s handed %s to program %s", relay_id, request_id, who)
-        return {"id": request_id, "path": "/chat/completions", "body": req["body"]}
+        return {"id": request_id, "path": req.get("path") or CHAT_PATH, "body": req["body"]}
 
 
 async def answer(broker: Any, relay_id: str, request_id: str, payload: dict[str, Any],
@@ -400,5 +403,5 @@ class Channel:
     async def info(self) -> Optional[dict[str, Any]]:
         return await info(self.broker, self.relay_id)
 
-    async def call(self, body: dict[str, Any], timeout: float) -> dict[str, Any]:
-        return await call(self.broker, self.relay_id, body, timeout, charge=self.charge)
+    async def call(self, body: dict[str, Any], timeout: float, path: str = CHAT_PATH) -> dict[str, Any]:
+        return await call(self.broker, self.relay_id, body, timeout, charge=self.charge, path=path)

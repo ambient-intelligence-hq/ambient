@@ -29,6 +29,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
 from ambient.jobs.manifest.filters import Expr, FilterError, fields as filter_fields, parse_filter, to_text
+from ambient.jobs.manifest.apis import APIS, CHAT, EXTRA_KEYS
 
 FORMAT = "ambient.manifest/v1"
 MANIFEST_FILE = "manifest.yaml"
@@ -124,6 +125,10 @@ _STEP = {
         "frames": _FRAMES,
         "model": {"type": "string", "minLength": 1},
         "prompt": {"type": "string"},
+        "api": {"enum": sorted(APIS),
+                "description": f"The request this model takes (default {CHAT}). See the topic `model_steps`."},
+        **{key: {"type": "string", "description": "A JSON file of the manifest, for steps whose `api` takes it."}
+           for key in EXTRA_KEYS},
         "entry": {"type": "string", "pattern": r"^[\w./-]+\.py:[A-Za-z_]\w*$"},
         "output": {"oneOf": [{"type": "string"}, {"type": "object"}]},
         "group": {"enum": ["video"]},
@@ -233,6 +238,11 @@ class Step:
     system_path: Optional[str] = None
     system: str = DEFAULT_SYSTEM
     repair: bool = DEFAULT_REPAIR
+    # The request the model takes (ambient/jobs/manifest/apis.py), and the files
+    # that API takes beyond the prompt: {"questions": {...}}, parsed.
+    api: str = CHAT
+    api_files: dict[str, Any] = field(default_factory=dict)
+    api_paths: dict[str, str] = field(default_factory=dict)
     # An agent step's session settings.
     max_turns: int = DEFAULT_AGENT_TURNS
     timeout_seconds: float = DEFAULT_AGENT_SECONDS
@@ -246,6 +256,11 @@ class Step:
             return {"model": self.model or "(the engine's agent model)", "max_turns": self.max_turns,
                     "timeout": self.timeout_seconds, "at_once": self.at_once,
                     "system": self.system_path or "(the engine's agent prompt)"}
+        frames = None if self.frames is None else {
+            "fps": self.frames.fps, "before": self.frames.before, "after": self.frames.after,
+            "max_side": self.frames.max_side, "max": self.frames.max}
+        if self.api != CHAT:
+            return {"model": self.model, "api": self.api, "params": self.params, **self.api_paths, "frames": frames}
         return {"model": self.model, "max_tokens": self.max_tokens, "thinking": self.thinking,
                 "temperature": self.temperature, "params": self.params, "repair": self.repair,
                 "system": self.system_path or "(the engine's default)",
@@ -468,7 +483,7 @@ def load_manifest(files: dict[str, str]) -> Manifest:
             for key in ("entry", "rows_per_call", "limits"):
                 if key in raw:
                     problems.append((f"{at}.{key}", "only code steps take this"))
-            for key in ("frames", "group", *(k for k in _CALL if k != "system")):
+            for key in ("frames", "group", "api", *EXTRA_KEYS, *(k for k in _CALL if k != "system")):
                 if key in raw:
                     problems.append((f"{at}.{key}", "agent steps do not take this: the agent looks at the "
                                                     "video with its own tools"))
@@ -538,8 +553,39 @@ def load_manifest(files: dict[str, str]) -> Manifest:
                 step.frames = frames_of(raw.get("frames"))
             except KeyError:
                 problems.append((f"{at}.frames", "frames need a frame rate (fps), here or in defaults"))
+            api = APIS[raw.get("api", CHAT)]
+            step.api = api.name
+            for key in EXTRA_KEYS:
+                if key in raw and key not in api.takes:
+                    problems.append((f"{at}.{key}", f"only steps with an `api` that takes {key} have this "
+                                                    f"(api: {api.name} does not)"))
+            for key in api.refuses:
+                if key in raw:
+                    problems.append((f"{at}.{key}", f"a step with api: {api.name} does not take this: "
+                                                    f"it makes {api.what}"))
+            for key in api.takes:
+                file_path = _clean_path(raw[key]) if raw.get(key) else None
+                if not raw.get(key):
+                    problems.append((f"{at}.{key}", f"a step with api: {api.name} needs a {key} file"))
+                elif file_path is None or file_path not in clean:
+                    problems.append((f"{at}.{key}", f"no file {raw[key]!r} in the manifest"))
+                else:
+                    try:
+                        step.api_files[key] = json.loads(clean[file_path])
+                        step.api_paths[key] = file_path
+                    except json.JSONDecodeError as exc:
+                        problems.append((file_path, f"not valid JSON: {exc}"))
+            if api.name != CHAT:
+                # Chat-only settings from `defaults` are for the manifest's chat steps.
+                step.repair, step.group, step.system_path, step.system = False, None, None, ""
+                for key in ("model", "state", "questions", "stream"):
+                    if key in step.params:
+                        problems.append((f"{at}.params" if "params" in raw else "defaults.params",
+                                         f"{key!r} is set by the engine or by its own setting, not in params"))
+            if api.check is not None and len(step.api_files) == len(api.takes) and schema:
+                problems += api.check(at, step.api_files, schema)
         else:
-            for key in ("model", "prompt", *_CALL):
+            for key in ("model", "prompt", "api", *EXTRA_KEYS, *_CALL):
                 if key in raw:
                     problems.append((f"{at}.{key}", "only model steps take this"))
             entry = raw.get("entry")
@@ -703,6 +749,10 @@ def _hash_steps(manifest: Manifest) -> None:
             ident["model"] = s.model
             ident["prompt"] = manifest.files[s.prompt_path]
             ident["call"] = [s.max_tokens, s.thinking, s.temperature, s.params, s.system, s.repair]
+            if s.api != CHAT:
+                # What another API is asked: its own files in place of the chat settings.
+                ident["call"] = [s.params]
+                ident["api"] = [s.api, s.api_files]
         elif s.uses == "agent":
             # `timeout` and `at_once` say how the rows are run, not what is asked: they are not in the hash.
             ident["model"] = s.model

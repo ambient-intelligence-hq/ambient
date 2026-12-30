@@ -61,10 +61,35 @@ def fit_frames(frames: list[Any], max_images: int, max_inline_bytes: Optional[in
     return keep
 
 
+# The provider refused the request itself (its shape, its size, what is in it):
+# the same request would be refused again, so the row fails and is not retried.
+_REJECTED_STATUS = (400, 404, 413, 422)
+# Worth sending again after a pause (as ambient/server/llm_client.py does).
+_AGAIN_STATUS = (408, 429, 500, 502, 503, 504, 529)
+_AGAIN_DELAYS = (2.0, 8.0)
+
+
+# A 403 that is about what was sent (OpenRouter answers a flagged input this
+# way), not about the key or the account.
+_CONTENT_REFUSAL = re.compile(r"flagged|moderat|blocked|violat|safety|content polic", re.I)
+
+
+def _status_kind(status: int, text: str = "") -> str:
+    if status == 429:
+        return "rate_limit"
+    if status in _REJECTED_STATUS or status == 403 and _CONTENT_REFUSAL.search(text):
+        return "rejected"
+    return "timeout" if status == 408 else "server"
+
+
 def _kind(exc: BaseException) -> str:
     text = str(exc)
     if "HTTP 429" in text or "rate limit" in text.lower():
         return "rate_limit"
+    if any(text.startswith(f"HTTP {status} ") for status in _REJECTED_STATUS):
+        return "rejected"
+    if text.startswith("HTTP 403 ") and _CONTENT_REFUSAL.search(text):
+        return "rejected"
     if isinstance(exc, asyncio.TimeoutError) or "timeout" in text.lower():
         return "timeout"
     return "server"
@@ -153,6 +178,90 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         budget = mb.budget_for(base_url or settings.llm_base_url, model_id)
         return fit_frames(frame_list, budget.images, int(budget.inline_bytes * 0.9) if budget.inline_bytes else None)
 
+    def frame_url(frame: Any) -> str:
+        if getattr(frame, "frame_url", None):
+            return frame.frame_url
+        from ambient.llm import video_to_data_url
+        return video_to_data_url(frame.frame_file_path, "image/jpeg")
+
+    async def api_call(model_id: str, text: str, frame_list: list[Any], options: dict[str, Any],
+                       channel: Any) -> ModelAnswer:
+        """One call of a model that takes another request than a chat completion
+        (ambient/jobs/manifest/apis.py): one POST, one whole answer."""
+        import aiohttp
+        from urllib.parse import urlparse
+        from ambient.jobs.manifest.apis import APIS, ApiAnswerError
+        from ambient.llm import normalize_usage
+        from ambient.server import relay as relays
+        from ambient.server.pricing import estimate_cost
+
+        api, files = APIS[options["api"]], options.get("api_files") or {}
+        body = api.body(model_id, text, [(getattr(f, "timestamp", None), frame_url(f)) for f in frame_list],
+                        files, dict(options.get("params") or {}))
+        began = time.monotonic()
+        status, answer = 0, None
+        for attempt in range(len(_AGAIN_DELAYS) + 1):
+            try:
+                if channel is not None:
+                    got = await channel.call(body, timeout=relays.ANSWER_WAIT_SECONDS, path=api.path)
+                    status, answer = got["status"], got["body"]
+                    where = "the relay's provider"
+                else:
+                    endpoint = (settings.llm_base_url or "").rstrip("/") + api.path
+                    where = urlparse(endpoint).netloc or endpoint
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as http:
+                        async with http.post(endpoint, json=body, headers={
+                                "Authorization": f"Bearer {settings.llm_api_key}"}) as resp:
+                            status = resp.status
+                            raw = await resp.text()
+                    try:
+                        answer = json.loads(raw)
+                    except ValueError:
+                        answer = raw
+            except asyncio.CancelledError:
+                raise
+            except relays.NeedsRelay as exc:
+                raise ModelCallError("needs_relay", str(exc)) from None
+            except relays.RelayRefused as exc:
+                hint = (" This relay is an older one that only makes chat calls: update ambient-mcp."
+                        if "only makes chat completion calls" in str(exc) else "")
+                raise ModelCallError("relay_refused", f"the relay refused the call: {exc}{hint}") from None
+            except relays.RelayTimeout as exc:
+                raise ModelCallError("timeout", str(exc)) from None
+            except Exception as exc:  # noqa: BLE001 - classified for the job
+                raise ModelCallError(_kind(exc), f"{type(exc).__name__}: {str(exc)[:400]}") from None
+            if status in _AGAIN_STATUS and attempt < len(_AGAIN_DELAYS):
+                await asyncio.sleep(_AGAIN_DELAYS[attempt])
+                continue
+            break
+        usage = answer.get("usage") if isinstance(answer, dict) and isinstance(answer.get("usage"), dict) else None
+        norm = normalize_usage(usage) if usage else {}
+        cost = norm.pop("cost", None)
+        if cost is None and norm:
+            cost = estimate_cost(model_id, norm)
+        cost = float(cost or 0.0)
+        if broker is not None and cost and channel is None:
+            try:
+                await spend.add(broker, cost)
+            except Exception:  # noqa: BLE001 - the cap is best-effort, the answer is not
+                log.exception("could not add %.4f to today's spend", cost)
+        shown = answer if isinstance(answer, str) else json.dumps(
+            {k: v for k, v in answer.items() if k != "usage"} if isinstance(answer, dict) else answer,
+            ensure_ascii=False)
+        call = {"finish_reason": None, "status": status, "usage": usage, "answer": shown, "thinking": "",
+                "seconds": round(time.monotonic() - began, 2), "checks": []}
+        failed = status != 200 or not isinstance(answer, dict) or (answer.get("error") and "answers" not in answer)
+        if failed:
+            kind = _status_kind(status, str(shown)) if status != 200 else "server"
+            raise ModelCallError(kind, f"HTTP {status} from {where}: {str(shown)[:500]}", cost, call)
+        try:
+            output = api.output(files, answer)
+        except ApiAnswerError as exc:
+            call["checks"].append({"check": api.name, "ok": False, "message": str(exc)})
+            raise ModelCallError("bad_answer", f"not an answer of api {api.name}: {exc}", cost, call) from None
+        call["checks"].append({"check": api.name, "ok": True})
+        return ModelAnswer(output=output, cost_usd=cost, call=call)
+
     async def model(model_id: str, text: str, frame_list: list[Any], schema: dict[str, Any],
                     options: dict[str, Any]) -> ModelAnswer:
         from ambient.fast_mode import build_response_format
@@ -177,6 +286,8 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
                 err = (exc.detail or {}).get("error") or {} if isinstance(exc.detail, dict) else {}
                 kind = "spend_cap" if "spend" in (err.get("code") or "") else "engine_paused"
                 raise ModelCallError(kind, err.get("message") or str(exc)) from None
+        if options.get("api"):
+            return await api_call(model_id, text, frame_list, options, channel)
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
         if frame_list:
             content += construct_payload(frames=frame_list)

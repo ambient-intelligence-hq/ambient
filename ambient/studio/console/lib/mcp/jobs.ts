@@ -98,7 +98,10 @@ What the engine does by itself, so you know what it did not do:
 
 Settings a model step can set (or defaults: for all steps): model, max_tokens,
 thinking, temperature, params, system, repair, frames (fps, before, after,
-max_side, max), and for group: video steps max_rows. An agent step can set:
+max_side, max), and for group: video steps max_rows. A model that takes another
+request than a chat completion is called with api (api: decisions, with a
+questions file, for a decision model that answers each question with a
+number). An agent step can set:
 model, system, max_turns, timeout, at_once. read_docs topics "model_steps"
 and "agent_steps" give each one's meaning and default.
 
