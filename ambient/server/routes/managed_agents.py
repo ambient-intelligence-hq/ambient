@@ -495,7 +495,7 @@ async def _index_fields_from_request(request: Request, fields: dict) -> dict:
     if index is None:
         md = fields.get("metadata")
         return {"metadata": md} if isinstance(md, dict) and md else {}
-    from ambient.index.registry import INGEST_OVERRIDE_KEYS, resolve_collection
+    from ambient.index.registry import INGEST_OVERRIDE_KEYS, check_index_values, resolve_collection
 
     def _obj(name: str):
         v = fields.get(name)
@@ -515,6 +515,9 @@ async def _index_fields_from_request(request: Request, fields: dict) -> dict:
     if bad:
         raise bad_request(f"index overrides not allowed per file: {', '.join(bad)}",
                           {"allowed": list(INGEST_OVERRIDE_KEYS)})
+    problem = check_index_values(override)
+    if problem:
+        raise bad_request(problem)
     collection = await resolve_collection(index, fields.get("collection_id") or None)
     if collection is None:
         raise not_found("collection", str(fields.get("collection_id")))

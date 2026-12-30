@@ -164,6 +164,11 @@ class IndexConfig:
     segment_instruction: Optional[str] = None
     segment_thinking: bool = False
     segment_fields: tuple[str, ...] = ("label", "caption", "on_screen_text")
+    # The one-line task a segmenter is given: off | metadata (the video's own ``task``) |
+    # auto (that, else one written from a few frames). None = the segmenter's default.
+    segment_task: Optional[str] = None
+    # tempora_glm: answers per clip that are voted into one (1 or 3).
+    segment_votes: int = 1
     transcribe: bool = True
     embedding_provider: str = "openai"
     embedding_model: str = ""

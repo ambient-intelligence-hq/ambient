@@ -28,7 +28,15 @@ export const INDEX_STAGES = [
 ] as const;
 export type IndexStage = (typeof INDEX_STAGES)[number];
 
-export type Segmenter = "fixed" | "shots" | "vlm" | "tempora_modal";
+export type Segmenter =
+  | "fixed"
+  | "shots"
+  | "vlm"
+  | "tempora_modal"
+  | "tempora_glm";
+// The one-line task a segmenter is given: none, the video's own, or one
+// written from a few frames when the video has none.
+export type SegmentTask = "off" | "metadata" | "auto";
 export type EmbeddingInput = "frames" | "text";
 
 // A collection's index recipe (the collection keys of IndexConfig).
@@ -44,7 +52,11 @@ export interface IndexRecipe {
   segment_instruction?: string | null;
   segment_max_seconds?: number | null;
   segment_seconds?: number;
+  // Unset means the segmenter's own default (its `default_task`).
+  segment_task?: SegmentTask | null;
   segment_thinking?: boolean;
+  // Answers per clip that are voted into one (tempora_glm: 1 or 3).
+  segment_votes?: number;
   segmenter?: Segmenter;
   transcribe?: boolean;
 }
@@ -299,12 +311,17 @@ export interface IndexCapabilities {
   index_concurrency?: number;
   ingest_override_keys: string[];
   rerank: { available: boolean; provider: string | null; model: string | null };
+  segment_task_modes?: SegmentTask[];
   segmenters: {
     id: Segmenter;
     available: boolean;
     provides_captions: boolean;
+    default_task?: SegmentTask;
+    // It always sends the wording it was trained with.
+    fixed_instruction?: boolean;
     model?: string | null;
     reason?: string;
+    votes?: number[];
   }[];
   transcribe: { available: boolean; model: string | null };
 }

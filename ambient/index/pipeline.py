@@ -12,10 +12,10 @@ import time
 from typing import Any, Optional, Protocol, Sequence
 
 from ambient.config import settings
-from ambient.index import media
+from ambient.index import media, task_line
 from ambient.index.registry import (build_captioner, build_embedder, build_segmenter,
                                     build_transcriber)
-from ambient.index.segmenters import (DEFAULT_INSTRUCTION, FixedSegmenter, normalize_segments,
+from ambient.index.segmenters import (DEFAULT_INSTRUCTION, FixedSegmenter, ShotSegmenter, normalize_segments,
                                       split_long_segments)
 from ambient.index.transcriber import slice_transcript
 from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment, error_text
@@ -84,11 +84,15 @@ class IndexPipeline:
             t = time.monotonic()
             segmenter = build_segmenter(cfg)
             fallback = None
+            # The one-line task: the video's own, or (mode "auto") one written from a few frames.
+            task, task_source = (None, "none") if isinstance(segmenter, (FixedSegmenter, ShotSegmenter)) else \
+                await task_line.resolve(video_id, duration, segmenter=cfg.segmenter, configured=cfg.segment_task,
+                                        metadata_task=(meta or {}).get("task"))
             try:
                 raw = await segmenter.segment(video_id, duration_s=duration,
                                               instruction=cfg.segment_instruction or DEFAULT_INSTRUCTION,
                                               fields=cfg.segment_fields, thinking=cfg.segment_thinking,
-                                              task=(meta or {}).get("task"))
+                                              task=task)
                 segs = normalize_segments(raw, duration)
                 if not segs:
                     raise RuntimeError("segmenter returned no segments")
@@ -187,7 +191,9 @@ class IndexPipeline:
         tm["total"] = elapsed
         result = {"index_status": "ready", "segments_count": len(segs), "summary": summary,
                   "duration": duration, "index_seconds": elapsed, "index_timings": tm,
-                  "index_warnings": warnings, "index_error": None}
+                  "index_warnings": warnings, "index_error": None,
+                  # A task written for the segmenter is kept, so a reader can see what it was told.
+                  "index_segment_task": task if task_source == "written" and not fallback else None}
         if summary:
             # The roll-up summary replaces the old get_video_description output.
             result.update({"description": summary, "description_status": "ready"})
