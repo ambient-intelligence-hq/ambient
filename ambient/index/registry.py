@@ -14,13 +14,34 @@ DEFAULT_COLLECTION = "default"
 
 # Collection-level keys a caller may set, and which of them an ingest may override.
 COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                         "segment_fields", "transcribe", "embedding_provider", "embedding_model",
+                         "segment_fields", "segment_task", "segment_votes", "transcribe", "embedding_provider", "embedding_model",
                          "embedding_dimensions", "embedding_input", "embedding_frames_only",
                          "rerank_provider", "rerank_model")
-SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal")
+SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal", "tempora_glm")
+SEGMENT_VOTES = (1, 3)
 EMBEDDING_INPUTS = ("frames", "text")
 INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                        "segment_fields", "transcribe")
+                        "segment_fields", "segment_task", "segment_votes", "transcribe")
+
+
+def check_index_values(index: dict[str, Any]) -> Optional[str]:
+    """Why these index settings (a collection's, or one file's overrides) cannot be used, or None."""
+    from ambient.index.task_line import TASK_MODES
+    seg = index.get("segmenter")
+    if seg is not None and seg not in SEGMENTERS:
+        return f"index.segmenter must be one of {', '.join(SEGMENTERS)}"
+    task = index.get("segment_task")
+    if task is not None and task not in TASK_MODES:
+        return f"index.segment_task must be one of {', '.join(TASK_MODES)}"
+    votes = index.get("segment_votes")
+    if votes is not None and (isinstance(votes, bool) or not isinstance(votes, (int, float))
+                              or votes not in SEGMENT_VOTES):
+        return f"index.segment_votes must be one of {', '.join(map(str, SEGMENT_VOTES))}"
+    ei = index.get("embedding_input")
+    if ei is not None and ei not in EMBEDDING_INPUTS:
+        return (f"index.embedding_input must be one of {', '.join(EMBEDDING_INPUTS)} "
+                "(video input is not supported yet)")
+    return None
 
 
 def embedding_provider() -> str:
@@ -35,6 +56,8 @@ def default_index_settings() -> dict[str, Any]:
         "segment_instruction": settings.segmenter_instruction,
         "segment_thinking": settings.segmenter_thinking,
         "segment_fields": ["label", "caption", "on_screen_text"],
+        "segment_task": None,           # None = the segmenter's default (see task_line.mode_for)
+        "segment_votes": 1,
         "transcribe": settings.transcriber != "none",
         "embedding_provider": embedding_provider(),
         "embedding_model": settings.embedding_model,
@@ -70,12 +93,23 @@ def capabilities() -> dict[str, Any]:
         if not seg["available"]:
             seg["reason"] = "SEGMENTER_BASE_URL and SEGMENTER_MODEL are not set" if seg["id"] == "vlm" \
                 else "SEGMENTER_BASE_URL is not set"
+    from ambient.index.segmenters import tempora_glm
+    from ambient.index.task_line import TASK_MODES, mode_for
+    why_not = tempora_glm.available()
+    # It always sends the wording it was trained with, and can vote over several answers.
+    segmenters.append({"id": "tempora_glm", "available": why_not is None, "provides_captions": True,
+                       "model": settings.tempora_glm_model, "fixed_instruction": True,
+                       "fields": ["label", "caption"], "votes": list(SEGMENT_VOTES),
+                       **({"reason": why_not} if why_not else {})})
+    for seg in segmenters:
+        seg["default_task"] = mode_for(seg["id"], None)
     default_model = settings.embedding_model
     info = model_info(default_model, settings.embedding_dimension or None)
     stt_ready = settings.transcriber != "none" and bool(settings.stt_api_key or settings.openai_api_key)
     rerank = (settings.rerank_provider or "").lower()
     return {
         "segmenters": segmenters,
+        "segment_task_modes": list(TASK_MODES),
         "default_instruction": settings.segmenter_instruction or DEFAULT_INSTRUCTION,
         "embedding": {
             "provider": embedding_provider(), "model": default_model, "dimensions": info.dims,
@@ -121,7 +155,13 @@ def build_segmenter(cfg: IndexConfig):
         return TemporaModalSegmenter(base_url=settings.segmenter_base_url or "", api_key=settings.segmenter_api_key,
                                      window_s=settings.segmenter_window_s, overlap_s=settings.segmenter_overlap_s,
                                      concurrency=settings.segmenter_concurrency)
-    raise ValueError(f"unknown segmenter {cfg.segmenter!r} (fixed | shots | vlm | tempora_modal)")
+    if name == "tempora_glm":
+        from ambient.index.segmenters.tempora_glm import TemporaGLMSegmenter
+        return TemporaGLMSegmenter(model=settings.tempora_glm_model or "", api_key=settings.tempora_glm_api_key or "",
+                                   base_url=settings.tempora_glm_base_url, votes=cfg.segment_votes,
+                                   concurrency=settings.tempora_glm_concurrency,
+                                   describe="caption" in cfg.segment_fields)
+    raise ValueError(f"unknown segmenter {cfg.segmenter!r} ({' | '.join(SEGMENTERS)})")
 
 
 def build_captioner():

@@ -60,6 +60,8 @@ index = [
     "huggingface-hub>=0.30",
     "pyarrow>=16",
     "duckdb>=1.1",
+    # Frame-exact decode for the tempora_glm segmenter's contact sheets.
+    "av>=14",
 ]
 
 [build-system]

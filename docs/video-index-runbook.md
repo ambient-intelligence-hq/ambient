@@ -50,6 +50,30 @@ stitched. The video's `task` metadata is sent as the endpoint's `task` field
 fails, the video falls back to fixed segments and the file row records
 `index_segmenter_fallback`.
 
+Tempora on GLM 5.3 Flash (an OpenAI-compatible endpoint, e.g. Fireworks): set the
+collection's `"segmenter": "tempora_glm"` and
+
+```bash
+TEMPORA_GLM_MODEL=accounts/<account>/models/<model>   # the fine-tuned model's id
+TEMPORA_GLM_API_KEY=<key of the account that serves it>
+TEMPORA_GLM_BASE_URL=https://api.fireworks.ai/inference/v1   # the default
+TEMPORA_GLM_CONCURRENCY=4                             # requests in flight per process
+```
+
+- **Request:** the engine builds the request itself: frames at 3 fps tiled into time-stamped
+  contact sheets, exactly as in training. It needs PyAV (the `index` extra).
+- **Instruction:** always the wording the model was trained with; a collection's
+  `segment_instruction` is not sent.
+- **Output:** a label and a one-sentence caption per segment. It does not read on-screen text.
+- **Long videos:** over 2 minutes they are sent as 2-minute windows with 20 s overlap and stitched.
+- **`segment_task`** (off | metadata | auto): the one-line task it is given. `auto`, its
+  default, uses the video's `task` metadata, else writes one from 16 frames with the
+  caption model. A written task is kept on the video as `index_segment_task`.
+- **`segment_votes`** (1 | 3): with 3, each window is sent three times with the frames
+  shifted by 0.1 s and the answers are voted into one. More names come out right, at
+  three times the cost.
+- **Cost:** about $0.23 per hour of video per vote (`ESTIMATE_TEMPORA_GLM_USD_PER_HOUR`).
+
 Optional per stage (each falls back to `LLM_*`): `SEGMENTER_MODEL`,
 `SEGMENTER_BASE_URL`, `SEGMENTER_API_KEY`, `SEGMENTER_INPUT=frames|video`,
 `SEGMENTER_FPS`, `CAPTION_MODEL`, `CAPTION_BASE_URL`, `CAPTION_API_KEY`,
@@ -99,9 +123,9 @@ POST /v1/collections
   "segment_instruction": "Split the episode into the robot's manipulation steps..."}}
 ```
 
-`index` keys: `segmenter` (fixed | shots | vlm | tempora_modal),
+`index` keys: `segmenter` (fixed | shots | vlm | tempora_modal | tempora_glm),
 `segment_seconds`, `segment_instruction`, `segment_thinking`, `segment_fields`,
-`transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
+`segment_task`, `segment_votes`, `transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
 `embedding_model`, `embedding_dimensions`, `embedding_input` (frames | text),
 `embedding_frames_only`, `rerank_provider`, `rerank_model`. Omitted keys take the server defaults. A
 `default` collection always exists.

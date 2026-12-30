@@ -16,8 +16,8 @@ from fastapi import APIRouter, Body, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from ambient.index import media
-from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, EMBEDDING_INPUTS, SEGMENTERS,
-                                    capabilities, collection_index, resolve_collection)
+from ambient.index.registry import (COLLECTION_INDEX_KEYS, DEFAULT_COLLECTION, capabilities, check_index_values,
+                                    collection_index, resolve_collection)
 from ambient.index.search import SearchError
 from ambient.index.store.base import (annotation_view, check_layer, clean_annotations, clean_source,
                                       new_id, now)
@@ -58,13 +58,9 @@ def _clean_index(body_index: Any) -> dict:
     if unknown:
         raise bad_request(f"unknown index settings: {', '.join(unknown)}",
                           {"allowed": list(COLLECTION_INDEX_KEYS)})
-    seg = body_index.get("segmenter")
-    if seg is not None and seg not in SEGMENTERS:
-        raise bad_request(f"index.segmenter must be one of {', '.join(SEGMENTERS)}")
-    ei = body_index.get("embedding_input")
-    if ei is not None and ei not in EMBEDDING_INPUTS:
-        raise bad_request(f"index.embedding_input must be one of {', '.join(EMBEDDING_INPUTS)} "
-                          "(video input is not supported yet)")
+    problem = check_index_values(body_index)
+    if problem:
+        raise bad_request(problem)
     return {k: v for k, v in body_index.items()}
 
 

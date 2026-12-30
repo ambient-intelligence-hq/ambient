@@ -162,9 +162,21 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
     if cfg.segmenter == "vlm":
         frames = total_s * settings.segmenter_fps
         seg_cost = frames * img_tok * settings.estimate_llm_usd_per_mtok / 1e6
+    elif cfg.segmenter == "tempora_glm":
+        from ambient.index import task_line
+        from ambient.index.segmenters.tempora_sheets import OVERLAP_S, WINDOW_S
+        # A video longer than one window is sent as overlapping windows, so the overlap is
+        # paid for twice; every vote is one more request per window.
+        sent_s = sum(d if d <= WINDOW_S else d * WINDOW_S / (WINDOW_S - OVERLAP_S) for d in (x or med for x in durations))
+        seg_cost = sent_s / 3600.0 * settings.estimate_tempora_glm_usd_per_hour * max(1, cfg.segment_votes)
+        if task_line.mode_for(cfg.segmenter, cfg.segment_task) == "auto":
+            # One small call per video writes the task line when the video has none.
+            seg_cost += len(durations) * (task_line.FRAMES * img_tok * settings.estimate_llm_usd_per_mtok
+                                          + 60 * settings.estimate_llm_out_usd_per_mtok) / 1e6
     # Segmenters that caption (vlm, tempora_modal) skip the captioner; only the
     # text-only roll-up remains (~1 call per video, counted per segment below).
-    captioned = cfg.segmenter in ("vlm", "tempora_modal")
+    captioned = cfg.segmenter in ("vlm", "tempora_modal") or (
+        cfg.segmenter == "tempora_glm" and "caption" in cfg.segment_fields)
     cap_frames = 0 if captioned else n_seg * settings.caption_frames_per_segment
     cap_cost = (cap_frames * img_tok + n_seg * 150) * settings.estimate_llm_usd_per_mtok / 1e6
     cap_cost += (0 if captioned else n_seg * 120) * settings.estimate_llm_out_usd_per_mtok / 1e6
@@ -181,7 +193,10 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
                             f"median ({med:.0f}s). ~{img_tok} tokens per image; transcription is charged "
                             f"per minute even when a video has no audio."
                             + (" Tempora GPU time on Modal is not included." if cfg.segmenter == "tempora_modal"
-                               else ""))}
+                               else "")
+                            + (f" Tempora on GLM is counted at ${settings.estimate_tempora_glm_usd_per_hour:.2f} per "
+                               f"hour of video" + (f", times {cfg.segment_votes} votes." if cfg.segment_votes > 1 else ".")
+                               if cfg.segmenter == "tempora_glm" else ""))}
 
 
 _IMPORT_LOCK_SECONDS = 120

@@ -709,13 +709,24 @@ function TextFilter({
   );
 }
 
+function taskLabel(mode: string): string {
+  if (mode === "off") {
+    return "None";
+  }
+  return mode === "metadata"
+    ? "The video's own, if it has one"
+    : "The video's own, else written from its frames";
+}
+
 function recipeRows(c: Collection): [string, string][] {
   const r = c.index;
   return [
     ["Segment", segmenterLabel(r)],
     [
       "Caption",
-      r.segmenter === "vlm" || r.segmenter === "tempora_modal"
+      r.segmenter === "vlm" ||
+      r.segmenter === "tempora_modal" ||
+      r.segmenter === "tempora_glm"
         ? "From the segmenter"
         : "Caption model",
     ],
@@ -826,8 +837,22 @@ function RecipeDetails({ collection: c }: { collection: Collection }) {
       "Longest segment",
       r.segment_max_seconds ? `${r.segment_max_seconds} s` : "No limit",
     ],
-    ["Segmenter instruction", r.segment_instruction || "The built-in default"],
-    ["Model thinking", r.segment_thinking ? "On" : "Off"],
+    ...(r.segmenter === "tempora_glm"
+      ? ([
+          ["Segmenter instruction", "The wording the model was trained with"],
+          ["Task line", taskLabel(r.segment_task ?? "auto")],
+          [
+            "Answers per clip",
+            r.segment_votes === 3 ? "3, voted into one" : "1",
+          ],
+        ] as [string, string][])
+      : ([
+          [
+            "Segmenter instruction",
+            r.segment_instruction || "The built-in default",
+          ],
+          ["Model thinking", r.segment_thinking ? "On" : "Off"],
+        ] as [string, string][])),
     ["Transcription", r.transcribe ? "On" : "Off"],
     [
       "Embedding model",

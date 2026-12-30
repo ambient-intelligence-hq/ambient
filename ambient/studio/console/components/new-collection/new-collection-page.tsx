@@ -54,6 +54,7 @@ import type {
   IndexCapabilities,
   IndexRecipe,
   Segmenter,
+  SegmentTask,
 } from "@/lib/ambient/index-types";
 import {
   isMetadataFile,
@@ -98,6 +99,7 @@ const PRESETS: { id: Preset; label: string; hint: string }[] = [
 const SEGMENTER_NAMES: Record<Segmenter, string> = {
   fixed: "Fixed length",
   shots: "Shot cuts",
+  tempora_glm: "Tempora on GLM (Fireworks)",
   tempora_modal: "Tempora (Modal endpoint)",
   vlm: "Vision model",
 };
@@ -1413,13 +1415,24 @@ function RecipeRows({
   caps?: IndexCapabilities;
 }) {
   const seg = caps?.segmenters.find((s) => s.id === recipe.segmenter);
+  const glm = recipe.segmenter === "tempora_glm";
   const modelCuts =
-    recipe.segmenter === "vlm" || recipe.segmenter === "tempora_modal";
+    recipe.segmenter === "vlm" || recipe.segmenter === "tempora_modal" || glm;
   return (
     <div className="flex flex-col border border-line">
       <Stage hint="Where each moment starts and ends." name="Segment">
         <Select
-          onValueChange={(v) => patch({ segmenter: v as Segmenter })}
+          onValueChange={(v) =>
+            // The task line and votes belong to Tempora on GLM, the only
+            // segmenter that shows them: a choice made there must not follow
+            // the collection to a segmenter where it cannot be seen.
+            patch({
+              segmenter: v as Segmenter,
+              ...(v === "tempora_glm"
+                ? {}
+                : { segment_task: undefined, segment_votes: undefined }),
+            })
+          }
           value={recipe.segmenter}
         >
           <SelectTrigger
@@ -1437,7 +1450,48 @@ function RecipeRows({
             ))}
           </SelectContent>
         </Select>
-        {modelCuts ? (
+        {glm ? (
+          <>
+            <span className="text-muted-foreground text-xs">
+              Uses the instruction the model was trained with.
+            </span>
+            <label className="flex flex-col gap-1 text-muted-foreground text-xs">
+              Task line (one sentence on what the video shows)
+              <Select
+                onValueChange={(v) =>
+                  patch({ segment_task: v as SegmentTask })
+                }
+                value={recipe.segment_task ?? seg?.default_task ?? "auto"}
+              >
+                <SelectTrigger
+                  aria-label="Task line"
+                  className="h-[38px]! w-full rounded-md border-line-strong bg-background text-[13px] text-foreground"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">
+                    The video&apos;s own, else written from its frames
+                  </SelectItem>
+                  <SelectItem value="metadata">
+                    The video&apos;s own, if it has one
+                  </SelectItem>
+                  <SelectItem value="off">None</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="flex min-h-8 items-center gap-2 text-[13px]">
+              <Checkbox
+                checked={recipe.segment_votes === 3}
+                onCheckedChange={(v) =>
+                  patch({ segment_votes: v === true ? 3 : 1 })
+                }
+              />
+              Ask three times and vote (more accurate, three times the cost)
+            </label>
+          </>
+        ) : null}
+        {modelCuts && !glm ? (
           <>
             <label className="flex flex-col gap-1 text-muted-foreground text-xs">
               Instruction (the default is shown; edit to override)

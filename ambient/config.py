@@ -124,6 +124,13 @@ class Settings(BaseSettings):
     segmenter_overlap_s: float = 20.0
     segmenter_max_dim: int = 448
     segmenter_concurrency: int = 4              # tempora_modal: concurrent jobs per process
+    # Tempora on GLM 5.3 Flash (SEGMENTER=tempora_glm): an OpenAI-compatible endpoint that
+    # serves the fine-tuned model. Its own settings, so one engine can offer it next to
+    # tempora_modal. Off until the model and key are set.
+    tempora_glm_model: str | None = None
+    tempora_glm_api_key: str | None = None
+    tempora_glm_base_url: str = "https://api.fireworks.ai/inference/v1"
+    tempora_glm_concurrency: int = 4            # requests in flight per process
     # Captioning (segments the segmenter did not caption) and roll-up summaries.
     caption_model: str | None = None
     caption_base_url: str | None = None
@@ -167,6 +174,8 @@ class Settings(BaseSettings):
     estimate_embed_text_usd_per_mtok: float = 0.15
     estimate_text_tokens_per_segment: int = 80
     estimate_stt_usd_per_min: float = 0.006
+    # tempora_glm, per hour of video and per vote: 3 frames a second at 144 tokens each.
+    estimate_tempora_glm_usd_per_hour: float = 0.23
 
     # Local video storage when running from source. The Docker image and installer
     # set VIDEO_FOLDER=/data/videos. Override with VIDEO_FOLDER.

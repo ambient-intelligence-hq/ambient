@@ -9,6 +9,7 @@ import type {
 const SEGMENTER_LABELS: Record<Segmenter, string> = {
   fixed: "Fixed-length segments",
   shots: "Shot cuts",
+  tempora_glm: "Tempora (GLM) segments",
   tempora_modal: "Tempora segments",
   vlm: "Vision-model segments",
 };
