@@ -29,7 +29,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
 from ambient.jobs.manifest.filters import Expr, FilterError, fields as filter_fields, parse_filter, to_text
-from ambient.jobs.manifest.apis import APIS, CHAT, EXTRA_KEYS
+from ambient.jobs.manifest.apis import APIS, CHAT, EXTRA_KEYS, api_of
 
 FORMAT = "ambient.manifest/v1"
 MANIFEST_FILE = "manifest.yaml"
@@ -555,6 +555,10 @@ def load_manifest(files: dict[str, str]) -> Manifest:
                 problems.append((f"{at}.frames", "frames need a frame rate (fps), here or in defaults"))
             api = APIS[raw.get("api", CHAT)]
             step.api = api.name
+            known = api_of(step.model)
+            if known and known != api.name:
+                problems.append((f"{at}.api", f"{step.model} takes api: {known}, not {api.name} "
+                                              "(see the topic `model_steps`)"))
             for key in EXTRA_KEYS:
                 if key in raw and key not in api.takes:
                     problems.append((f"{at}.{key}", f"only steps with an `api` that takes {key} have this "

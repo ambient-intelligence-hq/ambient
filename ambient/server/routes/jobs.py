@@ -27,6 +27,7 @@ from ambient.server import pricing
 from ambient.server import relay as relays
 from ambient.server.auth import require_api_key
 from ambient.jobs.manifest import ManifestError, load_manifest, recipe_spec
+from ambient.jobs.manifest.apis import CHAT, api_of
 from ambient.jobs.manifest.docs import list_topics, read_topic, topic_for
 from ambient.server.errors import APIError, bad_request, conflict, not_found
 from ambient.server.scope import is_public, owner_of, public_video_ids, require_scope_allows
@@ -641,7 +642,8 @@ async def job_doc(topic: str) -> dict:
 async def job_models(request: Request, model: list[str] = Query(default=[])) -> dict:
     """What this engine knows about models for manifest steps: the price it
     counts calls at (none means calls are costed at $0), how many images and
-    inline bytes one request is planned to carry (measured, or a default), and
+    inline bytes one request is planned to carry (measured, or a default), the
+    request it takes (`api`: chat unless it is known to take another), and
     what was measured about the deployment. Without `model`, the models the
     LLM endpoint itself lists."""
     import dataclasses
@@ -670,7 +672,8 @@ async def job_models(request: Request, model: list[str] = Query(default=[])) -> 
         if caps is not None:
             measured = {k: (sorted(v) if isinstance(v, (set, frozenset)) else list(v) if isinstance(v, tuple) else v)
                         for k, v in dataclasses.asdict(caps).items()}
-        data.append({"type": "job_model", "model": mid, "price": pricing._find_pricing(mid),
+        data.append({"type": "job_model", "model": mid, "api": api_of(mid) or CHAT,
+                     "price": pricing._find_pricing(mid),
                      "request": {"images": budget.images, "inline_bytes": budget.inline_bytes,
                                  "source": budget.source},
                      "measured": measured})

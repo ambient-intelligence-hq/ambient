@@ -19,7 +19,7 @@ CHAT = "chat"
 DECISIONS = "decisions"
 
 # Step keys that only mean something for a chat completion.
-_CHAT_ONLY = ("max_tokens", "thinking", "temperature", "system", "repair", "group", "max_rows")
+_CHAT_ONLY = ("max_tokens", "thinking", "temperature", "system", "repair", "group")
 
 
 class ApiAnswerError(ValueError):
@@ -114,6 +114,21 @@ APIS: dict[str, Api] = {
                    takes=("questions",), refuses=_CHAT_ONLY,
                    check=_decisions_check, body=_decisions_body, output=_decisions_output),
 }
+# Models known to take another request than a chat completion. A model that is
+# not here is taken to be a chat model unless its step says otherwise.
+MODEL_APIS: dict[str, str] = {"google/gemini-decision-2": DECISIONS}
+
+
+def api_of(model: Optional[str]) -> Optional[str]:
+    """The API a model is known to take, or None when nothing is known about it."""
+    if not model:
+        return None
+    if model in MODEL_APIS:
+        return MODEL_APIS[model]
+    slug = model.split("/")[-1]
+    return next((api for mid, api in MODEL_APIS.items() if mid.split("/")[-1] == slug), None)
+
+
 # Every step key some API takes beyond a chat step's own.
 EXTRA_KEYS = tuple(sorted({key for api in APIS.values() for key in api.takes}))
 # The provider paths a relay is asked to call.

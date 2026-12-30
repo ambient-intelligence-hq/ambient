@@ -145,6 +145,55 @@ Look at several parts of it before you answer. Leave a list empty when nothing f
                                                               "summary": {"type": "string"}}}, indent=2) + "\n",
         },
     },
+    "caption-certainty": {
+        "about": "A decision model says how sure it is of each caption: one number from 0 to 1 per question "
+                 "(`api: decisions`), and a code step turns the numbers into a verdict.",
+        "files": {
+            "manifest.yaml": """\
+format: ambient.manifest/v1
+name: caption-certainty
+description: How sure is a decision model that each caption names the right object and action?
+source:
+  layer: captions        # a layer the dataset has
+steps:
+  certainty:
+    uses: model
+    model: google/gemini-decision-2
+    api: decisions
+    rows: source
+    read: [source.text]
+    frames: {fps: 2, before: 1s, after: 1s, max: 16}
+    prompt: prompts/state.md
+    questions: questions/caption.json
+    output: schemas/certainty.json
+  verdict:
+    uses: code
+    rows: certainty
+    read: [certainty.object, certainty.action]
+    entry: steps/verdict.py:verdict
+    output:
+      type: object
+      required: [verdict]
+      properties:
+        verdict: {enum: [accepted, check, wrong]}
+""",
+            "prompts/state.md": """\
+You check the caption given to a short span of a video against its frames.
+Caption to check: "{source.text}"
+""",
+            "questions/caption.json": '{\n  "object": {\n    "type": "noul",\n    "instructions": "The object in the caption is the kind of thing the frames show.",\n    "criteria": {\n      "true": "The frames show that kind of object.",\n      "false": "The frames show another kind of object, or none."\n    }\n  },\n  "action": {\n    "type": "noul",\n    "instructions": "The action in the caption is what happens in the frames.",\n    "criteria": {\n      "true": "That action happens.",\n      "false": "Something else happens."\n    }\n  }\n}\n',
+            "schemas/certainty.json": '{\n  "type": "object",\n  "additionalProperties": false,\n  "required": [\n    "object",\n    "action"\n  ],\n  "properties": {\n    "object": {\n      "type": "number"\n    },\n    "action": {\n      "type": "number"\n    }\n  }\n}\n',
+            "steps/verdict.py": """\
+def verdict(rows: list[dict]) -> list[dict]:
+    out = []
+    for row in rows:
+        low = min(row["certainty.object"], row["certainty.action"])
+        out.append({"row_id": row["row_id"],
+                    "verdict": "accepted" if low >= 0.8 else "wrong" if low <= 0.2 else "check"})
+    return out
+""",
+        },
+    },
     "layer-check": {
         "about": "Rows from an annotation layer the dataset already has: check each caption against the frames.",
         "files": {
@@ -651,7 +700,7 @@ def _runs() -> str:
 def _examples() -> str:
     parts = ["# Example manifests",
              "Each is complete and passes the checks as it is. Before a run, replace `MODEL_ID` with a "
-             "real model, and in `layer-check` the layer with one the dataset has."]
+             "real model, and in `layer-check` and `caption-certainty` the layer with one the dataset has."]
     for name, ex in EXAMPLES.items():
         parts.append(f"## {name}\n\n{ex['about']}\n\n{_files_text(ex['files'])}")
     return "\n\n".join(parts) + "\n"
@@ -662,7 +711,8 @@ TOPICS: dict[str, tuple[str, str, Callable[[], str]]] = {
                  _manifest),
     "sources": ("Sources", "Where rows come from: a layer (the index's own segments and summaries are layers "
                            "too), each video, or fixed windows. The fields each gives.", _sources),
-    "model_steps": ("Model steps", "What a call is made of, frames, every call setting and its default, the checks.",
+    "model_steps": ("Model steps", "What a call is made of, frames, every call setting and its default, the checks. Models that "
+                    "take another request than a chat completion (`api: decisions`: a number per question).",
                     _model_steps),
     "agent_steps": ("Agent steps", "One session of the video agent per row: settings, cost, limits, the "
                                    "record of what it did, how it fails.", _agent_steps),

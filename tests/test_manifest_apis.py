@@ -14,7 +14,7 @@ from aiohttp import web
 
 from ambient.config import settings
 from ambient.jobs.manifest import ManifestError, load_manifest
-from ambient.jobs.manifest.apis import APIS, PATHS, frame_parts
+from ambient.jobs.manifest.apis import APIS, PATHS, api_of, frame_parts
 from ambient.jobs.manifest_run import ManifestExecutor, ModelAnswer, ModelCallError, RowsFailed, Services
 from tests.test_manifest_runs import MemoryRows
 
@@ -123,6 +123,28 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(found["steps.code.api"], "only model steps take this")
         found = problems(edit(lambda d, f: d["steps"]["look"].update(api="embeddings")))
         self.assertEqual(found[0][0], "steps.look.api")
+
+    def test_a_model_known_to_take_another_api_must_say_so(self):
+        found = problems(edit(lambda d, f: d["steps"]["look"].update(model="google/gemini-decision-2")))
+        self.assertEqual(found, [("steps.look.api", "google/gemini-decision-2 takes api: decisions, not chat "
+                                                    "(see the topic `model_steps`)")])
+        self.assertEqual(api_of("google/gemini-decision-2"), "decisions")
+        self.assertEqual(api_of("gemini-decision-2"), "decisions")
+        self.assertIsNone(api_of("some/observer"))
+        # A model nothing is known about may be called either way.
+        load_manifest(edit(lambda d, f: d["steps"]["gemini"].update(model="other/decider")))
+
+    def test_the_docs_say_how_and_the_example_loads(self):
+        from ambient.jobs.manifest.docs import EXAMPLES, list_topics, read_topic
+        m = load_manifest(EXAMPLES["caption-certainty"]["files"])
+        self.assertEqual([(s.id, s.api) for s in m.steps if s.uses == "model"], [("certainty", "decisions")])
+        about = next(t["about"] for t in list_topics() if t["topic"] == "model_steps")
+        self.assertIn("api: decisions", about)
+        text = read_topic("model_steps")["text"]
+        for said in ("## Models that take another request (`api`)", "questions: questions/rubric.json",
+                     "kind `rejected`"):
+            self.assertIn(said, text)
+        self.assertNotIn("`max_rows`", text.split("**Not taken:**")[1].split("\n")[0])
 
     def test_every_api_has_a_path_a_relay_can_be_asked_for(self):
         self.assertEqual(PATHS, ("/chat/completions", "/decisions"))
@@ -290,6 +312,7 @@ class RunTest(unittest.IsolatedAsyncioTestCase):
                          {'{"action": 0.9, "object": 0.02}'})
         record = next(c for c in self.rows.kept_calls.values() if c["step"] == "gemini")
         self.assertEqual(record["request"]["settings"]["api"], "decisions")
+        self.assertEqual((record["request"]["kind"], record["request"]["system"]), ("decisions", None))
         self.assertEqual(record["request"]["settings"]["questions"], QUESTIONS)
 
     async def test_a_rejected_row_fails_alone_and_the_run_does_not_try_the_video_again(self):

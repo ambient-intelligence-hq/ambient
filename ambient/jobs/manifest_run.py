@@ -678,7 +678,9 @@ class _VideoRun:
             "manifest": self.m.name, "video_id": self.video_id, "row_ids": list(req["row_ids"]),
             "model": step.model,
             "request": {
-                "system": step.system, "prompt": _clip(prompt, MAX_KEPT_PROMPT_CHARS),
+                **({"kind": step.api} if step.api != CHAT else {}),
+                "system": step.system if step.api == CHAT else None,
+                "prompt": _clip(prompt, MAX_KEPT_PROMPT_CHARS),
                 "settings": {"max_tokens": step.max_tokens, "thinking": step.thinking,
                              "temperature": step.temperature, "params": step.params, "repair": step.repair}
                 if step.api == CHAT else {"api": step.api, "params": step.params, **step.api_files},
