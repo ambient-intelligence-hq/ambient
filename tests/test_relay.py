@@ -93,6 +93,13 @@ class QueueTest(RedisCase):
         self.assertEqual(await self.redis.llen(f"relay:{self.rid}:pending"), 0)
         self.assertFalse(await self.redis.exists(f"relay:req:{got[0]['id']}"))
 
+    async def test_a_request_is_a_chat_completion_unless_it_names_another_path(self):
+        await self.connect()
+        got = self.fake_relay(lambda req: {"status": 200, "body": {"ok": True}})
+        await relay.call(self.broker, self.rid, {"model": "m"}, timeout=5)
+        await relay.call(self.broker, self.rid, {"model": "m", "state": []}, timeout=5, path="/decisions")
+        self.assertEqual([r["path"] for r in got], ["/chat/completions", "/decisions"])
+
     async def test_no_relay_no_call(self):
         with self.assertRaises(relay.NeedsRelay):
             await relay.call(self.broker, self.rid, {"model": "m"}, timeout=5)
@@ -310,6 +317,35 @@ class ModelServiceTest(RedisCase):
                 await self.services().model("some/model", "Describe", [], {}, {"relay_id": self.rid})
             self.assertEqual(ctx.exception.kind, "engine_paused")
         await self.redis.delete(f"test:{tag}:spend", f"test:{tag}:pause")
+
+    async def test_a_decision_call_goes_to_the_relay_with_its_path_and_comes_back_as_numbers(self):
+        await self.connect(provider_base_url="https://openrouter.ai/api/v1")
+        got = self.fake_relay(lambda req: {"status": 200, "body": {
+            "answers": {"object": {"noul": 0.02}}, "usage": {"input_tokens": 11075, "cost": 0.0022}}})
+        questions = {"object": {"type": "noul", "instructions": "The object is the right kind of thing."}}
+        options = {"relay_id": self.rid, "api": "decisions", "api_files": {"questions": questions}, "params": {}}
+        answer = await self.services().model("google/gemini-decision-2", "Name to check", [], {}, options)
+        self.assertEqual(answer.output, {"object": 0.02})
+        self.assertAlmostEqual(answer.cost_usd, 0.0022)
+        self.assertEqual(got[0]["path"], "/decisions")
+        self.assertEqual(got[0]["body"], {"model": "google/gemini-decision-2", "state": ["Name to check"],
+                                          "questions": questions})
+
+    async def test_through_a_relay_a_blocked_input_is_rejected_and_an_old_relay_says_to_update(self):
+        await self.connect(provider_base_url="https://openrouter.ai/api/v1")
+        replies = [{"status": 400, "body": {"error": {"message": "Input blocked"}}},
+                   {"refused": 'this relay only makes chat completion calls, not "/decisions"'}]
+        got = self.fake_relay(lambda req: replies.pop(0))
+        options = {"relay_id": self.rid, "api": "decisions", "api_files": {"questions": {"object": {}}}}
+        with self.assertRaises(ModelCallError) as ctx:
+            await self.services().model("google/gemini-decision-2", "Name to check", [], {}, options)
+        self.assertEqual(ctx.exception.kind, "rejected")
+        self.assertIn("Input blocked", str(ctx.exception))
+        self.assertEqual(len(got), 1)                       # not sent again
+        with self.assertRaises(ModelCallError) as ctx:
+            await self.services().model("google/gemini-decision-2", "Name to check", [], {}, options)
+        self.assertEqual(ctx.exception.kind, "relay_refused")
+        self.assertIn("update ambient-mcp", str(ctx.exception))
 
     async def test_relay_failures_become_kinds_the_run_knows(self):
         svc = self.services()

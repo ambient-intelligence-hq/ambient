@@ -40,7 +40,8 @@ The order of work:
 1. describe_dataset(collection): what the dataset has, including its
    annotation layers with their fields. This decides the source.
 2. read_docs: the format.
-3. list_models: which models there are, their prices and request limits.
+3. list_models: which models there are, their prices and request limits, and
+   the request each takes (api: a decision model needs api: decisions on its step).
 4. save_manifest(files): check and save.
 5. preview_step, then try_step, on one video: what a step sends, and what
    comes back, before a run is paid for. An agent step takes minutes: follow
@@ -65,7 +66,9 @@ What the tools do:
   how it ended, its usage, and each thing the agent thought, called and got
   back). For a model step: the system prompt, the prompt as
   sent, the settings, the frame times, the answer and the thinking as they
-  came, the token usage, and the checks the engine ran.
+  came, the token usage, and the checks the engine ran. For a model step with
+  another api (request.kind says which): the prompt, the questions sent, the
+  provider's answer as it came, its HTTP status, and the checks.
 - preview_step(files or recipe, video_id, step): what a step would send for
   one row, without calling a model. Free.
 - try_step(files or recipe, video_id, step, wait): makes that one call (or
@@ -98,7 +101,10 @@ What the engine does by itself, so you know what it did not do:
 
 Settings a model step can set (or defaults: for all steps): model, max_tokens,
 thinking, temperature, params, system, repair, frames (fps, before, after,
-max_side, max), and for group: video steps max_rows. An agent step can set:
+max_side, max), and for group: video steps max_rows. A model that takes another
+request than a chat completion is called with api (api: decisions, with a
+questions file, for a decision model that answers each question with a
+number). An agent step can set:
 model, system, max_turns, timeout, at_once. read_docs topics "model_steps"
 and "agent_steps" give each one's meaning and default.
 
@@ -927,7 +933,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "One model call of a manifest run, or one agent session, in full and as it happened. For an agent step (request.kind \"agent\"): request has the task's system text, the message sent and the settings (max_turns, timeout); response has session_id, finish_reason (how the session ended: end_turn, max_turns, a cap, error), usage (the session's tokens and cost), model, model_requests, tool_calls, the answer, and trace: what the agent did in order (thinking, tool_use with its input, tool_result, error), long texts shortened and trace_cut true when the list was longer than is kept. For a model step, request: the system prompt, the prompt as sent (fields filled in), the settings, the output schema, and the times of the frames taken from the video and of the ones sent. response: the provider's finish reason and token usage, the answer text, the thinking, the seconds it took. checks: what the engine checked on the answer (json, schema, and for a group call each row) and the checker's message. error: set when no answer arrived. Long texts are cut (cut: true, chars: the full length). Records are kept for a limited time.",
+      "One model call of a manifest run, or one agent session, in full and as it happened. For an agent step (request.kind \"agent\"): request has the task's system text, the message sent and the settings (max_turns, timeout); response has session_id, finish_reason (how the session ended: end_turn, max_turns, a cap, error), usage (the session's tokens and cost), model, model_requests, tool_calls, the answer, and trace: what the agent did in order (thinking, tool_use with its input, tool_result, error), long texts shortened and trace_cut true when the list was longer than is kept. For a model step, request: the system prompt, the prompt as sent (fields filled in), the settings, the output schema, and the times of the frames taken from the video and of the ones sent. response: the provider's finish reason and token usage, the answer text, the thinking, the seconds it took. checks: what the engine checked on the answer (json, schema, and for a group call each row) and the checker's message. error: set when no answer arrived. For a model step with another api (request.kind, e.g. \"decisions\"): request has no system prompt and its settings hold the api, the params and the questions sent; response has the provider's answer as it came, its HTTP status and usage; checks has the api's own check (a number for every question) and schema; error.kind \"rejected\" means the provider refused the request itself (a blocked image, a body it does not take) and the row is not sent again in the run. Long texts are cut (cut: true, chars: the full length). Records are kept for a limited time.",
     inputSchema: {
       additionalProperties: false,
       properties: {
@@ -959,7 +965,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "What one step would send for one row of a video, without calling a model (free, and nothing is recorded). For a model step: request, with the system prompt, the prompt with its fields filled in, the settings, the schema, and the frame times taken and sent. For a code step: input, the rows its function would be given. Also settings (the step's call settings, defaults filled in), rows_selected (how many rows the step takes on this video) and earlier_steps (what earlier steps have recorded for the video: a step sees only those, so a video no run has touched selects nothing past the first steps).",
+      "What one step would send for one row of a video, without calling a model (free, and nothing is recorded). For a model step: request, with the system prompt, the prompt with its fields filled in, the settings, the schema, and the frame times taken and sent. For a model step with another api (request.kind, e.g. \"decisions\"): there is no system prompt, and settings holds the api, the params and the api's own files as sent (the questions). For a code step: input, the rows its function would be given. Also settings (the step's call settings, defaults filled in), rows_selected (how many rows the step takes on this video) and earlier_steps (what earlier steps have recorded for the video: a step sees only those, so a video no run has touched selects nothing past the first steps).",
     inputSchema: {
       additionalProperties: false,
       properties: probeProperties,
@@ -1101,7 +1107,7 @@ export const JOB_TOOLS: JobTool[] = [
   },
   {
     description:
-      "What the server knows about models a manifest step can use. For each: price (what its calls are counted at; null means $0, so budgets do not count them), request (how many images and inline bytes one request is planned to carry, and whether that was measured or is a default), and measured (what was measured about the deployment: images per request, frame limits, tokens per frame, video support). Without models, the ones the server's LLM endpoint lists.",
+      "What the server knows about models a manifest step can use. For each: api (the request the model takes: chat for most; another, such as decisions, means its step must say api: with that name, see read_docs topic model_steps), price (what its calls are counted at; null means $0, so budgets do not count them), request (how many images and inline bytes one request is planned to carry, and whether that was measured or is a default), and measured (what was measured about the deployment: images per request, frame limits, tokens per frame, video support). Without models, the ones the server's LLM endpoint lists.",
     inputSchema: {
       additionalProperties: false,
       properties: {

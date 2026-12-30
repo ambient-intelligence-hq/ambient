@@ -30,6 +30,13 @@ async function setup(extra = []) {
     if (url === "https://openrouter.ai/api/v1/chat/completions") {
       return new Response(JSON.stringify(providerReply.body), { status: providerReply.status });
     }
+    if (url === "https://openrouter.ai/api/v1/decisions") {
+      const reply = providerReply.decisions ?? {
+        status: 200,
+        body: { answers: { object: { noul: 0.02 } }, usage: { input_tokens: 11075, cost: 0.0022 } },
+      };
+      return new Response(JSON.stringify(reply.body), { status: reply.status });
+    }
     return new Response("not found", { status: 404 });
   };
   const relay = new Relay(config, { key: KEY, fetchImpl, log: () => undefined });
@@ -81,12 +88,50 @@ test("the key goes to the provider and nowhere else", async () => {
   }
 });
 
+test("makes a decision call as it is: one request, not streamed, under the same cap and model list", async () => {
+  const { relay, sent, answers, config, providerReply } = await setup(["--models", "g/decide", "--spend-cap", "0.003"]);
+  const body = { model: "g/decide", state: ["Name to check"], questions: { object: { type: "noul" } } };
+  await relay.handle(req(body, "/decisions"));
+  const provider = sent.find((s) => s.url.startsWith("https://openrouter.ai"));
+  assert.equal(provider.url, "https://openrouter.ai/api/v1/decisions");
+  assert.equal(provider.init.headers.authorization, `Bearer ${KEY}`);
+  // The body goes as it came: no stream switch is added to a call that has none.
+  assert.deepEqual(JSON.parse(provider.init.body), body);
+  assert.equal(answers[0].status, 200);
+  assert.equal(answers[0].body.answers.object.noul, 0.02);
+  assert.equal(relay.spent, 0.0022);
+  const log = (await readFile(config.logFile, "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(log[1].path, "/decisions");
+  assert.equal(log[1].tokens_in, 11075);
+  // A provider's refusal of the input comes back with its status, for Ambient to read.
+  providerReply.decisions = { status: 400, body: { error: { message: "Input blocked" } } };
+  await relay.handle(req(body, "/decisions"));
+  assert.equal(answers[1].status, 400);
+  assert.equal(answers[1].body.error.message, "Input blocked");
+  // A 403 for a flagged input is about that call: the relay keeps taking others.
+  providerReply.decisions = {
+    status: 403,
+    body: { error: { message: "Input flagged", metadata: { reasons: ["x"], flagged_input: "the key limit" } } },
+  };
+  await relay.handle(req(body, "/decisions"));
+  assert.equal(answers.at(-1).status, 403);
+  assert.equal(relay.keyRefused, null);
+  answers.length = 2;
+  // The model list and the cap hold for this call too.
+  await relay.handle(req({ ...body, model: "g/other" }, "/decisions"));
+  assert.match(answers[2].refused, /not in this relay's allowed models/);
+  providerReply.decisions = undefined;
+  await relay.handle(req(body, "/decisions")); // $0.0044 >= cap afterwards
+  await relay.handle(req(body, "/decisions"));
+  assert.match(answers[4].refused, /spend cap reached/);
+});
+
 test("refuses other paths, models not allowed, and calls over the cap", async () => {
   const { relay, answers, sent } = await setup(["--models", "m/one", "--spend-cap", "0.003"]);
   await relay.handle(req({ model: "m/one" }, "/embeddings"));
   await relay.handle(req({ model: "m/two" }));
   await relay.handle(req(null));
-  assert.match(answers[0].refused, /only makes chat completion calls/);
+  assert.match(answers[0].refused, /makes these calls only: \/chat\/completions, \/decisions; not "\/embeddings"/);
   assert.match(answers[1].refused, /not in this relay's allowed models/);
   assert.match(answers[2].refused, /no body/);
   assert.equal(sent.filter((s) => s.url.includes("openrouter")).length, 0);
@@ -155,6 +200,19 @@ test("only refusals about the key stop the key; a flagged input does not", () =>
   assert.match(keyRefusal(401, { error: { message: "No auth credentials found" } }), /does not accept this key/);
   assert.match(keyRefusal(402, { error: { message: "Insufficient credits" } }), /out of credit/);
   assert.equal(keyRefusal(403, { error: { message: "Your input was flagged for self-harm" } }), null);
+  assert.match(keyRefusal(403, { error: { message: "Key limit exceeded" } }), /refused this key/);
+  // What a moderation error quotes from the input says nothing about the key.
+  assert.equal(
+    keyRefusal(403, {
+      error: {
+        message: "Input blocked: the input image violates the provider's policy",
+        metadata: { reasons: ["violence"], flagged_input: "Name to check: put the key on the credit card limit" },
+      },
+    }),
+    null
+  );
+  assert.equal(keyRefusal(403, { error: { message: "Forbidden", metadata: { flagged_input: "the key" } } }), null);
+  assert.equal(keyRefusal(403, { error: { message: "Forbidden" }, note: "key" }), null);
   assert.equal(keyRefusal(429, { error: { message: "Key rate limited" } }), null);
   assert.equal(keyRefusal(200, {}), null);
 });
