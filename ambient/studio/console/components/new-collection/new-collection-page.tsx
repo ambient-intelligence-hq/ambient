@@ -726,7 +726,7 @@ export function NewCollectionPage() {
               ) : cost === undefined || !count ? (
                 "—"
               ) : (
-                `≈ $${cost < 0.01 ? "0.01" : cost.toFixed(2)}`
+                `${price.data?.estimate.duration_guessed ? "≥" : "≈"} $${cost < 0.01 ? "0.01" : cost.toFixed(2)}`
               )}
             </span>
           </div>

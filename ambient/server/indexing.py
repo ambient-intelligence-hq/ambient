@@ -162,6 +162,12 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
     if cfg.segmenter == "vlm":
         frames = total_s * settings.segmenter_fps
         seg_cost = frames * img_tok * settings.estimate_llm_usd_per_mtok / 1e6
+    elif cfg.segmenter == "tempora_modal":
+        # A video longer than one window is sent as overlapping windows, so the
+        # overlap is paid for twice.
+        window, overlap = settings.segmenter_window_s, settings.segmenter_overlap_s
+        sent_s = sum(d if d <= window else d * window / max(1.0, window - overlap) for d in (x or med for x in durations))
+        seg_cost = sent_s / 3600.0 * settings.estimate_tempora_usd_per_hour
     # Segmenters that caption (vlm, tempora_modal) skip the captioner; only the
     # text-only roll-up remains (~1 call per video, counted per segment below).
     captioned = cfg.segmenter in ("vlm", "tempora_modal")
@@ -176,12 +182,21 @@ def estimate(durations: list[Optional[float]], cfg: IndexConfig) -> dict[str, An
     stt_cost = minutes * settings.estimate_stt_usd_per_min if cfg.transcribe else 0.0
     br = {"segment": round(seg_cost, 3), "caption": round(cap_cost, 3), "transcribe": round(stt_cost, 3),
           "embed": round(emb_cost, 3)}
+    # With no length known for most files the total is a guess: say so first,
+    # since cost follows video length.
+    guessed = bool(durations) and len(known) * 2 < len(durations)
+    lengths = (f"Video lengths are not known before this import ({len(known)} of {len(durations)} known), so "
+               f"this assumes {med:.0f} s a video: longer videos cost more, in proportion. " if guessed else
+               f"duration known for {len(known)} of {len(durations)} files; the rest use the median ({med:.0f}s). ")
+    tempora = ""
+    if cfg.segmenter == "tempora_modal":
+        rate = settings.estimate_tempora_usd_per_hour
+        tempora = (f" Tempora segmentation is counted at ${rate:.2f} per hour of video." if rate else
+                   " Tempora segmentation is not included (ESTIMATE_TEMPORA_USD_PER_HOUR is 0).")
     return {"duration_s": round(total_s, 1), "cost_usd": round(sum(br.values()), 3), "breakdown": br,
-            "assumptions": (f"duration known for {len(known)} of {len(durations)} files; the rest use the "
-                            f"median ({med:.0f}s). ~{img_tok} tokens per image; transcription is charged "
-                            f"per minute even when a video has no audio."
-                            + (" Tempora GPU time on Modal is not included." if cfg.segmenter == "tempora_modal"
-                               else ""))}
+            "duration_guessed": guessed,
+            "assumptions": (f"{lengths}~{img_tok} tokens per image; transcription is charged "
+                            f"per minute even when a video has no audio.{tempora}")}
 
 
 _IMPORT_LOCK_SECONDS = 120

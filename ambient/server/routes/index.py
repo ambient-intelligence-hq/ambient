@@ -112,6 +112,7 @@ async def _collection_view(request: Request, rec: dict) -> dict:
     store = request.app.state.store
     by_status = await store.count_files_by_status("collection_id", rec["id"])
     videos = await _index(request).list_videos(rec["id"])
+    counter = getattr(store, "count_segmenter_fallbacks", None)
     return {
         "type": "collection", "id": rec["id"], "name": rec.get("name"),
         **_details_view(rec),
@@ -119,6 +120,8 @@ async def _collection_view(request: Request, rec: dict) -> dict:
         "counts": {"files": sum(by_status.values()), "indexed": by_status.get("ready", 0),
                    "failed": by_status.get("failed", 0),
                    "pending": by_status.get("pending", 0) + by_status.get("processing", 0),
+                   # Indexed, but in fixed windows because the collection's segmenter failed.
+                   "segmenter_fallback": await counter(rec["id"]) if counter else 0,
                    "duration_s": round(sum(v.get("duration_s") or 0 for v in videos), 1)},
         "created_at": rec.get("created_at"), "updated_at": rec.get("updated_at"),
     }
@@ -298,6 +301,7 @@ async def collection_videos(collection_id: str, request: Request,
                       "metadata": f.get("metadata") or {}, "index_status": f.get("index_status"),
                       "index_stages": f.get("index_stages") or {}, "index_error": f.get("index_error"),
                       "index_warnings": f.get("index_warnings") or [],
+                      "segmenter_fallback": f.get("index_segmenter_fallback"),
                       "index_seconds": (f.get("index_timings") or {}).get("total"),
                       "segments_count": f.get("segments_count"), "import_id": f.get("import_id"),
                       "created_at": f.get("created_at")} for f in page],

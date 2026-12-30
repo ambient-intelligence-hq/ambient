@@ -65,7 +65,7 @@ class IndexPipeline:
         # index_started_at - the file's created_at = time spent waiting in the ingest queue.
         warnings: list[str] = []  # non-fatal problems, kept on the file row as index_warnings
         await self.files.update(video_id, {"index_status": "processing", "index_error": None,
-                                           "index_warnings": [],
+                                           "index_warnings": [], "index_segmenter_fallback": None,
                                            "index_config": cfg.to_dict(), "index_stages": {},
                                            "index_started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
         t = time.monotonic()
@@ -107,6 +107,8 @@ class IndexPipeline:
                 tm[f"segment_{k}"] = round(v, 2)
             await self._stage(video_id, stage, "ready")
             if fallback:
+                # Indexed, but not the way the collection asked for: say so on the video.
+                warnings.append(f"segment: {fallback}; fixed {cfg.segment_seconds:g} s windows were used instead")
                 await self.files.update(video_id, {"index_segmenter_fallback": fallback})
 
             # 2. caption and transcribe concurrently
