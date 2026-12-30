@@ -98,6 +98,7 @@ through `/api/relay/{hello,next,answer,status}`.
 | `list_collections` | The collections you can search: id, name, size, licence |
 | `describe_dataset` | Everything known about a collection or one video: size, how it was indexed, video lengths, metadata keys with their common values, and each annotation layer with its row count, fields, who wrote it and a sample row |
 | `list_videos` | A collection's videos, a page at a time (`limit`, `offset`, `q`) |
+| `query_tables` | A collection's tables, queried with SQL: its videos' metadata (`videos`) and the tables its dataset ships with (a LeRobot dataset's `episodes` and `frames`, a metadata file's rows). With no `sql` it lists the tables with their columns and first row; with `sql` it runs one read-only DuckDB statement and returns up to `max_rows` rows (50 by default, 500 at most) |
 | `search_moments` | Moments matching a description; returns moment ids `<video_id>@<start>-<end>` with captions. Optional `purpose`: the question behind the search, logged to help improve it |
 | `get_transcript` | Speech for a moment, or a video and a time range |
 | `get_frames` | Frames from a moment's window, labelled with their times |

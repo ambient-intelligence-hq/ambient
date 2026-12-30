@@ -24,7 +24,10 @@ export const MANUAL = `# Using Ambient's video index
    for what one holds (video lengths, metadata, how it was indexed, and each
    layer with its fields and a sample row: the index's own index/segments,
    index/spans and index/summary, and the dataset's annotation layers), and
-   list_videos for its videos.
+   list_videos for its videos. To count, group or filter videos by their
+   metadata, or to read the tables a dataset ships with (episodes, per-frame
+   values), use query_tables(collection): with no sql it lists the tables,
+   with sql it runs one read-only query.
 2. Find candidates: search_moments(query, collection). Results are moment ids,
    "<video_id>@<start>-<end>" in seconds, with a caption. Captions are written by
    a model and can be wrong or incomplete: treat them as leads, not facts.
@@ -292,6 +295,97 @@ const DATASET_NOTE =
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+// ---- collection tables -----------------------------------------------------
+// One answer from query_tables stays this small, so a wide table (per-frame
+// rows, lists in a cell) cannot flood the agent's context.
+const TABLE_LIMITS = {
+  answerChars: 24_000,
+  cellChars: 300,
+  // Columns of one table that the listing spells out.
+  columns: 60,
+  rows: 50,
+} as const;
+
+// A cell as the agent sees it: nested values as JSON, long ones cut.
+function cell(value: unknown, max: number): unknown {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  const t = typeof value === "string" ? value : JSON.stringify(value);
+  return t.length > max ? `${t.slice(0, max)}… (${t.length} characters)` : t;
+}
+
+type TableInfo = {
+  columns?: { name: string; type: string }[];
+  name: string;
+  note?: string | null;
+  rows?: number;
+  sample?: Record<string, unknown>[];
+};
+
+// Each table with its columns and first row, within the answer's size: a
+// table shows its first TABLE_LIMITS.columns columns, and once the answer is
+// full the remaining tables are named with their size only.
+function describeTables(tables: TableInfo[]): string {
+  const lines: string[] = [];
+  let size = 0;
+  for (const t of tables) {
+    const head = `- ${t.name} (${plural(t.rows ?? 0, "row")}, ${plural(t.columns?.length ?? 0, "column")})`;
+    const shown = (t.columns ?? []).slice(0, TABLE_LIMITS.columns);
+    const hidden = (t.columns?.length ?? 0) - shown.length;
+    const cols = shown
+      .map((c) => `${c.name} ${String(c.type).slice(0, 80)}`)
+      .join(", ");
+    const first = t.sample?.[0];
+    const sample = first
+      ? `\n  first row: ${JSON.stringify(
+          Object.fromEntries(
+            shown
+              .filter((c) => c.name in first)
+              .map((c) => [c.name, cell(first[c.name], 80)])
+          )
+        )}`
+      : "";
+    const full = `${head}${t.note ? `: ${t.note}` : ""}\n  columns: ${cols}${hidden > 0 ? `, and ${hidden} more (SELECT column_name, data_type FROM information_schema.columns WHERE table_name = '${t.name}')` : ""}${sample}`;
+    const line = size + full.length > TABLE_LIMITS.answerChars ? head : full;
+    size += line.length + 1;
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+// One row cut to fit an answer on its own: its cells share the room.
+function fitRow(raw: unknown[]): unknown[] {
+  // Room per cell, less what a cut cell adds ("… (1000 characters)", quotes).
+  const each = Math.max(
+    4,
+    Math.floor(TABLE_LIMITS.answerChars / Math.max(1, raw.length)) - 30
+  );
+  return raw.map((v) => cell(v, Math.min(TABLE_LIMITS.cellChars, each)));
+}
+
+// The engine's reason when it turned a tables request down, or the usual
+// failure. A collection with no tables is a 404 with a reason worth passing on.
+function tablesFailure(error: unknown): ToolOutput {
+  const e = error as { code?: string; engineMessage?: string; status?: number };
+  if (e?.code === "no_tables") {
+    return fail(
+      `${e.engineMessage ?? "This collection has no tables"}. Tables come with datasets that ship them (LeRobot episodes and frames, metadata files); use describe_dataset and list_videos for this collection.`,
+      "no_tables"
+    );
+  }
+  if (e?.code === "timeout" || e?.status === 408) {
+    return fail(
+      "The query took too long and was stopped. Narrow it: filter on a column, select fewer rows, or aggregate.",
+      "timeout"
+    );
+  }
+  return engineFailure(error);
+}
+
 const MOMENT_ITEM = {
   additionalProperties: false,
   properties: {
@@ -463,6 +557,95 @@ ${layers.length ? "" : "This collection has no annotation layers.\n"}${DATASET_N
         );
       } catch (error) {
         return engineFailure(error);
+      }
+    },
+  },
+  {
+    description:
+      "Query a collection's tables with SQL: its videos' metadata as a `videos` table, and the tables its dataset ships with (a LeRobot dataset's `episodes` and per-frame `frames`, a metadata file's rows). Call it with no `sql` first: it lists each table with its row count, columns, how it joins to `videos`, and its first row. Then send one read-only DuckDB statement, e.g. `SELECT task, count(*) FROM videos GROUP BY 1 ORDER BY 2 DESC`. `video_id` in a result is the id the search and frame tools take. Use it to count, group, filter and join, which list_videos cannot do. An answer holds at most 50 rows by default (`max_rows`, up to 500) and long cells are cut, so aggregate or select the columns you need. Not every collection has tables.",
+    inputSchema: {
+      additionalProperties: false,
+      properties: {
+        collection: {
+          description:
+            "Collection id or name. May be left out when there is only one.",
+          type: "string",
+        },
+        max_rows: { default: 50, maximum: 500, minimum: 1, type: "integer" },
+        sql: {
+          description:
+            "One read-only DuckDB SQL statement over the collection's tables. Leave it out to list the tables.",
+          maxLength: 20_000,
+          type: "string",
+        },
+      },
+      type: "object",
+    },
+    name: "query_tables",
+    run: async (args, env) => {
+      const sql = str(args.sql);
+      try {
+        const found = await findCollection(env, str(args.collection));
+        if ("problem" in found) {
+          return fail(found.problem, "no_collection");
+        }
+        const base = `/collections/${seg(found.col.id)}/tables`;
+        if (!sql) {
+          const d = await env.engine.get(base);
+          const tables = (d?.data ?? []) as TableInfo[];
+          return say(
+            `${plural(tables.length, "table")} in ${found.col.name}${d?.built_at ? `, built ${d.built_at}` : ""}:\n${describeTables(tables)}\nSend \`sql\` (DuckDB, read-only) to query them.\n${DATASET_NOTE}`,
+            { collection_id: found.col.id, tables: tables.length }
+          );
+        }
+        const maxRows = clamp(args.max_rows, TABLE_LIMITS.rows, 1, 500);
+        const d = await env.engine.post(`${base}/query`, {
+          max_rows: maxRows,
+          sql,
+        });
+        const columns = (d?.columns ?? []) as string[];
+        const raw = (d?.rows ?? []) as unknown[][];
+        const all = raw.map((r) =>
+          r.map((v) => cell(v, TABLE_LIMITS.cellChars))
+        );
+        // Whole rows only: drop from the end until the answer fits. A first
+        // row too wide to fit by itself has its cells cut further.
+        const rows: unknown[][] = [];
+        let size = 0;
+        let narrowed = false;
+        for (const [i, r] of all.entries()) {
+          let row = r;
+          let length = JSON.stringify(row).length + 1;
+          if (!rows.length && length > TABLE_LIMITS.answerChars) {
+            row = fitRow(raw[i]);
+            length = JSON.stringify(row).length + 1;
+            narrowed = true;
+          }
+          size += length;
+          if (size > TABLE_LIMITS.answerChars && rows.length) {
+            break;
+          }
+          rows.push(row);
+        }
+        const cut = rows.length < all.length;
+        const more = cut
+          ? `Only the first ${rows.length} of ${all.length} rows fit in one answer${narrowed ? ", with its cells cut short" : ""}: select fewer columns, or page with LIMIT and OFFSET.`
+          : narrowed
+            ? "This row is too wide for one answer, so its cells are cut short: select the columns you need."
+            : d?.truncated
+              ? `There are more rows than the ${maxRows} asked for: raise max_rows (up to 500), page with LIMIT and OFFSET, or aggregate.`
+              : "";
+        return say(
+          `${plural(rows.length, "row")}${more ? " shown" : ""}.\n${JSON.stringify({ columns, rows })}${more ? `\n${more}` : ""}\n${DATASET_NOTE}`,
+          {
+            collection_id: found.col.id,
+            columns: columns.length,
+            rows: rows.length,
+            truncated: Boolean(cut || narrowed || d?.truncated),
+          }
+        );
+      } catch (error) {
+        return tablesFailure(error);
       }
     },
   },
