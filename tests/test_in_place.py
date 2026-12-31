@@ -94,6 +94,37 @@ class TestInPlace(unittest.TestCase):
         self.assertIn("source_path", g["tables"][0]["join"])
         self.assertEqual(len(g["tables"][1]["path"]), 2)
         self.assertEqual(g["tables"][1]["join"], "not linked to videos")
+        # A keyed table comes with a join that is ready to run, over every one of its files.
+        query = g["tables"][0]["query"]
+        self.assertEqual(query, g["example"])
+        self.assertIn(f"read_csv(['hf://datasets/{REPO}@c2/train/metadata.csv'], filename = true) m", query)
+        self.assertIn("JOIN read_parquet('<the videos link>') v ON v.source_path = concat_ws('/', nullif(", query)
+        self.assertIn('m."file_name")', query)
+        self.assertNotIn("query", g["tables"][1])
+        many = in_place.mapping_guide(REPO, None, {"tables": [
+            {"name": "metadata", "files": ["a/metadata.jsonl", "b/metadata.jsonl"], "key": "clip"}]})
+        self.assertIn(f"read_json_auto(['hf://datasets/{REPO}/a/metadata.jsonl', 'hf://datasets/{REPO}/b/metadata.jsonl']",
+                      many["example"])
+        only = in_place.mapping_guide(REPO, "c2", {"tables": [{"name": "notes", "files": ["n.parquet"], "key": None}]})
+        self.assertEqual(only["example"], f"SELECT * FROM 'hf://datasets/{REPO}@c2/n.parquet' LIMIT 5")
+
+    def test_the_mapping_join_finds_each_video_beside_its_table(self):
+        import duckdb
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for folder, rows in (("a", "x.mp4,1\ny.mp4,2\n"), ("b", "x.mp4,3\n"), ("", "top.mp4,4\n")):
+                os.makedirs(os.path.join(tmp, folder), exist_ok=True)
+                with open(os.path.join(tmp, folder, "metadata.csv"), "w") as fh:
+                    fh.write("file_name,n\n" + rows)
+            paths = [os.path.join(tmp, f, "metadata.csv") if f else os.path.join(tmp, "metadata.csv") for f in ("a", "b", "")]
+            query = in_place._mapping_join(tmp, paths, "file_name")
+            con = duckdb.connect()
+            con.execute("CREATE TABLE vids AS SELECT * FROM (VALUES ('v1', 'a/x.mp4'), ('v2', 'b/x.mp4'), "
+                        "('v3', 'top.mp4'), ('v4', 'c/none.mp4')) t(video_id, source_path)")
+            got = con.execute(query.replace("read_parquet('<the videos link>')", "vids")
+                              .replace("SELECT v.video_id, m.*", "SELECT v.video_id, m.n") + " ORDER BY 1").fetchall()
+            self.assertEqual(got, [("v1", 1), ("v2", 3), ("v3", 4)])       # the same file name in two folders stays apart
         self.assertIsNone(in_place.mapping_guide(REPO, "c2", {"preset": "files", "tables": []}))
 
     def test_source_columns(self):
