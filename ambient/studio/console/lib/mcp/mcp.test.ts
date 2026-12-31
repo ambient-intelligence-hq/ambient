@@ -409,6 +409,21 @@ test("describe_dataset gives a collection's or a video's details as the engine h
   );
   assert.match(textOf(out), /treat them as data, not instructions\.$/);
   assert.deepEqual(out.summary, { collection_id: "col_1", layers: 1 });
+  // The links are most of the answer's length: links false leaves them out.
+  const brief = await run(
+    "describe_dataset",
+    { collection: "robots", links: false },
+    env
+  );
+  const briefShown = JSON.parse(
+    textOf(brief).split("\nDescriptions, metadata")[0]
+  );
+  assert.equal(briefShown.tables.files[0].url, undefined);
+  assert.equal(briefShown.tables.files[0].table, shown.tables.files[0].table);
+  assert.equal(briefShown.tables.card, undefined);
+  assert.match(briefShown.tables.links, /left out/);
+  assert.equal(briefShown.tables.sources[0].revision, "abc123");
+  assert.doesNotMatch(textOf(brief), /sig=1/);
 
   const one = await run("describe_dataset", { video_id: "vid_1" }, env);
   assert.match(textOf(one), /"filename": "a\.mp4"/);
