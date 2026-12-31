@@ -54,10 +54,18 @@ class FormatTest(unittest.TestCase):
         for bad, said in (("source:\n  table: drop table videos\n", "one SELECT statement"),
                           ("source:\n  table: select 1; select 2\n", "no ';' inside"),
                           ("source:\n  table: ''\n", ""),
+                          ("source:\n  table: select video_id from videos limit 10\n", "no LIMIT or OFFSET"),
+                          ("source:\n  table: select video_id from videos order by 1 OFFSET 5\n", "no LIMIT or OFFSET"),
                           ("source:\n  table: {fill_end: true}\n", "not valid"),
                           ("source:\n  table: select 1\n  video: true\n", "exactly one of: layer, video, windows, table")):
             found = problems(with_source(bad))
             self.assertTrue(any(w.startswith("source") and said in p for w, p in found), (bad, found))
+        # A limit in a subquery, or the word in a name, a string or a comment, is fine.
+        for fine in ("select video_id from (select * from videos limit 5) v",
+                     "select video_id, 'no limit' as text from videos -- limit 3",
+                     'select video_id, speed_limit as "limit" from videos',
+                     "with v as (select * from videos order by 1 limit 2 offset 1) select video_id from v"):
+            self.assertEqual(problems(with_source(table_block(fine))), [], fine)
         self.assertIn("source: {table: <SELECT>}", read_topic("sources")["text"])
 
 
