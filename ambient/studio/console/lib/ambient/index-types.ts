@@ -51,6 +51,8 @@ export interface IndexRecipe {
   segment_fields?: string[];
   segment_instruction?: string | null;
   segment_max_seconds?: number | null;
+  // tempora_glm: a robot arm's return to rest is its own segment. On unless false.
+  segment_return?: boolean;
   segment_seconds?: number;
   // Unset means the segmenter's own default (its `default_task`).
   segment_task?: SegmentTask | null;
@@ -316,6 +318,7 @@ export interface IndexCapabilities {
     id: Segmenter;
     available: boolean;
     provides_captions: boolean;
+    can_report_return?: boolean;
     default_task?: SegmentTask;
     // It always sends the wording it was trained with.
     fixed_instruction?: boolean;

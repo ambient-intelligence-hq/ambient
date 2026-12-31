@@ -12,7 +12,7 @@ from unittest import mock
 from ambient.config import settings
 from ambient.index import task_line
 from ambient.index.segmenters import tempora_sheets as sheets
-from ambient.index.segmenters.tempora_glm import TemporaGLMSegmenter, _Busy, available
+from ambient.index.segmenters.tempora_glm import TemporaGLMSegmenter, _Busy, _worth_retrying, available
 from ambient.index.types import IndexConfig
 
 HAVE_AV = importlib.util.find_spec("av") is not None and shutil.which("ffmpeg") is not None
@@ -52,6 +52,26 @@ class TestSheets(unittest.TestCase):
         self.assertNotIn("Task:", sheets.instruction("   "))
         self.assertIn("\nTask: 7\n", sheets.instruction(7))                 # a video's own task may not be text
         self.assertIn("metadata_fields: []", sheets.instruction(None))
+
+    def test_return_to_rest_wording(self):
+        trained = sheets.instruction("Sort the cups.", ("description",))
+        asked = sheets.instruction("Sort the cups.", ("description",), report_return=True)
+        self.assertIn("- Do not split approach, grasp adjustment, small repositioning, and retreat unless", trained)
+        self.assertNotIn("return to its rest position", trained)                 # off: the trained wording, untouched
+        self.assertIn("\nTask: Sort the cups.\n", trained)
+        self.assertNotIn("and retreat", asked)
+        self.assertIn("- Do not split approach, grasp adjustment and small repositioning unless the world state changes.\n"
+                      "- Segment the arm's return to its rest position as its own event.\n", asked)
+        self.assertIn("\nTask: Sort the cups, then return the arm to its rest position if it does\n", asked)
+        # Everything else is the same text, line for line.
+        self.assertEqual(len(asked.splitlines()), len(trained.splitlines()) + 1)
+        self.assertEqual(asked.splitlines()[-2:], trained.splitlines()[-2:])
+        # No task to end: the ending is the task line (the rule alone seldom gets the return).
+        for none in (None, "", "   "):
+            no_task = sheets.instruction(none, report_return=True)
+            self.assertIn("\nTask: Return the arm to its rest position if it does\nmetadata_fields: []\n", no_task)
+            self.assertIn("return to its rest position as its own event", no_task)
+        self.assertNotIn("Task:", sheets.instruction(None))                      # off: still no task line
 
     def test_content_markers(self):
         c = sheets.build_content([(0.0, 0.0, b"a"), (0.3, 0.7, b"b")], "go")
@@ -158,8 +178,9 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
         """answers: {"<start>-<shift>": chunks | Exception}; clock: {start: seconds the window's first frame is at}."""
         calls = []
 
-        def fake_content(path, info, *, start=None, end=None, shift=0, task=None, fields=()):
+        def fake_content(path, info, *, start=None, end=None, shift=0, task=None, fields=(), report_return=False):
             calls.append({"start": start, "end": end, "shift": shift, "task": task, "fields": tuple(fields)})
+            self.report_return_sent = report_return
             if (answers or {}).get(f"{start}-{shift}") == "no frames":
                 raise sheets.NoFrames("no frames")
             return [{"type": "text", "text": f"{start}-{shift}"}], (clock or {}).get(start, start or 0.0)
@@ -185,6 +206,20 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out[0].caption, "A hand picks a cup.")       # the description is the caption
         self.assertIsNone(out[1].caption)
         self.assertTrue(seg.provides_captions)
+
+    async def test_asks_for_the_return_unless_turned_off(self):
+        await self._run(self._seg(), 60.0)
+        self.assertTrue(self.report_return_sent)
+        await self._run(self._seg(report_return=False), 60.0)
+        self.assertFalse(self.report_return_sent)
+
+    def test_which_failures_are_retried(self):
+        self.assertTrue(_worth_retrying(429, ""))
+        self.assertTrue(_worth_retrying(503, "busy"))
+        self.assertTrue(_worth_retrying(400, '{"error":{"message":"Native multimodal prefill failed"}}'))
+        self.assertFalse(_worth_retrying(400, '{"error":{"message":"too many images"}}'))
+        self.assertFalse(_worth_retrying(401, "bad key"))
+        self.assertFalse(_worth_retrying(404, "Model not found"))
 
     async def test_long_video_is_windowed_and_offset(self):
         seg = self._seg()
@@ -362,8 +397,16 @@ class TestSettings(unittest.TestCase):
             seg = registry.build_segmenter(IndexConfig(segmenter="tempora_glm", segment_votes=3,
                                                        segment_fields=("label",)))
             self.assertEqual((seg.model, seg.votes, seg.describe), ("accounts/a/models/m", 3, False))
+            self.assertTrue(seg.report_return)                                 # the default
+            self.assertTrue(entry["can_report_return"])
+            off = registry.build_segmenter(IndexConfig(segmenter="tempora_glm", segment_return=False))
+            self.assertFalse(off.report_return)
         self.assertIn("segment_task", registry.COLLECTION_INDEX_KEYS)
         self.assertIn("segment_votes", registry.INGEST_OVERRIDE_KEYS)
+        self.assertIn("segment_return", registry.COLLECTION_INDEX_KEYS)
+        self.assertIn("segment_return", registry.INGEST_OVERRIDE_KEYS)
+        self.assertTrue(registry.resolve_index_config({"index": {}}).segment_return)
+        self.assertFalse(registry.resolve_index_config({"index": {"segment_return": False}}).segment_return)
         cfg = registry.resolve_index_config({"index": {"segmenter": "tempora_glm", "segment_votes": 3, "segment_task": "off"}})
         self.assertEqual((cfg.segmenter, cfg.segment_votes, cfg.segment_task), ("tempora_glm", 3, "off"))
         self.assertEqual(IndexConfig.from_dict(cfg.to_dict()), cfg)
@@ -374,11 +417,13 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(_clean_index({"segmenter": "tempora_glm", "segment_task": "auto", "segment_votes": 3})["segment_votes"], 3)
         from ambient.index.registry import check_index_values
         for bad in ({"segment_task": "always"}, {"segment_votes": 2}, {"segment_votes": True}, {"segment_votes": "3"},
-                    {"segment_votes": "three"}, {"segment_votes": [3]}, {"segmenter": "nope"}, {"embedding_input": "video"}):
+                    {"segment_votes": "three"}, {"segment_votes": [3]}, {"segmenter": "nope"}, {"embedding_input": "video"},
+                    {"segment_return": "no"}, {"segment_return": 0}):
             with self.assertRaises(HTTPException):
                 _clean_index(bad)
             self.assertIsNotNone(check_index_values(bad))                  # what a per-file override is checked with
-        self.assertIsNone(check_index_values({"segmenter": "tempora_glm", "segment_votes": 3, "segment_task": "off"}))
+        self.assertIsNone(check_index_values({"segmenter": "tempora_glm", "segment_votes": 3, "segment_task": "off",
+                                              "segment_return": False}))
         self.assertIsNone(check_index_values({}))
 
     def test_estimate_counts_votes_windows_and_the_task_call(self):

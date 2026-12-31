@@ -1430,7 +1430,11 @@ function RecipeRows({
               segmenter: v as Segmenter,
               ...(v === "tempora_glm"
                 ? {}
-                : { segment_task: undefined, segment_votes: undefined }),
+                : {
+                    segment_return: undefined,
+                    segment_task: undefined,
+                    segment_votes: undefined,
+                  }),
             })
           }
           value={recipe.segmenter}
@@ -1488,6 +1492,13 @@ function RecipeRows({
                 }
               />
               Ask three times and vote (more accurate, three times the cost)
+            </label>
+            <label className="flex min-h-8 items-center gap-2 text-[13px]">
+              <Checkbox
+                checked={recipe.segment_return !== false}
+                onCheckedChange={(v) => patch({ segment_return: v === true })}
+              />
+              Make a robot arm&apos;s return to rest its own segment
             </label>
           </>
         ) : null}

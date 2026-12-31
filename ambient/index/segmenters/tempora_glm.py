@@ -9,6 +9,8 @@ and the answers are voted into one.
 The model was trained on one instruction wording, so a collection's own
 ``segment_instruction`` is not sent. It writes a label and a one-sentence
 description per segment (the caption); it does not read on-screen text.
+By default one rule of that wording is changed so that a robot arm's return to
+rest is its own segment (``report_return``, a collection's ``segment_return``).
 
 Config: SEGMENTER=tempora_glm (or a collection's ``index.segmenter``),
 TEMPORA_GLM_MODEL=<model id>, TEMPORA_GLM_API_KEY=<key>, and optionally
@@ -49,6 +51,12 @@ class _Busy(Exception):
     """A failed call that another try may fix: a transport error or a busy status."""
 
 
+def _worth_retrying(status: int, text: str) -> bool:
+    """Busy statuses, and Fireworks' 400 "Native multimodal prefill failed": it now and
+    then answers that to a request that succeeds when sent again."""
+    return status in _RETRY_STATUS or (status == 400 and "prefill failed" in (text or "").lower())
+
+
 def available() -> Optional[str]:
     """None when this engine can run the segmenter, else why not."""
     from ambient.config import settings
@@ -67,7 +75,7 @@ class TemporaGLMSegmenter:
     def __init__(self, *, model: str, api_key: str, base_url: str, votes: int = 1,
                  window_s: float = sheets.WINDOW_S, overlap_s: float = sheets.OVERLAP_S,
                  concurrency: int = 4, timeout_s: float = 600.0, attempts: int = 3,
-                 describe: bool = True) -> None:
+                 describe: bool = True, report_return: bool = True) -> None:
         if not (model and api_key and base_url):
             raise ValueError("SEGMENTER=tempora_glm needs TEMPORA_GLM_MODEL and TEMPORA_GLM_API_KEY")
         self.model, self.api_key, self.base_url = model, api_key, base_url.rstrip("/")
@@ -75,6 +83,7 @@ class TemporaGLMSegmenter:
         self.windower = VLMSegmenter(window_s=window_s, overlap_s=overlap_s)
         self.concurrency, self.timeout_s, self.attempts = concurrency, timeout_s, max(1, attempts)
         self.describe = describe
+        self.report_return = bool(report_return)
         self.provides_captions = describe
         # Where segment() spent its time: building sheets, waiting for a slot, the calls.
         self.timings: dict[str, float] = {"sheets": 0.0, "queue": 0.0, "remote": 0.0, "calls": 0, "retries": 0,
@@ -140,7 +149,8 @@ class TemporaGLMSegmenter:
             self.timings["queue"] += time.monotonic() - tq
             ts = time.monotonic()
             content, offset = await asyncio.to_thread(sheets.request_content, src, info, start=start, end=end,
-                                                      shift=shift, task=task, fields=fields)
+                                                      shift=shift, task=task, fields=fields,
+                                                      report_return=self.report_return)
             self.timings["sheets"] += time.monotonic() - ts
             tr = time.monotonic()
             try:
@@ -189,7 +199,7 @@ class TemporaGLMSegmenter:
                                   headers={"Authorization": f"Bearer {self.api_key}"}) as r:
                     if r.status != 200:
                         text = (await r.text())[:300]
-                        if r.status in _RETRY_STATUS:
+                        if _worth_retrying(r.status, text):
                             raise _Busy(f"{r.status}: {text}")
                         raise RuntimeError(f"tempora_glm call failed ({r.status}): {text}")
                     data = await r.json()

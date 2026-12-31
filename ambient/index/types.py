@@ -169,6 +169,8 @@ class IndexConfig:
     segment_task: Optional[str] = None
     # tempora_glm: answers per clip that are voted into one (1 or 3).
     segment_votes: int = 1
+    # tempora_glm: ask for a robot arm's return to rest as its own segment.
+    segment_return: bool = True
     transcribe: bool = True
     embedding_provider: str = "openai"
     embedding_model: str = ""

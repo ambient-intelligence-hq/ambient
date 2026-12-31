@@ -40,12 +40,31 @@ EVENTS = """Instruction:
 - Use the visible timestamps for start_sec and end_sec."""
 RETURN = 'Return JSON: {"chunks":[{"start":sec,"end":sec,"label":...}]}'
 
+# Reporting the return to rest. The trained wording folds "retreat" into the event before
+# it, so a robot episode ends with seconds no segment covers. With the rule below and the
+# task ending, the model reported the return in 19 of 20 SO-101 episodes with its other
+# cuts unchanged, added one in 1 of 20 episodes that had none, and changed nothing on
+# household video. The rule alone, or the task ending alone, does not do it, and the
+# ending without "if it does" invents returns. Not the wording WGO was scored with.
+# A video with no task gets a task line that is the ending alone: 15 of 20 episodes
+# against 6 with the rule alone, and no returns invented.
+_NO_SPLIT = "- Do not split approach, grasp adjustment, small repositioning, and retreat unless the world state changes."
+EVENTS_WITH_RETURN = EVENTS.replace(
+    _NO_SPLIT, "- Do not split approach, grasp adjustment and small repositioning unless the world state changes.\n"
+               "- Segment the arm's return to its rest position as its own event.")
+assert EVENTS_WITH_RETURN != EVENTS
+TASK_RETURN_ENDING = ", then return the arm to its rest position if it does"
+TASK_RETURN_ALONE = "Return the arm to its rest position if it does"
 
-def instruction(task: Optional[str] = None, fields: Sequence[str] = ()) -> str:
+
+def instruction(task: Optional[str] = None, fields: Sequence[str] = (), *, report_return: bool = False) -> str:
     """The events prompt the model was trained with (WGO kinds R / RT). ``fields``
-    are per-chunk extras it was trained to add on request: ("description",)."""
-    lines = [EVENTS]
+    are per-chunk extras it was trained to add on request: ("description",).
+    ``report_return``: ask for the return to rest as its own segment (see above)."""
+    lines = [EVENTS_WITH_RETURN if report_return else EVENTS]
     task = " ".join(str(task).split()) if task else ""
+    if report_return:
+        task = task.rstrip(". ") + TASK_RETURN_ENDING if task else TASK_RETURN_ALONE
     if task:
         lines.append(f"Task: {task}")
     lines.append("metadata_fields: " + json.dumps(list(fields)))
@@ -190,8 +209,8 @@ def build_content(sheets: Sequence[tuple[float, float, bytes]], text: str) -> li
 
 
 def request_content(path: str, info: dict[str, Any], *, start: Optional[float] = None, end: Optional[float] = None,
-                    shift: int = 0, task: Optional[str] = None,
-                    fields: Sequence[str] = ()) -> tuple[list[dict], float]:
+                    shift: int = 0, task: Optional[str] = None, fields: Sequence[str] = (),
+                    report_return: bool = False) -> tuple[list[dict], float]:
     """The whole user message for one clip or window (blocking: decodes and encodes), and
     where its clock starts: the seconds from the video's first frame to this window's first
     frame. The times the model reads and answers with count from there, which is later than
@@ -214,7 +233,8 @@ def request_content(path: str, info: dict[str, Any], *, start: Optional[float] =
         flush()
     if not sheets:
         raise RuntimeError("no frames could be decoded")
-    return build_content(sheets, instruction(task, fields)), (first - info["pts"][0]) * info["time_base"]
+    return (build_content(sheets, instruction(task, fields, report_return=report_return)),
+            (first - info["pts"][0]) * info["time_base"])
 
 
 def _usable(chunks: Any) -> list[dict]:

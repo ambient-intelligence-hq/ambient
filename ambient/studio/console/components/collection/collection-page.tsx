@@ -845,6 +845,12 @@ function RecipeDetails({ collection: c }: { collection: Collection }) {
             "Answers per clip",
             r.segment_votes === 3 ? "3, voted into one" : "1",
           ],
+          [
+            "Arm's return to rest",
+            r.segment_return === false
+              ? "Part of the step before it"
+              : "Its own segment",
+          ],
         ] as [string, string][])
       : ([
           [
