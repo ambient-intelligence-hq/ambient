@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 log = logging.getLogger(__name__)
@@ -67,6 +67,11 @@ class MappedTable:
     links: dict[str, str] = field(default_factory=dict)
     source: str = ""
     key_folder: bool = False                  # links are keyed by the row's ``folder`` column, chr(31), then key
+
+
+# Names our own output's files take (see ``own_tables``). A dataset's table with
+# one of them is loaded as ``dataset_<name>``, so neither file replaces the other.
+RESERVED_TABLES = ("segments", "annotations")
 
 
 def column_name(name: str) -> str:
@@ -201,6 +206,8 @@ def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles],
             notes["frames"] = ("One row per recorded frame. t is seconds from the start of the episode, which "
                                "is second 0 of that episode's videos. Join videos on (dataset, episode_index).")
         for m in mapped or []:
+            if m.name in RESERVED_TABLES:
+                m = replace(m, name=f"dataset_{m.name}")
             if m.name in notes:
                 continue
             names = [r[0] for r in db.execute(f"DESCRIBE SELECT * FROM {m.reader}").fetchall()]

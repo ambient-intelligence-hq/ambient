@@ -38,6 +38,11 @@ class FakeRedis:
     async def hdel(self, name, key):
         self.hashes.get(name, {}).pop(key, None)
 
+    async def hincrby(self, name, key, n):
+        value = int(self.hashes.setdefault(name, {}).get(key, 0)) + n
+        self.hashes[name][key] = str(value)
+        return value
+
     async def set(self, key, value, nx=False, ex=None):
         if nx and key in self.keys:
             return None
@@ -258,6 +263,49 @@ class TestBuild(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(server_tables, "rebuild", slow):
             self.assertEqual(await server_tables.rebuild_due(self.index, self.store, self.holder, quiet_s=60), ["col_t"])
         self.assertIsNotNone(await server_tables.changed_at(self.holder, "col_t"))  # so it is written again later
+
+    async def test_a_rebuild_that_keeps_failing_is_given_up_until_the_data_changes(self):
+        calls = []
+
+        async def broken(index, store, cid):
+            calls.append(cid)
+            raise RuntimeError("the dataset is gone")
+        marks = self.redis.hashes.setdefault(server_tables.CHANGED_KEY, {})
+        marks["col_t"] = "100"
+        with mock.patch.object(server_tables, "rebuild", broken), self.assertLogs(server_tables.log, "ERROR"):
+            for _ in range(5):
+                self.assertEqual(await server_tables.rebuild_due(self.index, self.store, self.holder, quiet_s=60), [])
+        self.assertEqual(len(calls), server_tables.MAX_REBUILD_TRIES)          # then no more sweeps try it
+        self.assertNotIn("col_t", marks)
+        self.assertEqual(self.redis.hashes.get(server_tables.FAILED_KEY), {})
+        self.assertEqual(self.redis.keys, {})
+        # New data marks it again, with a fresh count; a rebuild that works clears both.
+        marks["col_t"] = "100"
+        with mock.patch.object(server_tables, "rebuild", broken), self.assertLogs(server_tables.log, "ERROR"):
+            await server_tables.rebuild_due(self.index, self.store, self.holder, quiet_s=60)
+        self.assertEqual(self.redis.hashes[server_tables.FAILED_KEY], {"col_t": "1"})
+        await server_tables.mark_changed(self.holder, "col_t")
+        self.assertEqual(self.redis.hashes[server_tables.FAILED_KEY], {})
+        marks["col_t"] = "100"
+        self.assertEqual(await server_tables.rebuild_due(self.index, self.store, self.holder, quiet_s=60), ["col_t"])
+        self.assertNotIn("col_t", marks)
+
+    async def test_a_datasets_table_with_one_of_our_names_keeps_its_own_file(self):
+        csv = os.path.join(self.tmp, "annotations.csv")
+        with open(csv, "w") as fh:
+            fh.write("clip,grade\na.mp4,good\nb.mp4,bad\n")
+        db = os.path.join(self.tmp, "one.duckdb")
+        names = tables.build(db, [{"video_id": "vid_0", "filename": "a.mp4"}], [], [
+            tables.MappedTable(name="annotations", reader=f"read_csv('{csv}')", source="annotations.csv"),
+            tables.MappedTable(name="grades", reader=f"read_csv('{csv}')", source="annotations.csv")])
+        self.assertEqual(names, ["videos", "dataset_annotations", "grades"])
+        out = os.path.join(self.tmp, "out")
+        files = tables.export_parquet(db, out)
+        ours = own_tables.write(out, "annotations", [own_tables.annotation_row(
+            {"video_id": "vid_0", "layer": "review", "text": "ok"})])
+        self.assertEqual(sorted(f["table"] for f in [*files, ours]), ["annotations", "dataset_annotations", "grades", "videos"])
+        self.assertEqual([r["grade"] for r in _read(os.path.join(out, "dataset_annotations.parquet"))], ["good", "bad"])
+        self.assertEqual([r["layer"] for r in _read(os.path.join(out, "annotations.parquet"))], ["review"])
 
     async def test_another_worker_rebuilding_is_left_alone_and_no_redis_is_no_op(self):
         self.redis.hashes[server_tables.CHANGED_KEY] = {"col_t": "100", "col_gone": "100"}
