@@ -14,8 +14,9 @@ export const JOB_MANUAL = `# Annotating a dataset with a manifest (admins only)
 
 A manifest is a set of files (manifest.yaml, prompts/*.md, schemas/*.json,
 steps/*.py) that says how to annotate videos in steps. Its rows come from one
-source: an annotation layer the dataset has, each video as one row, or fixed
-windows of each video. The index's own output reads as layers too
+source: an annotation layer the dataset has, each video as one row, fixed
+windows of each video, or a SQL query over the collection's tables (the
+dataset's own fields; topic "sources"). The index's own output reads as layers too
 (index/segments with labels and captions, index/spans, index/summary), so a
 manifest can review or build on what the index made; an agent step reads any
 of these with its read_layer tool. Each step takes rows from the source or an earlier

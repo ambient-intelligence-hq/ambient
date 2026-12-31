@@ -164,6 +164,9 @@ class Services:
     # (video_id, layer, note) -> None: a full run could not replace that video's published
     # rows; the note (run, version, why) is put on the rows that stay
     stale: Optional[Callable[[str, str, dict[str, Any]], Awaitable[None]]] = None
+    # (video_id, query) -> {"columns": [...], "rows": [[...]]}: the query's rows for that video,
+    # from its collection's tables; raises ItemError when the query cannot be run
+    table: Optional[Callable[[str, str], Awaitable[dict[str, Any]]]] = None
 
 
 # --- rows --------------------------------------------------------------------
@@ -194,6 +197,47 @@ def source_rows(video_id: str, layer: str, annotations: list[dict[str, Any]]) ->
         values[f"{SOURCE}.start"] = a.get("start")
         values[f"{SOURCE}.end"] = a.get("end")
         rows.append(Row(id=rid, start=a.get("start"), end=a.get("end"), values=values))
+    return rows
+
+
+def table_rows(video_id: str, result: dict[str, Any], duration: Optional[float] = None) -> list[Row]:
+    """A table query's rows for one video. video_id, start, end and text place
+    and describe a row; every other column is the field source.<column>. Rows
+    for another video are left out, whatever the query returned. A row's id
+    comes from the video, its times and its place among rows with the same
+    times, in an order that depends only on the rows' values. With `duration`,
+    a row that has a start and no end ends where the video does."""
+    columns = [str(c) for c in result.get("columns") or []]
+    if "video_id" not in columns:
+        raise ItemError("rejected", "the table source's query must return a video_id column")
+    found: list[tuple[Optional[float], Optional[float], str, dict[str, Any]]] = []
+    for raw in result.get("rows") or []:
+        rec = dict(zip(columns, raw))
+        if rec.get("video_id") != video_id:
+            continue
+        try:
+            start = None if rec.get("start") is None else float(rec["start"])
+            end = None if rec.get("end") is None else float(rec["end"])
+        except (TypeError, ValueError):
+            raise ItemError("rejected", "the table source's start and end must be numbers (seconds)") from None
+        if start is not None and end is None and duration:
+            end = float(duration)
+        if start is not None and end is not None and end < start:
+            raise ItemError("rejected", f"the table source returned a row that ends ({end:g}) before it starts ({start:g})")
+        fields = {k: v for k, v in rec.items() if k not in ("video_id", "start", "end", "text")}
+        text = "" if rec.get("text") is None else str(rec["text"])
+        found.append((start, end, text, fields))
+    found.sort(key=lambda r: (r[0] is not None, r[0] or 0.0, r[1] or 0.0, r[2],
+                              json.dumps(r[3], sort_keys=True, default=str)))
+    seen: dict[tuple, int] = {}
+    rows: list[Row] = []
+    for start, end, text, fields in found[:MAX_SOURCE_ROWS]:
+        n = seen.get((start, end), 0)
+        seen[(start, end)] = n + 1
+        rid = hashlib.sha256(f"{video_id}|@table|{start}|{end}|{n}".encode()).hexdigest()[:24]
+        values: dict[str, Any] = {f"{SOURCE}.{k}": v for k, v in fields.items()}
+        values.update({f"{SOURCE}.text": text, f"{SOURCE}.start": start, f"{SOURCE}.end": end})
+        rows.append(Row(id=rid, start=start, end=end, values=values))
     return rows
 
 
@@ -412,6 +456,14 @@ class _VideoRun:
             if self.m.source_layer:
                 annotations = await self.s.source(self.video_id, self.m.source_layer)
                 rows = source_rows(self.video_id, self.m.source_layer, annotations[:MAX_SOURCE_ROWS])
+            elif "table" in self.m.source:
+                if self.s.table is None:
+                    raise ItemError("unavailable", "this engine cannot read a collection's tables")
+                spec = self.m.source["table"]
+                duration = None
+                if spec.get("fill_end") and self.s.video is not None:
+                    duration = (await self.s.video(self.video_id)).get("duration")
+                rows = table_rows(self.video_id, await self.s.table(self.video_id, spec["query"]), duration)
             else:
                 if self.s.video is None:
                     raise ItemError("unavailable", "this engine cannot make rows from a video")

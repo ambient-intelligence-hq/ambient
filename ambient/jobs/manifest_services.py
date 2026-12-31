@@ -108,6 +108,41 @@ def _cut(text: str, limit: int = MAX_TRACE_CHARS) -> str:
 POLL_SECONDS = (0.5, 5.0)
 
 
+_VIDEO_ID = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
+
+
+async def table_query(store: Any, index: Any, video_id: str, query: str, max_rows: int) -> dict[str, Any]:
+    """A table source's query, for one video: run in the tables worker (its own
+    process, read-only, no files and no network) over the collection's own
+    tables, with the video as a filter outside the query. Raises ItemError
+    saying what to fix."""
+    from ambient.index import tables
+    from ambient.jobs.executors import ItemError
+    from ambient.server import tables as server_tables
+    rec = await store.get_file(video_id) if store is not None else None
+    if rec is None:
+        raise FileNotFoundError(video_id)
+    if not _VIDEO_ID.match(video_id):
+        raise ItemError("rejected", "this video's id cannot be used in a table query")
+    collection = await index.get_collection(rec["collection_id"]) if index is not None and rec.get("collection_id") else None
+    if collection is None:
+        raise ItemError("rejected", "a table source needs a video that is in a collection")
+    sql = f"SELECT * FROM (\n{query}\n) AS source_rows WHERE video_id = '{video_id}'"
+    try:
+        path = await server_tables._path(collection)
+        return await asyncio.to_thread(tables.run, path, "query", sql, max_rows=max_rows,
+                                       timeout_s=settings.tables_query_timeout_s,
+                                       memory_mb=settings.tables_query_memory_mb)
+    except tables.TablesError as exc:
+        if exc.code == "no_tables":
+            raise ItemError("rejected", "this video's collection has no tables to query: " + str(exc)) from None
+        if exc.code == "timeout":
+            raise ItemError("rejected", f"the table source's query took more than "
+                            f"{settings.tables_query_timeout_s:g}s for one video") from None
+        hint = " (the query must return a video_id column)" if "video_id" in str(exc) else ""
+        raise ItemError("rejected", f"the table source's query failed{hint}: {exc}") from None
+
+
 def build_services(store: Any, index: Any, broker: Any, rows: Any,
                    engine: Optional[Callable[[], Any]] = None) -> Services:
     """`store` is the engine's Store (file records), `index` the video index
@@ -571,5 +606,9 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
             return None
         return await relays.info(broker, relay_id)
 
+    async def table(video_id: str, query: str) -> dict[str, Any]:
+        from ambient.jobs.manifest_run import MAX_SOURCE_ROWS
+        return await table_query(store, index, video_id, query, MAX_SOURCE_ROWS)
+
     return Services(fit=fit, video=video, agent=agent, rows=rows, source=source, frames=frames, model=model,
-                    publish=publish, relay=relay_info, stale=stale, meta=meta)
+                    publish=publish, relay=relay_info, stale=stale, meta=meta, table=table)

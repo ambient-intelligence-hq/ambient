@@ -241,6 +241,18 @@ async def start_run(request: Request, body: dict[str, Any] = Body(...)) -> dict:
                 "({'input_per_mtok': ..., 'output_per_mtok': ...}) to the recipe.")
     elif spec.get("executor") == "manifest":
         manifest = load_manifest(spec["manifest"])
+        if "table" in manifest.source:
+            # A query that cannot run fails every video the same way: find out now, on the first.
+            from ambient.jobs.executors import ItemError
+            from ambient.jobs.manifest_run import MAX_SOURCE_ROWS, table_rows
+            from ambient.jobs.manifest_services import table_query
+            try:
+                table_rows(items[0], await table_query(request.app.state.store, getattr(request.app.state, "index", None),
+                                                       items[0], manifest.source["table"]["query"], MAX_SOURCE_ROWS))
+            except FileNotFoundError:
+                raise not_found("video", items[0])
+            except ItemError as exc:
+                raise APIError(400, "invalid_table_source", f"{exc} (checked on {items[0]})")
         # An agent step without a model runs on the engine's agent model.
         models = sorted({st.model or settings.agent_model for st in manifest.steps if st.uses != "code"})
         if models and budget <= 0:

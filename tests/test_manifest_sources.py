@@ -37,9 +37,9 @@ class SourceFormatTest(unittest.TestCase):
 
     def test_exactly_one_source(self):
         both = files("video-record", lambda t: t.replace("  video: true\n", "  video: true\n  windows: 30\n"))
-        self.assertIn(("source", "give exactly one of: layer, video, windows"), problems(both))
+        self.assertIn(("source", "give exactly one of: layer, video, windows, table"), problems(both))
         none = files("video-record", lambda t: t.replace("source:\n  video: true\n", "source: {}\n"))
-        self.assertIn(("source", "give exactly one of: layer, video, windows"), problems(none))
+        self.assertIn(("source", "give exactly one of: layer, video, windows, table"), problems(none))
 
     def test_window_length_is_bounded_and_takes_seconds_either_way(self):
         short = files("window-records", lambda t: t.replace("windows: 30", "windows: 0.2"))
