@@ -112,7 +112,14 @@ async def export(jobs: Any, store: Any, index: Any, run: dict, spec: dict,
             cid = rec.get("collection_id")
             if cid and cid not in revisions:
                 col = await index.get_collection(cid) if index is not None else None
-                revisions[cid] = {s["repo"]: s.get("revision") for s in (col or {}).get("sources") or [] if s.get("repo")}
+                sources = (col or {}).get("sources") or []
+                if col is not None and not sources:
+                    # Not rebuilt since commits were kept: the commit current when it was imported.
+                    try:
+                        sources = await server_tables._sources(index, col)
+                    except Exception:  # noqa: BLE001 - the rows are still worth having without it
+                        sources = []
+                revisions[cid] = {s["repo"]: s.get("revision") for s in sources if s.get("repo")}
             files[video_id] = {"filename": rec.get("filename"),
                                **in_place.source_columns(rec, revisions.get(cid) or {})}
         return files[video_id]

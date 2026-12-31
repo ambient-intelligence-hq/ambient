@@ -96,6 +96,25 @@ def lerobot_guide(repo: str, revision: Optional[str], info: dict[str, Any]) -> d
     return _guide(repo, revision, f"lerobot {version}".strip(), tables, example)
 
 
+def _reader(paths: list[str]) -> str:
+    """The DuckDB call that reads these files, each row with the file it came from."""
+    name = paths[0].lower()
+    function = "read_parquet" if name.endswith(".parquet") else \
+        "read_csv" if name.endswith((".csv", ".tsv")) else "read_json_auto"
+    listed = "[" + ", ".join("'" + p.replace("'", "''") + "'" for p in paths) + "]"
+    return f"{function}({listed}, filename = true)"
+
+
+def _mapping_join(base: str, paths: list[str], key: str) -> str:
+    """A query that joins a metadata table, read in place from every one of its
+    files, to ``videos``: the key names a video file beside the table's file."""
+    quoted = '"' + key.replace('"', '""') + '"'
+    folder = f"regexp_replace(replace(m.filename, '{base}/', ''), '/?[^/]+$', '')"
+    return (f"SELECT v.video_id, m.* FROM {_reader(paths)} m "
+            f"JOIN read_parquet('<the videos link>') v "
+            f"ON v.source_path = concat_ws('/', nullif({folder}, ''), m.{quoted})")
+
+
 def mapping_guide(repo: str, revision: Optional[str], mapping: dict[str, Any]) -> Optional[dict[str, Any]]:
     """The query guide of a Hub dataset whose tables came in through an import
     mapping (a metadata file beside the videos). None when it maps no tables."""
@@ -107,15 +126,19 @@ def mapping_guide(repo: str, revision: Optional[str], mapping: dict[str, Any]) -
             continue
         paths = [f"{base}/{f.lstrip('/')}" for f in files]
         key = t.get("key")
-        tables.append({"name": t["name"], "path": paths[0] if len(paths) == 1 else paths,
-                       "format": t.get("format"),
-                       "join": (f"column {key!r} names a row's video file, relative to the table's folder: "
-                                "match it against videos.source_path") if key else "not linked to videos"})
+        table = {"name": t["name"], "path": paths[0] if len(paths) == 1 else paths,
+                 "format": t.get("format"),
+                 "join": (f"column {key!r} names a row's video file, relative to the table's folder: "
+                          "match it against videos.source_path") if key else "not linked to videos"}
+        if key:
+            # Ready to run: every file of the table, since a collection's videos may be in any of them.
+            table["query"] = _mapping_join(base, paths, key)
+        tables.append(table)
     if not tables:
         return None
-    first = tables[0]
+    first = next((t for t in tables if t.get("query")), tables[0])
     path = first["path"] if isinstance(first["path"], str) else first["path"][0]
-    example = f"SELECT * FROM '{path}' LIMIT 5"
+    example = first.get("query") or f"SELECT * FROM '{path}' LIMIT 5"
     return _guide(repo, revision, f"files ({mapping.get('preset') or 'custom'} mapping)", tables, example)
 
 

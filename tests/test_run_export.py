@@ -113,6 +113,31 @@ class ExportTest(ApiCase):
         self.assertIn(f"[`{REPO}`](https://huggingface.co/datasets/{REPO}) at commit `c2`", card)
         self.assertIn("- `source_revision`: the commit of that dataset that was indexed", card)
 
+    async def test_a_collection_not_rebuilt_yet_still_gets_its_commit(self):
+        class Bare(Index):
+            async def get_collection(self, ref):
+                return {"id": "col_1", "tables_sources": [f"hf://datasets/{REPO}"]} if ref == "col_1" else None
+
+            async def list_imports(self, limit=100):
+                return [{"collection_id": "col_1", "uri": f"hf://datasets/{REPO}", "created_at": "2026-12-01T00:00:00Z"}]
+        self.app.state.index = Bare()
+        asked = []
+
+        def commit_at(repo, *, revision=None, at=None, token=None):
+            asked.append((repo, at))
+            return "c1"
+        from ambient.index import in_place
+        with mock.patch.object(in_place, "commit_at", commit_at):
+            out = (await self.http.post(f"/runs/{self.run_id}/export", json={"steps": ["see"]})).json()
+        self.assertEqual(asked, [(REPO, "2026-12-01T00:00:00Z")])           # the commit current when it was imported
+        self.assertEqual(out["sources"], [{"repo": REPO, "revision": "c1"}])
+        rows = read(self.bucket.files[f"exports/runs/{self.run_id}/rows.parquet"])
+        self.assertEqual([r["source_revision"] for r in rows], ["c1", None])   # the second video has no Hub source
+        # The Hub being down costs the commit, not the file.
+        with mock.patch.object(server_tables, "_sources", mock.AsyncMock(side_effect=RuntimeError("down"))):
+            res = await self.http.post(f"/runs/{self.run_id}/export", json={"steps": ["see"]})
+        self.assertEqual((res.status_code, res.json()["sources"]), (200, [{"repo": REPO, "revision": None}]))
+
     async def test_some_steps_and_what_is_refused(self):
         res = await self.http.post(f"/runs/{self.run_id}/export", json={"steps": ["see"]})
         self.assertEqual((res.json()["rows"], res.json()["steps"]), (2, {"see": 2}))
