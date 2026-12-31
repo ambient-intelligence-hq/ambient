@@ -21,6 +21,14 @@ from typing import Any, Optional
 
 log = logging.getLogger(__name__)
 
+try:
+    # On the importing thread, not first inside a worker thread: a build runs in
+    # worker threads, and pyarrow first imported in one that later ends makes the
+    # next thread's build crash the process.
+    import pyarrow  # noqa: F401
+except ImportError:     # the `index` extra is not installed; available() says so
+    pass
+
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tables_worker.py")
 MAX_FRAME_FILES = 2000
 _NAME = re.compile(r"[^A-Za-z0-9_]+")
@@ -145,22 +153,35 @@ def _uniform(values: list) -> bool:
 
 
 def build(out_path: str, videos: list[dict], datasets: list[DatasetFiles],
-          mapped: Optional[list[MappedTable]] = None) -> list[str]:
+          mapped: Optional[list[MappedTable]] = None,
+          revisions: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """Write the tables file. ``videos`` are file rows (``video_id``,
-    ``filename``, ``duration``, ``metadata``). Returns the table names."""
+    ``filename``, ``duration``, ``metadata``, and where each came from).
+    ``revisions`` gives the commit indexed for a Hub repo, for videos that do
+    not carry their own. Returns the table names."""
     import duckdb
+    from ambient.index.in_place import SOURCE_COLUMNS, source_columns
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp = f"{out_path}.{uuid.uuid4().hex[:8]}.part"
     db = duckdb.connect(tmp)
     notes: dict[str, str] = {}
     try:
+        own = ("video_id", "filename", "duration_s", *SOURCE_COLUMNS)
         rows = [{"video_id": v.get("video_id"), "filename": v.get("filename"),
                  "duration_s": v.get("duration"), **{k: x for k, x in (v.get("metadata") or {}).items()
-                                                      if column_name(k) not in ("video_id", "filename", "duration_s")}}
+                                                      if column_name(k) not in own},
+                 **source_columns(v, revisions)}
                 for v in videos]
+        # No empty columns: none of the source ones when no video came from the Hub,
+        # and no start and end when every video is a whole file.
+        empty = [c for c in SOURCE_COLUMNS if all(r[c] is None for r in rows)]
+        if empty:
+            drop = set(SOURCE_COLUMNS) if "source_repo" in empty else set(empty)
+            rows = [{k: x for k, x in r.items() if k not in drop} for r in rows]
         if _rows_table(db, "videos", rows):
             notes["videos"] = ("One row per video in this collection, with its metadata. video_id is what "
-                               "search and frame tools take.")
+                               "search and frame tools take. The source_ columns say where the video came from: "
+                               "the Hub repo, the commit indexed, the file, and the seconds of it used.")
         ep_rows = [{"dataset": d.name, **ep} for d in datasets for ep in d.episodes]
         if _rows_table(db, "episodes", ep_rows):
             notes["episodes"] = ("One row per episode, as the dataset describes it. Join videos on "

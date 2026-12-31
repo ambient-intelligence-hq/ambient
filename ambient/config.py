@@ -106,6 +106,9 @@ class Settings(BaseSettings):
     tables_max_rows: int = 500                  # rows one query may return
     tables_query_timeout_s: float = 5.0
     tables_query_memory_mb: int = 256
+    # How long a signed link to one of a collection's table files works. A caller
+    # gets fresh links each time it asks for the collection's details.
+    tables_link_ttl_s: int = 86400
     # Segmentation: fixed | shots | vlm (Tempora-1 or any VLM returning chunks JSON)
     segmenter: str = "fixed"
     segment_seconds: float = 45.0

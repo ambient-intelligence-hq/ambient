@@ -12,6 +12,7 @@ reads to run queries on its own, so no SQL from it reaches this server.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -84,6 +85,107 @@ def _prune(collection_id: str, keep: str) -> None:
             pass
 
 
+async def note_source(index, collection_id: str, uri: Optional[str], revision: Optional[str],
+                      imported_at: Optional[str] = None) -> None:
+    """Remember that this collection holds videos from ``uri`` and which commit
+    of it was indexed (a Hub dataset; other sources have no commit)."""
+    from ambient.index import in_place
+    parsed = in_place.hub_repo(uri)
+    rec = await index.get_collection(collection_id)
+    if parsed is None or rec is None:
+        return
+    repo = parsed[0]
+    kept = [s for s in rec.get("sources") or [] if s.get("repo") != repo]
+    rec["sources"] = [*kept, {"uri": uri, "repo": repo, "revision": revision, "imported_at": imported_at or now()}]
+    await index.put_collection(rec)
+
+
+async def _sources(index, rec: dict) -> list[dict]:
+    """The collection's Hub sources with their commits. One recorded before
+    commits were kept gets the commit that was current when it was imported."""
+    from ambient.index import in_place
+    known = {s["repo"]: dict(s) for s in rec.get("sources") or [] if s.get("repo")}
+    uris = [*(rec.get("tables_sources") or []), *[m.get("uri") for m in rec.get("tables_mappings") or []]]
+    for uri in uris:
+        parsed = in_place.hub_repo(uri)
+        if parsed and parsed[0] not in known:
+            known[parsed[0]] = {"uri": uri, "repo": parsed[0], "revision": parsed[1], "imported_at": None}
+    missing = [s for s in known.values() if not s.get("revision")]
+    if missing:
+        imports = [i for i in await index.list_imports(limit=1000) if i.get("collection_id") == rec.get("id")]
+        for s in missing:
+            when = s.get("imported_at") or max(
+                (i.get("created_at") or "" for i in imports
+                 if (in_place.hub_repo(i.get("uri")) or [None])[0] == s["repo"]), default="") or None
+            s["imported_at"] = when
+            s["revision"] = await asyncio.to_thread(in_place.commit_at, s["repo"], at=when)
+    return list(known.values())
+
+
+def _guides(rec: dict, sources: list[dict]) -> list[dict]:
+    """A query guide per Hub source: where its tables are and how they join to videos. Blocking."""
+    from ambient.index import in_place
+    from ambient.index.connectors import LeRobotConnector
+    commit = {s["repo"]: s.get("revision") for s in sources}
+    out, seen = [], set()
+    for uri in rec.get("tables_sources") or []:
+        parsed = in_place.hub_repo(uri)
+        if parsed is None or parsed[0] in seen:
+            continue
+        repo = parsed[0]
+        try:
+            with open(LeRobotConnector(repo, commit.get(repo))._fetch(None, "meta/info.json")) as fh:
+                out.append(in_place.lerobot_guide(repo, commit.get(repo), json.load(fh)))
+            seen.add(repo)
+        except Exception as exc:  # noqa: BLE001 - the guide is a help; the tables still build
+            log.warning("tables: no query guide for %s: %s", uri, exc)
+    for m in rec.get("tables_mappings") or []:
+        parsed = in_place.hub_repo(m.get("uri"))
+        if parsed is None or parsed[0] in seen:
+            continue
+        guide = in_place.mapping_guide(parsed[0], commit.get(parsed[0]), m.get("mapping") or {})
+        if guide:
+            out.append(guide)
+            seen.add(parsed[0])
+    return out
+
+
+def _pinned(uri: str, sources: list[dict]) -> str:
+    """``uri`` at the commit indexed, so the tables match the videos."""
+    from ambient.index import in_place
+    parsed = in_place.hub_repo(uri)
+    if parsed is None or parsed[1] or parsed[2]:
+        return uri
+    commit = next((s.get("revision") for s in sources if s.get("repo") == parsed[0]), None)
+    return f"{in_place.HUB}{parsed[0]}@{commit}" if commit else uri
+
+
+def published(collection: dict) -> Optional[dict[str, Any]]:
+    """What a caller needs to query this collection's data itself: a signed link
+    to each table file we hand out, and the query guides of its Hub sources.
+    None when it has no tables. A Hub dataset's own tables are not handed out:
+    the guide says where they are."""
+    entry = collection.get("tables") or {}
+    if not entry.get("build_id"):
+        return None
+    guides = entry.get("sources") or []
+    in_place_only = bool(guides)
+    client = _bucket()
+    files = []
+    for f in entry.get("files") or []:
+        if in_place_only and f.get("table") != "videos":
+            continue
+        item = {k: v for k, v in f.items() if k != "key"}
+        if client is not None and f.get("key"):
+            try:
+                item["url"] = client.get_presigned_url(f["key"], expires_in=int(settings.tables_link_ttl_s))
+            except Exception as exc:  # noqa: BLE001 - the listing is still worth having
+                log.warning("tables: could not sign %s: %s", f.get("key"), exc)
+        files.append(item)
+    return {"built_at": entry.get("built_at"), "build_id": entry.get("build_id"),
+            "link_ttl_s": int(settings.tables_link_ttl_s), "files": files, "sources": guides}
+
+
 async def add_source(index, collection_id: str, uri: str) -> None:
     """Remember a dataset whose own tables belong in this collection's file."""
     rec = await index.get_collection(collection_id)
@@ -141,10 +243,12 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
         return None
     videos = await store.find_files(collection_id=collection_id, limit=1_000_000)
     limit = int(settings.tables_max_frames_mb) * 1024 * 1024
+    sources = await _sources(index, rec)
     datasets = []
     for uri in rec.get("tables_sources") or []:
         try:
-            d = await asyncio.to_thread(tables.lerobot_dataset_files, uri, max_frame_bytes=limit)
+            d = await asyncio.to_thread(tables.lerobot_dataset_files, _pinned(uri, sources),
+                                        max_frame_bytes=limit)
         except Exception as exc:  # noqa: BLE001 - keep the other tables
             log.warning("tables: could not read dataset %s: %s", uri, exc)
             continue
@@ -159,17 +263,21 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
             log.warning("tables: could not read mapped source %s: %s", m.get("uri"), exc)
     build_id = f"{now().replace(':', '').replace('-', '')}_{uuid.uuid4().hex[:6]}"
     path = _local(collection_id, build_id)
-    names = await asyncio.to_thread(tables.build, path, videos, datasets, mapped)
+    revisions = {s["repo"]: s.get("revision") for s in sources}
+    names = await asyncio.to_thread(tables.build, path, videos, datasets, mapped, revisions)
+    guides = await asyncio.to_thread(_guides, rec, sources)
     key = await asyncio.to_thread(_upload, path, f"{KEY_PREFIX}/{collection_id}/{build_id}.duckdb")
     files = await asyncio.to_thread(tables.export_parquet, path, _files_dir(collection_id, build_id))
     for f in files:
         f["key"] = await asyncio.to_thread(_upload, os.path.join(_files_dir(collection_id, build_id), f["file"]),
                                            f"{KEY_PREFIX}/{collection_id}/{build_id}/{f['file']}")
     entry = {"build_id": build_id, "key": key, "size_bytes": os.path.getsize(path), "built_at": now(),
-             "tables": names, "files": files}
+             "tables": names, "files": files, "sources": guides}
     rec = await index.get_collection(collection_id) or rec     # it may have changed meanwhile
     old = rec.get("tables") or {}
     rec["tables"] = entry
+    if sources:
+        rec["sources"] = sources
     await index.put_collection(rec)
     await asyncio.to_thread(_prune, collection_id, build_id)
     for stale in _keys(old):
