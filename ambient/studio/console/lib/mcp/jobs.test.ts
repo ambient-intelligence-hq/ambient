@@ -858,3 +858,38 @@ test("an engine without background probes still shows try_step's result", async 
     step: "s",
   });
 });
+
+test("export_job_rows returns the link, the columns and the card", async () => {
+  const { jobs, seen } = fakeJobs({
+    "POST /jobs/runs/run_abc123def456/export": {
+      card: "# ego-coach (run run_abc123def456)",
+      columns: [{ name: "video_id" }, { name: "output" }],
+      file: "rows.parquet",
+      link_ttl_s: 3600,
+      rows: 3,
+      size_bytes: 2048,
+      sources: [{ repo: "acme/robots", revision: "c2" }],
+      steps: { check: 1, see: 2 },
+      url: "https://r2.example/exports/runs/run_abc123def456/rows.parquet?sig=1",
+      videos: 2,
+    },
+  });
+  const out = await named("export_job_rows").run(
+    { run_id: "run_abc123def456", steps: ["see", "check"] },
+    jobs
+  );
+  const text = textOf(out);
+  assert.match(text, /Wrote 3 rows \(check 1, see 2\) from 2 videos/);
+  assert.match(text, /works for 60 minutes\): https:\/\/r2\.example\//);
+  assert.match(text, /Columns: video_id, output/);
+  assert.match(text, /Videos come from: acme\/robots@c2/);
+  assert.match(text, /# ego-coach \(run run_abc123def456\)/);
+  assert.deepEqual(seen[0], {
+    body: { steps: ["see", "check"] },
+    method: "POST",
+    path: "/jobs/runs/run_abc123def456/export",
+  });
+  assert.ok(
+    (await named("export_job_rows").run({ run_id: "../admin" }, jobs)).isError
+  );
+});

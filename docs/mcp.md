@@ -128,6 +128,7 @@ the Studio's full engine key.
 | `run_manifest` | Starts a run on video ids, or on a collection (optionally a random `count`), with a `budget_usd`. `kind` `trial` (default) keeps rows for review; `full` also writes the published layer. `max_attempts` is how many times it tries a video |
 | `job_status` | A run's progress and spend, and each step's rows by state and cost |
 | `read_job_rows` | One step's rows: `row_id`, moment id, output or error, and the model calls behind each row in short (finish reason, tokens against `max_tokens`, frames taken and sent, the checks run) |
+| `export_job_rows` | A run's rows as one Parquet file: a link that works for an hour, the columns, and a dataset card. Each row carries where its video came from (Hub repo, commit, file, seconds). Download it and push it to a dataset of your own; the engine sends it nowhere |
 | `read_job_call` | One model call in full, or for an agent step one session: how it ended, its usage and cost, and what the agent thought, called and got back, in order. For a model call, as it happened: the system prompt, the prompt as sent, the settings, the frame times, the answer and the thinking, the token usage, and the checks the engine ran |
 | `preview_step` | What one step would send for one row of a video, without calling a model. Records nothing |
 | `try_step` | Makes that one call (or runs the code step) from files that need not be saved, and returns the full record. Costs one call; records nothing |

@@ -109,6 +109,9 @@ class Settings(BaseSettings):
     # How long a signed link to one of a collection's table files works. A caller
     # gets fresh links each time it asks for the collection's details.
     tables_link_ttl_s: int = 86400
+    # A run's rows as one Parquet file: how long its link works, and the most rows in one file.
+    run_export_link_ttl_s: int = 3600
+    run_export_max_rows: int = 500_000
     # A collection's files are written again once its data (an indexed video, a
     # published layer) has not changed for this long. Checked on the ingest sweep.
     tables_rebuild_quiet_s: int = 180
