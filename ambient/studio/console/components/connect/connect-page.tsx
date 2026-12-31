@@ -383,7 +383,7 @@ export function ConnectPage({
       </Section>
 
       <Section
-        description="Search is cheap; inspect_moment and analyze_video run a model for each call and count against your question quota."
+        description="Search is cheap; inspect_moment and analyze_video run a model for each call and count against your question quota. To count or join over a whole collection, your agent runs SQL itself with DuckDB (version 2 or later) on its own machine, so install it there first: pip install duckdb."
         title="What your agent can do"
       >
         <ul className="flex flex-col">

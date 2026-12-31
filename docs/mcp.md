@@ -96,7 +96,7 @@ through `/api/relay/{hello,next,answer,status}`.
 | Tool | What it does |
 |---|---|
 | `list_collections` | The collections you can search: id, name, size, licence |
-| `describe_dataset` | Everything known about a collection or one video: size, how it was indexed, video lengths, metadata keys with their common values, each annotation layer with its row count, fields, who wrote it and a sample row, and `tables`: signed links to the collection's table files (Parquet) and, for a dataset on the Hugging Face Hub, the paths to read its own tables in place and how they join to `videos`. An agent runs the SQL itself with DuckDB; none runs on our servers |
+| `describe_dataset` | Everything known about a collection or one video: size, how it was indexed, video lengths, metadata keys with their common values, each annotation layer with its row count, fields, who wrote it and a sample row, and `tables`: signed links to the collection's table files (Parquet) and, for a dataset on the Hugging Face Hub, the paths to read its own tables in place and how they join to `videos`. An agent runs the SQL itself with DuckDB; none runs on our servers. `links: false` leaves the signed links out, which are most of the answer's length. Running the SQL needs DuckDB 2 or later on the agent's machine (`pip install duckdb`) |
 | `list_videos` | A collection's videos, a page at a time (`limit`, `offset`, `q`) |
 | `search_moments` | Moments matching a description; returns moment ids `<video_id>@<start>-<end>` with captions. Optional `purpose`: the question behind the search, logged to help improve it |
 | `get_transcript` | Speech for a moment, or a video and a time range |
