@@ -458,3 +458,26 @@ results are kept under its hash, so a new version of a manifest reruns only the
 steps whose hash changed and the steps after them. Editing `reword`'s prompt
 reruns `reword` and `coach`; renaming a prompt file, or changing `version` or
 `description`, reruns nothing.
+
+## Exporting a run's rows
+
+`POST /v1/jobs/runs/{run_id}/export` (MCP: `export_job_rows`) writes a manifest
+run's rows as one Parquet file in the bucket and returns a link to it that
+works for `RUN_EXPORT_LINK_TTL_S` (an hour), the file's columns, and a dataset
+card to save beside it as `README.md`. Body: `steps`, the step ids to include
+(default: every step).
+
+One row per step row: `run_id`, `manifest`, `manifest_version`, `step`,
+`row_id`, `video_id`, `filename`, `start_s`, `end_s`, `state`, `output` (JSON
+text), `error_kind`, `error`, `cost_usd`, and where the video came from:
+`source_repo`, `source_revision` (the commit indexed), `source_path`,
+`source_start_s`, `source_end_s`. The videos are not in the file.
+
+The engine sends the file nowhere. The caller downloads it and pushes it to
+storage of their own, for example a Hugging Face dataset. A run's owner and an
+admin can export it; each call replaces the file the last one made, and a file
+holds at most `RUN_EXPORT_MAX_ROWS` rows (500,000). It needs object storage.
+
+A collection's index is exported the same way from its details' `tables` block
+(`describe_dataset`): `videos.parquet`, `segments.parquet`,
+`annotations.parquet` and their card.

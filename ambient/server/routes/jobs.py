@@ -444,6 +444,26 @@ async def run_rows(run_id: str, request: Request, step: str = Query(...), state:
             "has_more": len(rows) >= limit, "next_offset": offset + len(rows)}
 
 
+@router.post("/runs/{run_id}/export")
+async def export_run(run_id: str, request: Request, body: dict[str, Any] = Body(default={})) -> dict:
+    """For a manifest run: write its rows as one Parquet file and return a link
+    that works for an hour, with the file's columns and a dataset card for it.
+    Body: `steps` (ids; default every step). Each row carries where its video
+    came from (Hub repo, commit, file, seconds). The file replaces the one an
+    earlier call for this run made. Push it where you like: the engine sends
+    it nowhere."""
+    from ambient.server import run_export
+    run, spec = await _manifest_run(request, run_id)
+    steps = body.get("steps")
+    if steps is not None and (not isinstance(steps, list) or not all(isinstance(s, str) and s for s in steps)):
+        raise bad_request("steps must be a list of step ids")
+    try:
+        return await run_export.export(_jobs(request), request.app.state.store,
+                                       getattr(request.app.state, "index", None), run, spec, steps)
+    except run_export.ExportError as exc:
+        raise APIError(exc.status, exc.code, str(exc))
+
+
 def _call_brief(call_id: str, call: Optional[dict]) -> dict:
     if call is None:
         return {"call_id": call_id, "kept": False}
