@@ -424,6 +424,9 @@ source:
   field. `source.text`, `source.start` and `source.end` are always there.
 - It runs once for each video, keeping that video's rows only, so write it for
   the whole collection: the join to `videos` is what says which rows are whose.
+  For that reason the query itself takes no `LIMIT` or `OFFSET` (a subquery
+  may have one): to run on fewer rows, filter with `WHERE`, or run on fewer
+  videos.
 - At most 20,000 rows a video, and a few seconds a query.
 - It sees the collection's tables only: no files, no network, no annotation
   layers (read those with a layer source).

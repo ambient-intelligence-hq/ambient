@@ -30,6 +30,9 @@ KEY_PREFIX = "tables"
 OWN_TABLES = ("videos", "segments", "annotations")
 # Redis hash: collection id -> when its data last changed (epoch seconds), until its files are written again.
 CHANGED_KEY = "ambient:tables:changed"
+# Redis hash: collection id -> rebuilds that failed in a row since its data last changed.
+FAILED_KEY = "ambient:tables:rebuild_failed"
+MAX_REBUILD_TRIES = 3
 _REBUILD_LOCK = "ambient:tables:rebuild:{}"
 
 
@@ -46,6 +49,7 @@ async def mark_changed(holder: Any, collection_id: Optional[str]) -> None:
         return
     try:
         await r.hset(CHANGED_KEY, collection_id, f"{time.time():.0f}")
+        await r.hdel(FAILED_KEY, collection_id)       # new data: a rebuild that gave up is tried again
     except Exception as exc:  # noqa: BLE001
         log.warning("tables: could not note a change to %s: %s", collection_id, type(exc).__name__)
 
@@ -91,8 +95,17 @@ async def rebuild_due(index, store, holder: Any, quiet_s: Optional[float] = None
             now_ts = await r.hget(CHANGED_KEY, cid)
             if (now_ts.decode() if isinstance(now_ts, bytes) else now_ts) == ts:
                 await r.hdel(CHANGED_KEY, cid)
-        except Exception:  # noqa: BLE001 - tried again on the next sweep
+            await r.hdel(FAILED_KEY, cid)
+        except Exception:  # noqa: BLE001 - tried again on the next sweep, a few times
             log.exception("tables: could not rebuild %s", cid)
+            try:
+                if int(await r.hincrby(FAILED_KEY, cid, 1)) >= MAX_REBUILD_TRIES:
+                    # Give up until its data changes again, or someone rebuilds it by hand.
+                    log.error("tables: gave up rebuilding %s after %d tries", cid, MAX_REBUILD_TRIES)
+                    await r.hdel(CHANGED_KEY, cid)
+                    await r.hdel(FAILED_KEY, cid)
+            except Exception:  # noqa: BLE001
+                pass
         finally:
             await r.delete(_REBUILD_LOCK.format(cid))
     return done

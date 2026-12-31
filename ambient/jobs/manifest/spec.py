@@ -686,6 +686,18 @@ def load_manifest(files: dict[str, str]) -> Manifest:
     return manifest
 
 
+def _outer_sql(query: str) -> str:
+    """The query's own top level: comments, quoted text and everything inside
+    brackets taken out, so a word found here belongs to the outer SELECT."""
+    text = re.sub(r"--[^\n]*|/\*.*?\*/", " ", query, flags=re.S)
+    text = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", " x ", text)
+    while True:
+        inner = re.sub(r"\([^()]*\)", " x ", text)
+        if inner == text:
+            return text
+        text = inner
+
+
 def _source_of(raw: dict[str, Any], problems: list[tuple[str, str]]) -> dict[str, Any]:
     if "windows" in raw:
         seconds = _seconds(raw["windows"])
@@ -701,6 +713,12 @@ def _source_of(raw: dict[str, Any], problems: list[tuple[str, str]]) -> dict[str
             problems.append(("source.table", "one SELECT statement (it may start with WITH)"))
         elif ";" in query:
             problems.append(("source.table", "one statement only: no ';' inside the query"))
+        elif re.search(r"(?i)\b(limit|offset)\b", _outer_sql(query)):
+            # The video's rows are picked out after the query runs, so a limit on
+            # the whole query would leave most videos with no rows, with no error.
+            problems.append(("source.table", "no LIMIT or OFFSET on the query itself: it runs over the whole "
+                             "collection and each video takes its own rows from it (a limit inside a "
+                             "subquery is fine)"))
         out: dict[str, Any] = {"query": query}
         if not isinstance(given, str) and given.get("fill_end"):
             out["fill_end"] = True
