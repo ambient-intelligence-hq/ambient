@@ -415,10 +415,21 @@ public scope.
 can see the collection:
 
 - `files`: our own table files as Parquet, each with `url`, a signed link that
-  works for `TABLES_LINK_TTL_S` (a day). Ask again for fresh links. `videos` has
-  one row per video with its `video_id`, its metadata, and where it came from:
-  `source_repo`, `source_revision` (the commit indexed), `source_path`, and
-  `source_start_s` / `source_end_s` when the video is part of a file.
+  works for `TABLES_LINK_TTL_S` (a day). Ask again for fresh links.
+  - `videos`: one row per video with its `video_id`, its metadata, and where it
+    came from: `source_repo`, `source_revision` (the commit indexed),
+    `source_path`, and `source_start_s` / `source_end_s` when the video is part
+    of a file.
+  - `segments`: what the index wrote, one row per segment, span or summary:
+    `video_id`, `layer` (`index/segments`, `index/spans`, `index/summary`),
+    `start_s`, `end_s`, `label`, `caption`, `transcript`, `on_screen_text`.
+  - `annotations`: every annotation layer: `video_id`, `layer`, `start_s`,
+    `end_s`, `text`, `data` and `source` (JSON text), `created_at`.
+- `card`: a signed link to `README.md`, a dataset card for these files. The
+  files and the card together are a Hugging Face dataset when pushed to a repo.
+- `newer_data_since`: set when a video was indexed or a layer written after the
+  files were. They are written again once the collection's data has not changed
+  for `TABLES_REBUILD_QUIET_S` (3 minutes), on the ingest sweep.
 - `sources`: a query guide per dataset on the Hugging Face Hub: `repo`,
   `revision`, each table's `path` to read in place (`hf://datasets/<repo>@<commit>/...`),
   the column that joins it to `videos`, and one `example`. A Hub dataset's own

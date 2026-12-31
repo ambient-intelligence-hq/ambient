@@ -545,6 +545,9 @@ def build_services(store: Any, index: Any, broker: Any, rows: Any,
         rec = await store.get_file(video_id) if store is not None else None
         await index.replace_annotations(video_id, (rec or {}).get("collection_id"), layer,
                                         clean_annotations(rows_), clean_source(src))
+        # The collection's files (Parquet, for readers outside) are now behind this layer.
+        from ambient.server import tables
+        await tables.mark_changed(broker, (rec or {}).get("collection_id"))
 
     async def stale(video_id: str, layer: str, note: dict[str, Any]) -> None:
         if index is not None:

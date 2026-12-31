@@ -592,6 +592,12 @@ class IngestWorker:
                                           stale_seconds=self.stale_seconds, is_stale=_is_stale)
         if outcome == "retry":
             await self.enqueue(video_id, job="index")
+        elif outcome is None:
+            # Indexed (or not ours to run): the collection's files are now behind.
+            from ambient.server import tables
+            rec = await self.store.get_file(video_id) or {}
+            if rec.get("index_status") == "ready":
+                await tables.mark_changed(self, rec.get("collection_id"))
 
     async def _claim(self, video_id: str) -> bool:
         """Atomically take a claimable row to `processing`. True if we own it."""
@@ -718,3 +724,10 @@ class IngestWorker:
             if vid and rec.get("index_attempts", 0) < self.max_attempts:
                 log.info("sweeper re-enqueueing stuck index job %s", vid)
                 await self.enqueue(vid, job="index")
+        # Collections whose data changed and has been quiet since get their files written again.
+        from ambient.server import tables
+        try:
+            for cid in await tables.rebuild_due(self.index, self.store, self):
+                log.info("sweeper rebuilt the tables of %s", cid)
+        except Exception:  # noqa: BLE001 - the sweep goes on next time
+            log.exception("tables: the rebuild sweep failed")

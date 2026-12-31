@@ -726,13 +726,15 @@ async def put_file_annotations(file_id: str, layer: str, request: Request,
     except ValueError as exc:
         raise bad_request(str(exc))
     n = await _index(request).replace_annotations(file_id, rec.get("collection_id"), layer, rows, source)
+    await tables.mark_changed(getattr(request.app.state, "broker", None), rec.get("collection_id"))
     return {"type": "annotation_layer", "video_id": file_id, "layer": layer, "annotations": n}
 
 
 @router.delete("/files/{file_id}/annotations/{layer}")
 async def delete_file_annotations(file_id: str, layer: str, request: Request) -> dict:
-    await _file_or_404(request, file_id)
+    rec = await _file_or_404(request, file_id)
     n = await _index(request).delete_annotations(file_id, layer)
+    await tables.mark_changed(getattr(request.app.state, "broker", None), rec.get("collection_id"))
     return {"type": "annotation_layer_deleted", "video_id": file_id, "layer": layer, "annotations": n}
 
 
@@ -849,7 +851,9 @@ async def collection_details(collection_id: str, request: Request) -> dict:
             "layers": await _layer_details(_index(request), collection_id=rec["id"]),
             # For a caller that queries the data itself: signed links to our table
             # files, and where a Hub source's own tables can be read in place.
-            "tables": await asyncio.to_thread(tables.published, rec)}
+            "tables": await asyncio.to_thread(
+                tables.published, rec,
+                await tables.changed_at(getattr(request.app.state, "broker", None), rec["id"]))}
 
 
 @router.get("/files/{file_id}/details")
