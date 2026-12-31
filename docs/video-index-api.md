@@ -410,6 +410,31 @@ engine. They follow the collection's visibility, so the public scope can read
 them for a public collection. The other three routes are not available to the
 public scope.
 
+**Querying from outside** (an agent with DuckDB on its own machine). `GET
+/v1/collections/{id}/details` carries a `tables` block for this, open to whoever
+can see the collection:
+
+- `files`: our own table files as Parquet, each with `url`, a signed link that
+  works for `TABLES_LINK_TTL_S` (a day). Ask again for fresh links. `videos` has
+  one row per video with its `video_id`, its metadata, and where it came from:
+  `source_repo`, `source_revision` (the commit indexed), `source_path`, and
+  `source_start_s` / `source_end_s` when the video is part of a file.
+- `sources`: a query guide per dataset on the Hugging Face Hub: `repo`,
+  `revision`, each table's `path` to read in place (`hf://datasets/<repo>@<commit>/...`),
+  the column that joins it to `videos`, and one `example`. A Hub dataset's own
+  tables get no link from us: they are read where they live, with the reader's
+  own Hugging Face token when the dataset is private or gated.
+
+```sql
+SELECT v.video_id, e.*
+FROM 'hf://datasets/<repo>@<commit>/meta/episodes/**/*.parquet' e
+JOIN read_parquet('<the videos link>') v USING (episode_index)
+```
+
+An import records the commit of the Hub dataset it read. A collection imported
+before that was recorded gets the commit that was current on its import date,
+the next time its tables are rebuilt.
+
 ### Sessions (extended)
 
 `POST /v1/sessions` takes `resources`, which today holds one

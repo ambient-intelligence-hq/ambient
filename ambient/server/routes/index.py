@@ -846,7 +846,10 @@ async def collection_details(collection_id: str, request: Request) -> dict:
                                 "median": round(statistics.median(lengths), 1) if lengths else None,
                                 "longest": lengths[-1] if lengths else None},
             "metadata": metadata_summary([f.get("metadata") or {} for f in files], max_values=5),
-            "layers": await _layer_details(_index(request), collection_id=rec["id"])}
+            "layers": await _layer_details(_index(request), collection_id=rec["id"]),
+            # For a caller that queries the data itself: signed links to our table
+            # files, and where a Hub source's own tables can be read in place.
+            "tables": await asyncio.to_thread(tables.published, rec)}
 
 
 @router.get("/files/{file_id}/details")

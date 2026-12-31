@@ -568,15 +568,33 @@ class ImportRunner:
         # upload), so the lock is also renewed on a timer while this runs.
         keeper = asyncio.create_task(self._keep_lock(import_id), name=f"import-lock-{import_id}")
         try:
-            await self._queue_refs(import_id, connector, refs, collection, override, extra_meta)
-            await self._refresh_tables(collection["id"], body.get("uri"), refs, body.get("mapping"))
+            revision = await self._source_revision(import_id, body.get("uri"))
+            await self._queue_refs(import_id, connector, refs, collection, override, extra_meta, revision)
+            await self._refresh_tables(collection["id"], body.get("uri"), refs, body.get("mapping"), revision)
         finally:
             keeper.cancel()
 
+    async def _source_revision(self, import_id: str, uri: Optional[str]) -> Optional[str]:
+        """The commit of a Hub dataset this import reads, so the collection can say
+        which version of the dataset it indexed. None for other sources, or when
+        the Hub cannot say (the import goes on)."""
+        from ambient.index import in_place
+        parsed = in_place.hub_repo(uri)
+        if parsed is None:
+            return None
+        try:
+            token = await self._token(import_id)
+            return await asyncio.to_thread(in_place.commit_at, parsed[0], revision=parsed[1], token=token)
+        except Exception:  # noqa: BLE001
+            log.exception("import %s: could not read the commit of %s", import_id, uri)
+            return None
+
     async def _refresh_tables(self, collection_id: str, uri: Optional[str], refs,
-                              mapping: Optional[dict] = None) -> None:
+                              mapping: Optional[dict] = None, revision: Optional[str] = None) -> None:
         """Rebuild the collection's tables file after an import (never fails it)."""
         try:
+            if revision:
+                await tables.note_source(self.index, collection_id, uri, revision)
             if uri and mapping and mapping.get("tables"):
                 await tables.add_mapping(self.index, collection_id, uri, mapping)
             if uri and any((r.meta or {}).get("episode_index") is not None for r in refs):
@@ -604,7 +622,7 @@ class ImportRunner:
             log.exception("could not store dataset annotations for %s", video_id)
 
     async def _queue_refs(self, import_id: str, connector, refs, collection: dict, override: dict,
-                          extra_meta: dict) -> None:
+                          extra_meta: dict, revision: Optional[str] = None) -> None:
         counts = {"skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0, "failed_to_queue": 0}
         errors: list[dict] = []
         for n, ref in enumerate(refs):
@@ -651,7 +669,7 @@ class ImportRunner:
                     "video_id": vid, "filename": ref.filename or os.path.basename(local),
                     "mime_type": "video/mp4", "size_bytes": os.path.getsize(local) if os.path.exists(local) else None,
                     "local_path": local, "r2_key": r2_key, "source_type": ref.source_type, "source_uri": ref.uri,
-                    "source_span": list(ref.span) if ref.span else None,
+                    "source_span": list(ref.span) if ref.span else None, "source_revision": revision,
                     "source_status": "ready", "etag": ref.etag, "duration": duration,
                     "collection_id": collection["id"], "metadata": meta, "import_id": import_id,
                     "index_status": "pending", "index_override": override or None, "index_attempts": 0,
