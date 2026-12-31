@@ -14,14 +14,15 @@ DEFAULT_COLLECTION = "default"
 
 # Collection-level keys a caller may set, and which of them an ingest may override.
 COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                         "segment_fields", "segment_task", "segment_votes", "transcribe", "embedding_provider", "embedding_model",
+                         "segment_fields", "segment_task", "segment_votes", "segment_return", "transcribe",
+                         "embedding_provider", "embedding_model",
                          "embedding_dimensions", "embedding_input", "embedding_frames_only",
                          "rerank_provider", "rerank_model")
 SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal", "tempora_glm")
 SEGMENT_VOTES = (1, 3)
 EMBEDDING_INPUTS = ("frames", "text")
 INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                        "segment_fields", "segment_task", "segment_votes", "transcribe")
+                        "segment_fields", "segment_task", "segment_votes", "segment_return", "transcribe")
 
 
 def check_index_values(index: dict[str, Any]) -> Optional[str]:
@@ -37,6 +38,8 @@ def check_index_values(index: dict[str, Any]) -> Optional[str]:
     if votes is not None and (isinstance(votes, bool) or not isinstance(votes, (int, float))
                               or votes not in SEGMENT_VOTES):
         return f"index.segment_votes must be one of {', '.join(map(str, SEGMENT_VOTES))}"
+    if index.get("segment_return") is not None and not isinstance(index["segment_return"], bool):
+        return "index.segment_return must be true or false"
     ei = index.get("embedding_input")
     if ei is not None and ei not in EMBEDDING_INPUTS:
         return (f"index.embedding_input must be one of {', '.join(EMBEDDING_INPUTS)} "
@@ -58,6 +61,7 @@ def default_index_settings() -> dict[str, Any]:
         "segment_fields": ["label", "caption", "on_screen_text"],
         "segment_task": None,           # None = the segmenter's default (see task_line.mode_for)
         "segment_votes": 1,
+        "segment_return": True,
         "transcribe": settings.transcriber != "none",
         "embedding_provider": embedding_provider(),
         "embedding_model": settings.embedding_model,
@@ -99,7 +103,7 @@ def capabilities() -> dict[str, Any]:
     # It always sends the wording it was trained with, and can vote over several answers.
     segmenters.append({"id": "tempora_glm", "available": why_not is None, "provides_captions": True,
                        "model": settings.tempora_glm_model, "fixed_instruction": True,
-                       "fields": ["label", "caption"], "votes": list(SEGMENT_VOTES),
+                       "fields": ["label", "caption"], "votes": list(SEGMENT_VOTES), "can_report_return": True,
                        **({"reason": why_not} if why_not else {})})
     for seg in segmenters:
         seg["default_task"] = mode_for(seg["id"], None)
@@ -160,7 +164,7 @@ def build_segmenter(cfg: IndexConfig):
         return TemporaGLMSegmenter(model=settings.tempora_glm_model or "", api_key=settings.tempora_glm_api_key or "",
                                    base_url=settings.tempora_glm_base_url, votes=cfg.segment_votes,
                                    concurrency=settings.tempora_glm_concurrency,
-                                   describe="caption" in cfg.segment_fields)
+                                   describe="caption" in cfg.segment_fields, report_return=cfg.segment_return)
     raise ValueError(f"unknown segmenter {cfg.segmenter!r} ({' | '.join(SEGMENTERS)})")
 
 

@@ -64,6 +64,11 @@ TEMPORA_GLM_CONCURRENCY=4                             # requests in flight per p
   contact sheets, exactly as in training. It needs PyAV (the `index` extra).
 - **Instruction:** always the wording the model was trained with; a collection's
   `segment_instruction` is not sent.
+- **`segment_return`** (true | false, default true): one rule of that wording is changed and
+  the task line gets an ending (a video with no task gets that ending as its task line), so
+  a robot arm's return to rest is its own segment. With the
+  trained wording the model stops at the last manipulation, and the caption model fills the
+  seconds after it. Set false for the wording WGO was scored with.
 - **Output:** a label and a one-sentence caption per segment. It does not read on-screen text.
 - **Long videos:** over 2 minutes they are sent as 2-minute windows with 20 s overlap and stitched.
 - **`segment_task`** (off | metadata | auto): the one-line task it is given. `auto`, its
@@ -125,7 +130,7 @@ POST /v1/collections
 
 `index` keys: `segmenter` (fixed | shots | vlm | tempora_modal | tempora_glm),
 `segment_seconds`, `segment_instruction`, `segment_thinking`, `segment_fields`,
-`segment_task`, `segment_votes`, `transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
+`segment_task`, `segment_votes`, `segment_return`, `transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
 `embedding_model`, `embedding_dimensions`, `embedding_input` (frames | text),
 `embedding_frames_only`, `rerank_provider`, `rerank_model`. Omitted keys take the server defaults. A
 `default` collection always exists.
