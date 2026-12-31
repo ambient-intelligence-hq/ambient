@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import shutil
+import time
 import uuid
 from typing import Any, Optional
 
@@ -25,6 +26,110 @@ from ambient.index.store.base import now
 
 log = logging.getLogger(__name__)
 KEY_PREFIX = "tables"
+# The tables that are ours to hand out, whatever the collection's source.
+OWN_TABLES = ("videos", "segments", "annotations")
+# Redis hash: collection id -> when its data last changed (epoch seconds), until its files are written again.
+CHANGED_KEY = "ambient:tables:changed"
+# Redis hash: collection id -> rebuilds that failed in a row since its data last changed.
+FAILED_KEY = "ambient:tables:rebuild_failed"
+MAX_REBUILD_TRIES = 3
+_REBUILD_LOCK = "ambient:tables:rebuild:{}"
+
+
+def _redis(holder: Any):
+    """The Redis client of whatever has one (the broker, the ingest worker), or None."""
+    return getattr(holder, "redis", None) or getattr(holder, "_redis", None)
+
+
+async def mark_changed(holder: Any, collection_id: Optional[str]) -> None:
+    """Note that a collection's data changed (a video was indexed, a layer was
+    written), so its files are out of date. Never fails the caller."""
+    r = _redis(holder)
+    if r is None or not collection_id:
+        return
+    try:
+        await r.hset(CHANGED_KEY, collection_id, f"{time.time():.0f}")
+        await r.hdel(FAILED_KEY, collection_id)       # new data: a rebuild that gave up is tried again
+    except Exception as exc:  # noqa: BLE001
+        log.warning("tables: could not note a change to %s: %s", collection_id, type(exc).__name__)
+
+
+async def changed_at(holder: Any, collection_id: str) -> Optional[float]:
+    """When this collection's data last changed since its files were written, or None."""
+    r = _redis(holder)
+    if r is None:
+        return None
+    try:
+        got = await r.hget(CHANGED_KEY, collection_id)
+        return float(got.decode() if isinstance(got, bytes) else got) if got else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def rebuild_due(index, store, holder: Any, quiet_s: Optional[float] = None) -> list[str]:
+    """Write again the files of every collection whose data changed and has now
+    been quiet for ``quiet_s``: one rebuild after a burst, not one per video.
+    Returns the collections rebuilt."""
+    r = _redis(holder)
+    if r is None:
+        return []
+    quiet = float(settings.tables_rebuild_quiet_s if quiet_s is None else quiet_s)
+    done = []
+    marks = await r.hgetall(CHANGED_KEY)
+    for raw_id, raw_ts in marks.items():
+        cid = raw_id.decode() if isinstance(raw_id, bytes) else raw_id
+        ts = raw_ts.decode() if isinstance(raw_ts, bytes) else raw_ts
+        try:
+            if time.time() - float(ts) < quiet:
+                continue
+        except (TypeError, ValueError):
+            pass
+        # One worker rebuilds a collection at a time; the lock outlasts a slow build.
+        if not await r.set(_REBUILD_LOCK.format(cid), "1", nx=True, ex=1800):
+            continue
+        try:
+            if await index.get_collection(cid) is not None:
+                await rebuild(index, store, cid)
+                done.append(cid)
+            # Clear the mark only if nothing changed while the files were being written.
+            now_ts = await r.hget(CHANGED_KEY, cid)
+            if (now_ts.decode() if isinstance(now_ts, bytes) else now_ts) == ts:
+                await r.hdel(CHANGED_KEY, cid)
+            await r.hdel(FAILED_KEY, cid)
+        except Exception:  # noqa: BLE001 - tried again on the next sweep, a few times
+            log.exception("tables: could not rebuild %s", cid)
+            try:
+                if int(await r.hincrby(FAILED_KEY, cid, 1)) >= MAX_REBUILD_TRIES:
+                    # Give up until its data changes again, or someone rebuilds it by hand.
+                    log.error("tables: gave up rebuilding %s after %d tries", cid, MAX_REBUILD_TRIES)
+                    await r.hdel(CHANGED_KEY, cid)
+                    await r.hdel(FAILED_KEY, cid)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            await r.delete(_REBUILD_LOCK.format(cid))
+    return done
+
+
+async def _own_rows(index, videos: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Every segment and annotation of these videos, as rows for the two files."""
+    from ambient.index import own_tables
+    from ambient.index.layers import INDEX_LAYERS
+    names = {level: name for name, level in INDEX_LAYERS.items()}
+    segments: list[dict] = []
+    annotations: list[dict] = []
+
+    async def one(video_id: str) -> None:
+        for seg in await index.list_segments(video_id):
+            if seg.level in names:
+                segments.append(own_tables.segment_row(seg, names[seg.level]))
+        for a in await index.list_annotations(video_id, limit=1_000_000):
+            annotations.append(own_tables.annotation_row(a))
+
+    ids = [v["video_id"] for v in videos if v.get("video_id")]
+    for i in range(0, len(ids), 20):
+        await asyncio.gather(*(one(v) for v in ids[i:i + 20]))
+    return segments, annotations
 
 
 def _local(collection_id: str, build_id: str) -> str:
@@ -160,11 +265,12 @@ def _pinned(uri: str, sources: list[dict]) -> str:
     return f"{in_place.HUB}{parsed[0]}@{commit}" if commit else uri
 
 
-def published(collection: dict) -> Optional[dict[str, Any]]:
+def published(collection: dict, changed: Optional[float] = None) -> Optional[dict[str, Any]]:
     """What a caller needs to query this collection's data itself: a signed link
-    to each table file we hand out, and the query guides of its Hub sources.
-    None when it has no tables. A Hub dataset's own tables are not handed out:
-    the guide says where they are."""
+    to each table file we hand out and to the dataset card, and the query guides
+    of its Hub sources. None when it has no tables. A Hub dataset's own tables
+    are not handed out: the guide says where they are. ``changed`` is when the
+    collection's data last changed since the files were written, if it has."""
     entry = collection.get("tables") or {}
     if not entry.get("build_id"):
         return None
@@ -173,7 +279,7 @@ def published(collection: dict) -> Optional[dict[str, Any]]:
     client = _bucket()
     files = []
     for f in entry.get("files") or []:
-        if in_place_only and f.get("table") != "videos":
+        if in_place_only and f.get("table") not in OWN_TABLES:
             continue
         item = {k: v for k, v in f.items() if k != "key"}
         if client is not None and f.get("key"):
@@ -182,8 +288,18 @@ def published(collection: dict) -> Optional[dict[str, Any]]:
             except Exception as exc:  # noqa: BLE001 - the listing is still worth having
                 log.warning("tables: could not sign %s: %s", f.get("key"), exc)
         files.append(item)
-    return {"built_at": entry.get("built_at"), "build_id": entry.get("build_id"),
-            "link_ttl_s": int(settings.tables_link_ttl_s), "files": files, "sources": guides}
+    out = {"built_at": entry.get("built_at"), "build_id": entry.get("build_id"),
+           "link_ttl_s": int(settings.tables_link_ttl_s), "files": files, "sources": guides,
+           # Newer data (an indexed video, a published layer) that these files do not hold yet.
+           "newer_data_since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(changed)) if changed else None}
+    card = entry.get("card") or {}
+    if client is not None and card.get("key"):
+        try:
+            out["card"] = {"file": card.get("file"),
+                           "url": client.get_presigned_url(card["key"], expires_in=int(settings.tables_link_ttl_s))}
+        except Exception as exc:  # noqa: BLE001
+            log.warning("tables: could not sign %s: %s", card.get("key"), exc)
+    return out
 
 
 async def add_source(index, collection_id: str, uri: str) -> None:
@@ -267,12 +383,29 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
     names = await asyncio.to_thread(tables.build, path, videos, datasets, mapped, revisions)
     guides = await asyncio.to_thread(_guides, rec, sources)
     key = await asyncio.to_thread(_upload, path, f"{KEY_PREFIX}/{collection_id}/{build_id}.duckdb")
-    files = await asyncio.to_thread(tables.export_parquet, path, _files_dir(collection_id, build_id))
+    out_dir = _files_dir(collection_id, build_id)
+    files = await asyncio.to_thread(tables.export_parquet, path, out_dir)
+    # Our own output, from the live index: what the index wrote and every layer.
+    from ambient.index import own_tables
+    from ambient.index.registry import collection_index
+    segments, annotations = await _own_rows(index, videos)
+    for table, rows in (("segments", segments), ("annotations", annotations)):
+        written = await asyncio.to_thread(own_tables.write, out_dir, table, rows)
+        if written:
+            files.append(written)
     for f in files:
-        f["key"] = await asyncio.to_thread(_upload, os.path.join(_files_dir(collection_id, build_id), f["file"]),
+        f["key"] = await asyncio.to_thread(_upload, os.path.join(out_dir, f["file"]),
                                            f"{KEY_PREFIX}/{collection_id}/{build_id}/{f['file']}")
-    entry = {"build_id": build_id, "key": key, "size_bytes": os.path.getsize(path), "built_at": now(),
-             "tables": names, "files": files, "sources": guides}
+    built_at = now()
+    shown = [f for f in files if f["table"] in OWN_TABLES] if guides else files
+    with open(os.path.join(out_dir, "README.md"), "w") as fh:
+        fh.write(own_tables.card(rec, shown, guides, collection_index(rec), built_at=built_at,
+                                 caption_model=settings.caption_model or settings.llm_model))
+    card_key = await asyncio.to_thread(_upload, os.path.join(out_dir, "README.md"),
+                                       f"{KEY_PREFIX}/{collection_id}/{build_id}/README.md")
+    entry = {"build_id": build_id, "key": key, "size_bytes": os.path.getsize(path), "built_at": built_at,
+             "tables": names, "files": files, "sources": guides,
+             "card": {"file": "README.md", "key": card_key}}
     rec = await index.get_collection(collection_id) or rec     # it may have changed meanwhile
     old = rec.get("tables") or {}
     rec["tables"] = entry
@@ -287,7 +420,8 @@ async def rebuild(index, store, collection_id: str) -> Optional[dict]:
 
 
 def _keys(entry: dict) -> list[str]:
-    return [k for k in [entry.get("key"), *(f.get("key") for f in entry.get("files") or [])] if k]
+    return [k for k in [entry.get("key"), (entry.get("card") or {}).get("key"),
+                        *(f.get("key") for f in entry.get("files") or [])] if k]
 
 
 def _delete_key(key: str) -> None:

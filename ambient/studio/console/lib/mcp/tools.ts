@@ -28,8 +28,12 @@ export const MANUAL = `# Using Ambient's video index
    To count, group, filter or join over a whole collection, run SQL yourself
    with DuckDB (the duckdb CLI or Python, version 2 or later): describe_dataset's
    "tables" block has what you need. "files" are our own tables as Parquet, each
-   with a signed link that works for a day (ask again for fresh ones); \`videos\`
-   has one row per video with its video_id and where it came from. "sources" are
+   with a signed link that works for a day (ask again for fresh ones): \`videos\`
+   (one row per video, with its video_id and where it came from), \`segments\`
+   (what the index wrote: segments, spans and summaries with labels and
+   captions) and \`annotations\` (every annotation layer). They are written a
+   few minutes after the data settles; "newer_data_since" is set when an indexed
+   video or a published layer is not in them yet. "sources" are
    the query guides of datasets on the Hugging Face Hub: each table's path to
    read in place (hf://...), and the column that joins it to \`videos\`. So a
    question about a dataset's own fields is one query: its table in place,

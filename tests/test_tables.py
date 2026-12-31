@@ -155,7 +155,7 @@ class TestService(Base):
         self.assertEqual(sorted(os.listdir(os.path.join(settings.tables_folder, "col_t"))),
                          [second["build_id"], f"{second['build_id']}.duckdb"])
         self.assertEqual(sorted(os.listdir(os.path.join(settings.tables_folder, "col_t", second["build_id"]))),
-                         ["episodes.parquet", "frames.parquet", "videos.parquet"])
+                         ["README.md", "episodes.parquet", "frames.parquet", "videos.parquet"])
         out = await server_tables.query(col, "SELECT count(*) FROM episodes")
         self.assertEqual(out["rows"], [[2]])
         await server_tables.remove(col)
