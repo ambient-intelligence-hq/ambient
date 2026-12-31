@@ -330,7 +330,7 @@ class ManifestRoutesTest(ApiCase):
             "executor": "manifest", "manifest": files}})
         self.assertEqual(bad.status_code, 400)
         self.assertEqual(bad.json()["detail"]["error"]["details"]["problems"], [
-            {"where": "source", "problem": "give exactly one of: layer, video, windows", "docs": "sources"}])
+            {"where": "source", "problem": "give exactly one of: layer, video, windows, table", "docs": "sources"}])
 
         # An agent step's model needs a price too, and the refusal says who sets it.
         from ambient.jobs.manifest.docs import EXAMPLES as EX

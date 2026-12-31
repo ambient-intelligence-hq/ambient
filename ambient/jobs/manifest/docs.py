@@ -287,7 +287,7 @@ with where it is (`steps.check.read[1]`).
     ("format", f"`{S.FORMAT}` (required)"),
     ("name", "Lower case letters, digits and `-`, starting with a letter (required)"),
     ("version, description", "For people. They change no results"),
-    ("source", "Where the rows come from: exactly one of `layer: <name>`, `video: true`, `windows: <seconds>` (required; topic `sources`)"),
+    ("source", "Where the rows come from: exactly one of `layer: <name>`, `video: true`, `windows: <seconds>`, `table: <SELECT>` (required; topic `sources`)"),
     ("defaults", "`model`, `frames` and the call settings, used by every model step that does not set its own"),
     ("environment", f"What code steps run in: `{S.DEFAULT_ENVIRONMENT}` (the default)"),
     ("steps", "Step id → step (required; ids are lower case letters, digits and `_`; `source` is taken)"),
@@ -338,7 +338,7 @@ def _sources() -> str:
     return f"""\
 # Sources: where a manifest's rows come from
 
-`source` takes exactly one of three forms. A manifest has one source; every
+`source` takes exactly one of four forms. A manifest has one source; every
 step's rows are that source's rows or a filtered part of them.
 
 ## `source: {{layer: <name>}}`
@@ -397,8 +397,42 @@ row ends where the video does. `30` and `30s` mean the same. Between
 
 Fields: {", ".join(f"`source.{f}`" for f in S.WINDOW_SOURCE_FIELDS)} (`index` counts from 0).
 
-A video whose length is not known fails with `no_duration` for the last two
+A video whose length is not known fails with `no_duration` for these two
 sources.
+
+## `source: {{table: <SELECT>}}`
+
+One row per row of a query over the collection's tables: the dataset's own
+fields (a LeRobot dataset's `episodes` and `frames`, a metadata file's
+columns) and `videos`. `describe_dataset` lists the tables and their columns.
+Use it when the rows you want are in the dataset and not in a layer: its
+subtasks, its labelled events, its per-episode fields.
+
+```yaml
+source:
+  table: |
+    SELECT v.video_id, s.start_s AS start, s.end_s AS "end", s.subtask AS text, s.skill
+    FROM subtasks s JOIN videos v USING (episode_index)
+```
+
+- The query is one `SELECT` (it may start with `WITH`), at most
+  {S.MAX_TABLE_QUERY_CHARS} characters, with no `;` inside.
+- It must return `video_id`. `start` and `end` (seconds into the video) place
+  the row, and `text` is its text; a row with no `start` is about the whole
+  video, one with a `start` and no `end` is a moment.
+- Every other column is a field: `source.skill` above. Read them like any
+  field. `source.text`, `source.start` and `source.end` are always there.
+- It runs once for each video, keeping that video's rows only, so write it for
+  the whole collection: the join to `videos` is what says which rows are whose.
+- At most 20,000 rows a video, and a few seconds a query.
+- It sees the collection's tables only: no files, no network, no annotation
+  layers (read those with a layer source).
+- `table: {{query: <SELECT>, fill_end: true}}` ends a row that has a `start`
+  and no `end` where the video does.
+
+Starting a run checks the query on the run's first video, and `try_step` runs
+it on the video you name, so a query that cannot run is refused before any
+model is called. The videos must be in a collection that has tables.
 
 ## The video's metadata: `video.<key>`
 

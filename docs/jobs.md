@@ -329,7 +329,7 @@ manifest has model steps needs `budget_usd`, and a price for every model.
 | `format` | `ambient.manifest/v1` |
 | `name` | Lower case, digits and `-` |
 | `version`, `description` | For people; they change no results |
-| `source` | Where the rows come from, exactly one of: `layer: <name>` (one row per annotation of that layer), `video: true` (one row per video), `windows: <seconds>` (one row per span of that length, 1 to 3600) |
+| `source` | Where the rows come from, exactly one of: `layer: <name>` (one row per annotation of that layer), `video: true` (one row per video), `windows: <seconds>` (one row per span of that length, 1 to 3600), `table: <SELECT>` (one row per row of a query over the collection's tables) |
 | `defaults` | `frames`, `model` and the call settings below, used by every step that does not set its own |
 | `environment` | What code steps run in; `ambient/python@1` (the default) |
 | `steps` | Step id → step, below |
@@ -364,6 +364,16 @@ the annotation's data. A `video` row has `source.start`, `source.end`,
 time. A video whose length is not known fails with `no_duration`. A manifest
 has one source and a step answers once per row, so per-window records and one
 record per video are two manifests.
+
+A `table` source takes its rows from the dataset's own fields: one `SELECT`
+over the collection's tables (the ones the Tables tab and `describe_dataset`
+list). It must return `video_id`; `start`, `end` and `text` place and describe
+the row, and every other column is the field `source.<column>`. The engine
+runs it once per video in the tables worker (read-only, no files, no network,
+a few seconds, at most 20,000 rows), keeping that video's rows. Starting a run
+checks it on the first video. `table: {query: ..., fill_end: true}` ends a row
+that has a start and no end where the video does. Annotation layers are not
+tables: read those with a `layer` source.
 
 To see which layers a dataset has before choosing a source, `GET
 /v1/collections/{id}/details` (and `/v1/files/{id}/details` for one video)

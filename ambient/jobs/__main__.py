@@ -94,7 +94,9 @@ def _manifest_command(args: argparse.Namespace) -> int:
     print(f"{manifest.name}  version {manifest.version}  hash {manifest.hash[:12]}")
     src = manifest.source
     print("  source        " + (f"layer {src['layer']}" if "layer" in src else
-                                "each video" if "video" in src else f"windows of {src['windows']:g}s"))
+                                "each video" if "video" in src else
+                                "a query over the collection's tables" if "table" in src else
+                                f"windows of {src['windows']:g}s"))
     for s in manifest.steps:
         what = (s.model if s.uses == "model" else s.model or "the engine's agent" if s.uses == "agent"
                 else f"{s.entry_path}:{s.entry_function}")
