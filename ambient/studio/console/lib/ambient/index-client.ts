@@ -100,6 +100,8 @@ export const indexApi = {
     call<ImportRecord>("POST", indexPath("imports"), body),
   estimate: (body: EstimateRequest) =>
     call<ImportPreview>("POST", indexPath("imports/estimate"), body),
+  getImport: (id: string) =>
+    call<ImportRecord>("GET", indexPath(`imports/${seg(id)}`)),
   imports: () => call<{ data: ImportRecord[] }>("GET", indexPath("imports")),
   moment: (id: string) =>
     call<MomentDetail>("GET", indexPath("moments", { id })),

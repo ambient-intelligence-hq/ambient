@@ -96,6 +96,10 @@ const PRESETS: { id: Preset; label: string; hint: string }[] = [
   },
 ];
 
+// How long the form waits for the engine to list a source before it moves on
+// (a large plain dataset can take minutes; the import goes on either way).
+const LISTING_WAIT_MS = 20_000;
+
 const SEGMENTER_NAMES: Record<Segmenter, string> = {
   fixed: "Fixed length",
   shots: "Shot cuts",
@@ -397,6 +401,27 @@ export function NewCollectionPage() {
               throw new Error(
                 imp.errors[0]?.message ?? "The import was refused."
               );
+            }
+            // The engine lists the source after it answers, and only then can
+            // it refuse the import (over the cost limit) or fail to read the
+            // source. Wait a little for that, so it isn't missed; a refused or
+            // failed import opens on the Imports tab, which says why.
+            let rec = imp;
+            const until = Date.now() + LISTING_WAIT_MS;
+            while (
+              rec.status === "running" &&
+              rec.listing &&
+              Date.now() < until
+            ) {
+              setBusy({ done: 0, label: "Listing the source", total: 1 });
+              await new Promise((r) => setTimeout(r, 1000));
+              rec = await indexApi.getImport(rec.id);
+            }
+            if (rec.status === "refused" || rec.status === "failed") {
+              router.push(
+                `/library/${encodeURIComponent(collectionId)}?tab=imports`
+              );
+              return;
             }
           } else if (source === "upload") {
             for (let i = 0; i < files.length; i++) {

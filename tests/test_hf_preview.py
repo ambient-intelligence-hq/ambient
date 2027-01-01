@@ -126,6 +126,42 @@ class LeRobotOnHub(unittest.TestCase):
         self.assertEqual(p["counts"], {"listed": 2000, "complete": True})
         self.assertEqual(self.hub.tree_paths, [])
 
+    def _episodes(self, lengths: list[float]) -> list[dict]:
+        rows = []
+        for i, n in enumerate(lengths):
+            row = {"episode_index": i, "tasks": ["pick the cup"]}
+            for k in ("observation.images.cam_high", "observation.images.cam_wrist"):
+                row.update({f"videos/{k}/chunk_index": 0, f"videos/{k}/file_index": i,
+                            f"videos/{k}/from_timestamp": 0.0, f"videos/{k}/to_timestamp": n})
+            rows.append(row)
+        return rows
+
+    def test_a_limited_preview_prices_the_first_episodes_not_the_average(self) -> None:
+        # The first episodes run 40 s against the dataset's 10 s average: the
+        # limit takes those, so the price must too (a guard set from the average
+        # refused the real import).
+        with open(os.path.join(self.dir, "info.json"), "w") as fh:
+            json.dump({**INFO, "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"}, fh)
+        r = indexing.ImportRunner.__new__(indexing.ImportRunner)
+        r.index = None
+        with mock.patch.object(LeRobotConnector, "_episodes", lambda _s, _r, _i: self._episodes([40.0] * 5)):
+            limited = asyncio.run(r.preview({"uri": "hf://datasets/org/robots", "limit": 4}))
+        self.assertEqual(limited["counts"], {"listed": 4, "complete": True})
+        self.assertAlmostEqual(limited["estimate"]["duration_s"], 160.0)
+        whole = asyncio.run(r.preview({"uri": "hf://datasets/org/robots"}))
+        self.assertAlmostEqual(whole["estimate"]["duration_s"], 20000.0)    # every video: the average is exact
+
+    def test_a_limited_preview_keeps_the_average_when_the_episodes_cannot_be_read(self) -> None:
+        r = indexing.ImportRunner.__new__(indexing.ImportRunner)
+        r.index = None
+
+        def broken(_s, _r, _i):
+            raise OSError("hub down")
+
+        with mock.patch.object(LeRobotConnector, "_episodes", broken):
+            p = asyncio.run(r.preview({"uri": "hf://datasets/org/robots", "limit": 4}))
+        self.assertAlmostEqual(p["estimate"]["duration_s"], 40.0)
+
     def test_a_folder_is_not_a_lerobot_overview(self) -> None:
         self.assertIsNone(asyncio.run(HFConnector().overview("hf://datasets/org/robots/videos")))
 
