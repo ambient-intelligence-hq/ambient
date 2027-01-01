@@ -6,6 +6,9 @@ from typing import ClassVar, Protocol, Sequence
 from ambient.index.types import Segment
 
 MIN_SEGMENT_S = 0.5
+# A stretch the segmenter left at the very start or end of a video, this short, joins
+# the step next to it (Tempora often begins its first step ~1 s in, as the camera settles).
+EDGE_FOLD_S = 1.5
 
 
 class Segmenter(Protocol):
@@ -41,12 +44,15 @@ def split_long_segments(segs: Sequence[Segment], max_s: float | None) -> list[Se
 
 
 def normalize_segments(segs: Sequence[Segment], duration_s: float, *,
-                       min_len: float = MIN_SEGMENT_S, fill_gaps: bool = True) -> list[Segment]:
+                       min_len: float = MIN_SEGMENT_S, fill_gaps: bool = True,
+                       edge_fold_s: float = 0.0) -> list[Segment]:
     """Make any segmenter's output a clean, contiguous cover of [0, duration].
 
     Sorts, clips to the duration, resolves overlaps (a later segment starts where
     the previous ends), merges slivers shorter than ``min_len`` into a neighbour,
-    and fills gaps with unlabelled segments so every second is indexed.
+    and fills gaps with unlabelled segments so every second is indexed. Those
+    segments are marked ``extra["gap"]``: the segmenter found no step there. A gap
+    at the start or end no longer than ``edge_fold_s`` joins the step next to it.
     """
     dur = max(0.0, float(duration_s or 0.0))
     if dur <= 0:
@@ -68,8 +74,10 @@ def normalize_segments(segs: Sequence[Segment], duration_s: float, *,
     cursor = 0.0
     for s in clean:
         if fill_gaps and s.start - cursor > 1e-6:
-            gap = Segment(start=cursor, end=s.start)
-            if gap.duration < min_len and out:
+            gap = Segment(start=cursor, end=s.start, extra={"gap": True})
+            if not out and gap.duration <= edge_fold_s:
+                s.start = cursor                          # a short lead-in joins the first step
+            elif gap.duration < min_len and out:
                 out[-1].end = s.start
             else:
                 out.append(gap)
@@ -78,10 +86,10 @@ def normalize_segments(segs: Sequence[Segment], duration_s: float, *,
         out.append(s)
         cursor = s.end
     if fill_gaps and dur - cursor > 1e-6:
-        if dur - cursor < min_len and out:
-            out[-1].end = dur
+        if out and (dur - cursor < min_len or dur - cursor <= edge_fold_s):
+            out[-1].end = dur                             # a short tail joins the last step
         else:
-            out.append(Segment(start=cursor, end=dur))
+            out.append(Segment(start=cursor, end=dur, extra={"gap": True}))
 
     # Merge slivers into the previous segment (or the next, for the first one).
     merged: list[Segment] = []
