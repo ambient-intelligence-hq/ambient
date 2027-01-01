@@ -38,13 +38,23 @@ MAX_VOTES = 3
 # stated length (which can include a longer audio track). A tail this short is part of it.
 TAIL_S = 1.0
 _SEM: Optional[asyncio.Semaphore] = None
+_DECODE_SEM: Optional[asyncio.Semaphore] = None
 
 
 def _sem(n: int) -> asyncio.Semaphore:
+    """Requests in flight to the model, per process."""
     global _SEM
     if _SEM is None:
         _SEM = asyncio.Semaphore(max(1, n))
     return _SEM
+
+
+def _decode_sem(n: int) -> asyncio.Semaphore:
+    """Windows being decoded into sheets at once, per process (CPU and memory bound)."""
+    global _DECODE_SEM
+    if _DECODE_SEM is None:
+        _DECODE_SEM = asyncio.Semaphore(max(1, n))
+    return _DECODE_SEM
 
 
 class _Busy(Exception):
@@ -74,7 +84,7 @@ class TemporaGLMSegmenter:
 
     def __init__(self, *, model: str, api_key: str, base_url: str, votes: int = 1,
                  window_s: float = sheets.WINDOW_S, overlap_s: float = sheets.OVERLAP_S,
-                 concurrency: int = 4, timeout_s: float = 600.0, attempts: int = 3,
+                 concurrency: int = 4, decode_concurrency: int = 4, timeout_s: float = 600.0, attempts: int = 3,
                  describe: bool = True, report_return: bool = True) -> None:
         if not (model and api_key and base_url):
             raise ValueError("SEGMENTER=tempora_glm needs TEMPORA_GLM_MODEL and TEMPORA_GLM_API_KEY")
@@ -82,6 +92,7 @@ class TemporaGLMSegmenter:
         self.votes = max(1, min(MAX_VOTES, int(votes or 1)))
         self.windower = VLMSegmenter(window_s=window_s, overlap_s=overlap_s)
         self.concurrency, self.timeout_s, self.attempts = concurrency, timeout_s, max(1, attempts)
+        self.decode_concurrency = decode_concurrency
         self.describe = describe
         self.report_return = bool(report_return)
         self.provides_captions = describe
@@ -105,14 +116,16 @@ class TemporaGLMSegmenter:
 
         async def window(ws: float, we: float) -> list[Segment]:
             whole = len(wins) == 1
-            results = await asyncio.gather(*(
-                self._run(src, info, None if whole else ws, None if whole else we, k * step, task, md_fields)
-                for k in range(self.votes)), return_exceptions=True)
+            try:
+                built = await self._build(src, info, None if whole else ws, None if whole else we,
+                                          [k * step for k in range(self.votes)], task, md_fields)
+            except sheets.NoFrames:
+                return []                                      # a stretch with no frames has nothing to segment
+            results = await asyncio.gather(*(self._call(content, offset) for content, offset in built),
+                                           return_exceptions=True)
             for r in results:
                 if isinstance(r, BaseException) and not isinstance(r, Exception):
                     raise r                                    # cancelled: not a failed run
-            if any(isinstance(r, sheets.NoFrames) for r in results):
-                return []                                      # a stretch with no frames has nothing to segment
             answered = [r for r in results if not isinstance(r, Exception)]
             if not answered:
                 raise results[0]
@@ -141,17 +154,25 @@ class TemporaGLMSegmenter:
         caption = str(c.get("description") or "").strip() or None
         return Segment(start=float(c["start"]) + offset, end=float(c["end"]) + offset, label=label, caption=caption)
 
-    async def _run(self, src: str, info: dict[str, Any], start: Optional[float], end: Optional[float],
-                   shift: int, task: Optional[str], fields: Sequence[str]) -> tuple[list[dict], float]:
+    async def _build(self, src: str, info: dict[str, Any], start: Optional[float], end: Optional[float],
+                     shifts: Sequence[int], task: Optional[str],
+                     fields: Sequence[str]) -> list[tuple[list[dict], float]]:
+        """The request for each run of one window, from one decode. Sheets are built before a
+        request slot is taken, so a slot is held only while the model answers."""
+        async with _decode_sem(self.decode_concurrency):
+            ts = time.monotonic()
+            try:
+                return await asyncio.to_thread(sheets.request_contents, src, info, start=start, end=end,
+                                               shifts=shifts, task=task, fields=fields,
+                                               report_return=self.report_return)
+            finally:
+                self.timings["sheets"] += time.monotonic() - ts
+
+    async def _call(self, content: list[dict], offset: float) -> tuple[list[dict], float]:
         """-> (the chunks for one request, the seconds into the video its clock starts at)."""
         tq = time.monotonic()
         async with _sem(self.concurrency):
             self.timings["queue"] += time.monotonic() - tq
-            ts = time.monotonic()
-            content, offset = await asyncio.to_thread(sheets.request_content, src, info, start=start, end=end,
-                                                      shift=shift, task=task, fields=fields,
-                                                      report_return=self.report_return)
-            self.timings["sheets"] += time.monotonic() - ts
             tr = time.monotonic()
             try:
                 return await self._ask(content), offset

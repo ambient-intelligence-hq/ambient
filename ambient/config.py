@@ -140,6 +140,7 @@ class Settings(BaseSettings):
     tempora_glm_api_key: str | None = None
     tempora_glm_base_url: str = "https://api.fireworks.ai/inference/v1"
     tempora_glm_concurrency: int = 4            # requests in flight per process
+    tempora_glm_decode_concurrency: int = 4     # windows decoded into sheets at once per process (CPU, memory)
     # Captioning (segments the segmenter did not caption) and roll-up summaries.
     caption_model: str | None = None
     caption_base_url: str | None = None
