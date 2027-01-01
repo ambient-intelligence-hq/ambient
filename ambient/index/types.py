@@ -167,6 +167,9 @@ class IndexConfig:
     # The one-line task a segmenter is given: off | metadata (the video's own ``task``) |
     # auto (that, else one written from a few frames). None = the segmenter's default.
     segment_task: Optional[str] = None
+    # The metadata fields the task line is made of, in order ("task", "task_instructions"):
+    # the first as it is, the rest after a colon. None = the video's own ``task``.
+    segment_task_fields: Optional[tuple[str, ...]] = None
     # tempora_glm: answers per clip that are voted into one (1 or 3).
     segment_votes: int = 1
     # tempora_glm: ask for a robot arm's return to rest as its own segment.
@@ -181,6 +184,7 @@ class IndexConfig:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["segment_fields"] = list(self.segment_fields)
+        d["segment_task_fields"] = list(self.segment_task_fields) if self.segment_task_fields else None
         return d
 
     @classmethod
@@ -189,6 +193,10 @@ class IndexConfig:
         kw = {k: v for k, v in (d or {}).items() if k in known}
         if "segment_fields" in kw and kw["segment_fields"] is not None:
             kw["segment_fields"] = tuple(kw["segment_fields"])
+        if kw.get("segment_task_fields"):
+            kw["segment_task_fields"] = tuple(kw["segment_task_fields"])
+        elif "segment_task_fields" in kw:
+            kw["segment_task_fields"] = None
         return cls(**kw)
 
 

@@ -366,6 +366,21 @@ class TestTaskLine(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await r("v", 60, segmenter="tempora_glm", configured="auto", metadata_task=""),
                              (None, "none"))
 
+    def test_task_line_from_metadata_fields(self):
+        f = task_line.from_metadata
+        meta = {"task": "Make and shape dough", "task_title": "Make and shape dough",
+                "task_instructions": "Mix, knead and shape the dough by hand. Stop before the oven. "
+                                     "Record with your phone turned sideways (landscape), both hands in view."}
+        self.assertEqual(f(meta, ["task", "task_instructions"]),
+                         "Make and shape dough: mix, knead and shape the dough by hand. Stop before the oven.")
+        self.assertEqual(f(meta, ["task_title", "task", "task_instructions"]), f(meta, ["task", "task_instructions"]))
+        self.assertEqual(f(meta, None), "Make and shape dough")             # no fields: the video's task, unchanged
+        self.assertEqual(f({"task": "Record a voice memo"}, ["task"]), "Record a voice memo")   # that is the task
+        self.assertEqual(f({"task": "Swap RAM", "task_instructions": "RAM goes in slot 2."}, ["task", "task_instructions"]),
+                         "Swap RAM: RAM goes in slot 2.")                  # an acronym keeps its capitals
+        self.assertEqual(f({"tasks": ["", "Fold towels"]}, ["tasks"]), "Fold towels")
+        self.assertIsNone(f({"task": "Fold towels"}, ["task_instructions"]))
+
     async def test_write_task_asks_the_caption_model_and_survives_failure(self):
         frames = [mock.Mock(frame_url="data:image/jpeg;base64,AA", frame_file_path=None, timestamp=1.0)]
         chat = mock.AsyncMock(return_value={"task": "  Fold the   laundry " + "x" * 400})
@@ -418,12 +433,19 @@ class TestSettings(unittest.TestCase):
         from ambient.index.registry import check_index_values
         for bad in ({"segment_task": "always"}, {"segment_votes": 2}, {"segment_votes": True}, {"segment_votes": "3"},
                     {"segment_votes": "three"}, {"segment_votes": [3]}, {"segmenter": "nope"}, {"embedding_input": "video"},
-                    {"segment_return": "no"}, {"segment_return": 0}):
+                    {"segment_return": "no"}, {"segment_return": 0}, {"segment_task_fields": "task"},
+                    {"segment_task_fields": []}, {"segment_task_fields": ["task", 3]},
+                    {"segment_task_fields": ["a", "b", "c", "d", "e"]}, {"segment_task_fields": ["bad field"]}):
             with self.assertRaises(HTTPException):
                 _clean_index(bad)
             self.assertIsNotNone(check_index_values(bad))                  # what a per-file override is checked with
         self.assertIsNone(check_index_values({"segmenter": "tempora_glm", "segment_votes": 3, "segment_task": "off",
-                                              "segment_return": False}))
+                                              "segment_return": False,
+                                              "segment_task_fields": ["task", "task_instructions"]}))
+        cfg = IndexConfig.from_dict({"segment_task_fields": ["task", "task_instructions"]})
+        self.assertEqual(cfg.segment_task_fields, ("task", "task_instructions"))
+        self.assertEqual(IndexConfig.from_dict(cfg.to_dict()), cfg)
+        self.assertIsNone(IndexConfig.from_dict({"segment_task_fields": []}).segment_task_fields)
         self.assertIsNone(check_index_values({}))
 
     def test_estimate_counts_votes_windows_and_the_task_call(self):
@@ -506,6 +528,14 @@ class TestPipelineTask(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(res["index_segment_task"])                  # only a written task is recorded
         seen, res = await self._index({"task": "Sort the cups"}, {"segment_task": "off"})
         self.assertIsNone(seen["task"])
+
+    async def test_task_line_is_made_of_the_chosen_fields(self):
+        meta = {"task": "Prepare cappuccinos",
+                "task_instructions": "Steam and pour the milk. Record with your phone turned sideways."}
+        seen, _ = await self._index(meta, {"segment_task_fields": ("task", "task_instructions")})
+        self.assertEqual(seen["task"], "Prepare cappuccinos: steam and pour the milk.")
+        seen, _ = await self._index(meta)
+        self.assertEqual(seen["task"], "Prepare cappuccinos")             # the default: the task alone
 
 
 if __name__ == "__main__":

@@ -87,7 +87,7 @@ class IndexPipeline:
             # The one-line task: the video's own, or (mode "auto") one written from a few frames.
             task, task_source = (None, "none") if isinstance(segmenter, (FixedSegmenter, ShotSegmenter)) else \
                 await task_line.resolve(video_id, duration, segmenter=cfg.segmenter, configured=cfg.segment_task,
-                                        metadata_task=(meta or {}).get("task"))
+                                        metadata_task=task_line.from_metadata(meta or {}, cfg.segment_task_fields))
             try:
                 raw = await segmenter.segment(video_id, duration_s=duration,
                                               instruction=cfg.segment_instruction or DEFAULT_INSTRUCTION,

@@ -189,7 +189,9 @@ export function CollectionPage({ id }: { id: string }) {
       );
       if (!res.ok) {
         const body = await res.json().catch(() => null);
-        toast.error(body?.error ?? `Could not remove the video (${res.status})`);
+        toast.error(
+          body?.error ?? `Could not remove the video (${res.status})`
+        );
         return;
       }
       toast.success(`Removed ${v.filename ?? v.video_id}`);
@@ -841,6 +843,12 @@ function RecipeDetails({ collection: c }: { collection: Collection }) {
       ? ([
           ["Segmenter instruction", "The wording the model was trained with"],
           ["Task line", taskLabel(r.segment_task ?? "auto")],
+          [
+            "Task line made of",
+            r.segment_task_fields?.length
+              ? r.segment_task_fields.join(" + ")
+              : "The video's task",
+          ],
           [
             "Answers per clip",
             r.segment_votes === 3 ? "3, voted into one" : "1",

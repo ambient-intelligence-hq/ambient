@@ -206,6 +206,22 @@ _IMPORT_LOCK_SECONDS = 120
 _HF_TOKEN_SECONDS = 24 * 3600
 
 
+def _examples(refs, n: int = 5) -> list[dict]:
+    """The text metadata of the first ``n`` distinct videos (one per episode), for a
+    preview to show what a task line can be made of."""
+    out, seen = [], set()
+    for r in refs:
+        meta = r.meta or {}
+        key = meta.get("episode_index", r.uri)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({k: v for k, v in meta.items() if isinstance(v, str) or k == "episode_index"})
+        if len(out) >= n:
+            break
+    return out
+
+
 class ImportRunner:
     """Runs bulk imports in the API process: list -> materialize -> file row -> enqueue.
 
@@ -447,7 +463,9 @@ class ImportRunner:
                     "mapping": shown, "mapping_source": source, "mapping_notes": notes, "mapping_report": None,
                     "mapping_needs_confirmation": False, "splits": found.get("splits") or {},
                     "counts": {"listed": videos, "complete": True}, "estimate": estimate(durations, cfg),
-                    "index": cfg.to_dict(), "metadata": found["metadata"], "sample": []}
+                    "index": cfg.to_dict(), "metadata": found["metadata"], "sample": [],
+                    # The first episodes' task and text fields: what a task line can be made of.
+                    "examples": found.get("examples") or []}
         if shown is None:
             # Read at most PREVIEW_PROPOSAL_FILES files (or PREVIEW_SECONDS) to
             # propose from: a very large repo is proposed for from its first ones.
@@ -493,7 +511,8 @@ class ImportRunner:
                 "counts": {"listed": len(refs), "complete": complete}, "estimate": estimate(durations, cfg),
                 "index": cfg.to_dict(), "metadata": metadata_summary([r.meta for r in refs]),
                 "sample": [{"uri": r.uri, "filename": r.filename, "duration_s": d, "metadata": r.meta}
-                           for r, d in list(zip(refs, durations))[:5]]}
+                           for r, d in list(zip(refs, durations))[:5]],
+                "examples": _examples(refs)}
 
     async def start(self, body: dict[str, Any]) -> dict:
         """Start an import. A dry run lists the source and answers with the

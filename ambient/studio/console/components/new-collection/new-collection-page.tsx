@@ -64,6 +64,7 @@ import {
 } from "@/lib/ambient/upload-metadata";
 import { type MappingChoice, MappingReview } from "./mapping-review";
 import { cn } from "@/lib/utils";
+import { TaskFieldsPicker } from "./task-fields-picker";
 import {
   bucketUri,
   fileDuration,
@@ -680,7 +681,12 @@ export function NewCollectionPage() {
                   />
                 ))}
               </CellGrid>
-              <RecipeRows caps={caps} patch={patch} recipe={recipe} />
+              <RecipeRows
+                caps={caps}
+                examples={(preview.data ?? review)?.examples}
+                patch={patch}
+                recipe={recipe}
+              />
               <button
                 aria-expanded={advanced}
                 className="self-start py-1 text-[13px] text-text-secondary underline underline-offset-[3px] hover:text-foreground"
@@ -1172,7 +1178,10 @@ function SplitPicker({
       </legend>
       <div className="flex flex-wrap gap-x-5 gap-y-1">
         {names.map((n) => (
-          <label className="flex min-h-7 items-center gap-2 text-[13px]" key={n}>
+          <label
+            className="flex min-h-7 items-center gap-2 text-[13px]"
+            key={n}
+          >
             <Checkbox
               checked={cur.includes(n)}
               onCheckedChange={() => {
@@ -1181,7 +1190,9 @@ function SplitPicker({
                   : [...cur, n];
                 // None ticked would import nothing: treat it as all.
                 onChange(
-                  next.length === 0 || next.length === names.length ? null : next
+                  next.length === 0 || next.length === names.length
+                    ? null
+                    : next
                 );
               }}
             />
@@ -1409,10 +1420,12 @@ function RecipeRows({
   recipe,
   patch,
   caps,
+  examples,
 }: {
   recipe: IndexRecipe;
   patch: (p: Partial<IndexRecipe>) => void;
   caps?: IndexCapabilities;
+  examples?: Record<string, unknown>[];
 }) {
   const seg = caps?.segmenters.find((s) => s.id === recipe.segmenter);
   const glm = recipe.segmenter === "tempora_glm";
@@ -1433,6 +1446,7 @@ function RecipeRows({
                 : {
                     segment_return: undefined,
                     segment_task: undefined,
+                    segment_task_fields: undefined,
                     segment_votes: undefined,
                   }),
             })
@@ -1462,9 +1476,7 @@ function RecipeRows({
             <label className="flex flex-col gap-1 text-muted-foreground text-xs">
               Task line (one sentence on what the video shows)
               <Select
-                onValueChange={(v) =>
-                  patch({ segment_task: v as SegmentTask })
-                }
+                onValueChange={(v) => patch({ segment_task: v as SegmentTask })}
                 value={recipe.segment_task ?? seg?.default_task ?? "auto"}
               >
                 <SelectTrigger
@@ -1484,6 +1496,13 @@ function RecipeRows({
                 </SelectContent>
               </Select>
             </label>
+            {(recipe.segment_task ?? seg?.default_task) !== "off" ? (
+              <TaskFieldsPicker
+                examples={examples ?? []}
+                onChange={(fields) => patch({ segment_task_fields: fields })}
+                value={recipe.segment_task_fields ?? null}
+              />
+            ) : null}
             <label className="flex min-h-8 items-center gap-2 text-[13px]">
               <Checkbox
                 checked={recipe.segment_votes === 3}

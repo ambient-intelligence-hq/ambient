@@ -3,6 +3,7 @@ resolution of an ingest's ``IndexConfig`` (override -> collection -> settings)."
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Optional
 
 from ambient.config import settings
@@ -14,15 +15,18 @@ DEFAULT_COLLECTION = "default"
 
 # Collection-level keys a caller may set, and which of them an ingest may override.
 COLLECTION_INDEX_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                         "segment_fields", "segment_task", "segment_votes", "segment_return", "transcribe",
-                         "embedding_provider", "embedding_model",
+                         "segment_fields", "segment_task", "segment_task_fields", "segment_votes", "segment_return",
+                         "transcribe", "embedding_provider", "embedding_model",
                          "embedding_dimensions", "embedding_input", "embedding_frames_only",
                          "rerank_provider", "rerank_model")
 SEGMENTERS = ("fixed", "shots", "vlm", "tempora_modal", "tempora_glm")
 SEGMENT_VOTES = (1, 3)
+MAX_TASK_FIELDS = 4
+_FIELD = re.compile(r"[A-Za-z0-9_.\-]{1,64}")
 EMBEDDING_INPUTS = ("frames", "text")
 INGEST_OVERRIDE_KEYS = ("segmenter", "segment_seconds", "segment_max_seconds", "segment_instruction", "segment_thinking",
-                        "segment_fields", "segment_task", "segment_votes", "segment_return", "transcribe")
+                        "segment_fields", "segment_task", "segment_task_fields", "segment_votes", "segment_return",
+                        "transcribe")
 
 
 def check_index_values(index: dict[str, Any]) -> Optional[str]:
@@ -38,6 +42,11 @@ def check_index_values(index: dict[str, Any]) -> Optional[str]:
     if votes is not None and (isinstance(votes, bool) or not isinstance(votes, (int, float))
                               or votes not in SEGMENT_VOTES):
         return f"index.segment_votes must be one of {', '.join(map(str, SEGMENT_VOTES))}"
+    tf = index.get("segment_task_fields")
+    if tf is not None and (not isinstance(tf, (list, tuple)) or not 1 <= len(tf) <= MAX_TASK_FIELDS
+                           or not all(isinstance(f, str) and _FIELD.fullmatch(f) for f in tf)):
+        return (f"index.segment_task_fields must be a list of 1 to {MAX_TASK_FIELDS} metadata field names "
+                "(letters, digits, _ . -)")
     if index.get("segment_return") is not None and not isinstance(index["segment_return"], bool):
         return "index.segment_return must be true or false"
     ei = index.get("embedding_input")
@@ -60,6 +69,7 @@ def default_index_settings() -> dict[str, Any]:
         "segment_thinking": settings.segmenter_thinking,
         "segment_fields": ["label", "caption", "on_screen_text"],
         "segment_task": None,           # None = the segmenter's default (see task_line.mode_for)
+        "segment_task_fields": None,    # None = the video's own task
         "segment_votes": 1,
         "segment_return": True,
         "transcribe": settings.transcriber != "none",
