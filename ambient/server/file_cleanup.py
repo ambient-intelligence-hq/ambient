@@ -67,6 +67,13 @@ async def purge_file(index: Any, rec: dict) -> dict:
         except Exception:  # noqa: BLE001
             log.exception("could not remove %s from the index", video_id)
     removed["local"] = _remove_local(rec.get("local_path"))
+    if video_id:
+        # A video fetched after it was recorded (an import that left it at its source,
+        # or one fetched again after eviction) sits at VIDEO_FOLDER/<id>.<ext>.
+        from ambient.index import media
+        cached = media.local_source(video_id)
+        if cached and cached != rec.get("local_path"):
+            removed["local"] = _remove_local(cached) or removed["local"]
     removed["object"] = await asyncio.to_thread(_remove_object, rec.get("r2_key"))
     if video_id:
         from ambient.server import thumbnails

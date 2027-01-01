@@ -97,7 +97,14 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
     try:
         # On another replica, or after a redeploy, the file may not be here: fetch
         # it from where the record says it is (or fail saying it is gone).
-        await sources.ensure_local(store, video_id)
+        path = await sources.ensure_local(store, video_id)
+        if (path and settings.import_store_sources and rec.get("import_id") and not rec.get("r2_key")
+                and rec.get("source_type") in sources._REFETCHABLE):
+            # An import that left the video at its source (fetched just now): keep the
+            # copy in object storage it would have made, so players read it from there.
+            key = await asyncio.to_thread(upload_source, path, video_id, rec.get("mime_type") or "video/mp4")
+            if key:
+                await store.update_file(video_id, lambda r: {**r, "r2_key": key})
         use_host = media.local_source(video_id) is not None or settings.sandbox_backend != "e2b"
         token = None
         if not use_host:
@@ -221,6 +228,15 @@ _IMPORT_LOCK_SECONDS = 120
 # downloads its source. It is removed as soon as queueing ends; this is the limit
 # if the engine stops before then.
 _HF_TOKEN_SECONDS = 24 * 3600
+
+
+def _fetch_when_indexed(ref) -> bool:
+    """Whether an import can leave this video where it is until it is indexed: its
+    source can be fetched again, its length is known without the file, and it is a
+    whole file (an episode cut from a shared file would leave that file in the Hub
+    cache each time it is fetched)."""
+    return (getattr(ref, "source_type", None) in sources._REFETCHABLE and bool(ref.duration_s)
+            and not getattr(ref, "span", None))
 
 
 def _examples(refs, n: int = 5) -> list[dict]:
@@ -605,7 +621,11 @@ class ImportRunner:
         keeper = asyncio.create_task(self._keep_lock(import_id), name=f"import-lock-{import_id}")
         try:
             revision = await self._source_revision(import_id, body.get("uri"))
-            await self._queue_refs(import_id, connector, refs, collection, override, extra_meta, revision)
+            # An import's own Hugging Face token is forgotten once it is queued, so a
+            # video that needs it is downloaded now; the rest wait until they are indexed.
+            fetch_later = settings.import_fetch_when_indexed and not await self._token(import_id)
+            await self._queue_refs(import_id, connector, refs, collection, override, extra_meta, revision,
+                                   fetch_later=fetch_later)
             await self._refresh_tables(collection["id"], body.get("uri"), refs, body.get("mapping"), revision)
         finally:
             keeper.cancel()
@@ -658,7 +678,7 @@ class ImportRunner:
             log.exception("could not store dataset annotations for %s", video_id)
 
     async def _queue_refs(self, import_id: str, connector, refs, collection: dict, override: dict,
-                          extra_meta: dict, revision: Optional[str] = None) -> None:
+                          extra_meta: dict, revision: Optional[str] = None, *, fetch_later: bool = False) -> None:
         counts = {"skipped_duplicate": 0, "skipped_in_flight": 0, "queued": 0, "failed_to_queue": 0}
         errors: list[dict] = []
         for n, ref in enumerate(refs):
@@ -691,19 +711,27 @@ class ImportRunner:
                         await self.index.set_video_meta(vid, meta)
                     counts["skipped_duplicate"] += 1
                     continue
-                if getattr(ref, "source_type", None) != "file":     # a local file is linked, not copied
-                    await sources.make_room(self.store, getattr(ref, "size_bytes", None) or sources.UNKNOWN_SIZE,
-                                            keep={vid})
-                handle = await connector.open(ref)
-                local = await materialize(handle, vid)
-                duration = ref.duration_s or await asyncio.to_thread(media._ffprobe_duration, local)
-                r2_key = None
-                if settings.import_store_sources and os.path.exists(local):
-                    r2_key = await asyncio.to_thread(upload_source, local, vid, "video/mp4")
+                if fetch_later and _fetch_when_indexed(ref):
+                    # Fetched by the index job (sources.ensure_local) and removable once
+                    # indexed: the disk holds only the videos being worked on, not the
+                    # whole queue (a 53 GB dataset filled a 5 GB volume at the 11th video).
+                    local, r2_key, duration = None, None, ref.duration_s
+                    size = getattr(ref, "size_bytes", None)
+                else:
+                    if getattr(ref, "source_type", None) != "file":     # a local file is linked, not copied
+                        await sources.make_room(self.store, getattr(ref, "size_bytes", None) or sources.UNKNOWN_SIZE,
+                                                keep={vid})
+                    handle = await connector.open(ref)
+                    local = await materialize(handle, vid)
+                    duration = ref.duration_s or await asyncio.to_thread(media._ffprobe_duration, local)
+                    r2_key = None
+                    if settings.import_store_sources and os.path.exists(local):
+                        r2_key = await asyncio.to_thread(upload_source, local, vid, "video/mp4")
+                    size = os.path.getsize(local) if os.path.exists(local) else None
                 meta = {**ref.meta, **extra_meta}
                 file_rec = {
-                    "video_id": vid, "filename": ref.filename or os.path.basename(local),
-                    "mime_type": "video/mp4", "size_bytes": os.path.getsize(local) if os.path.exists(local) else None,
+                    "video_id": vid, "filename": ref.filename or os.path.basename(local or ref.uri),
+                    "mime_type": "video/mp4", "size_bytes": size,
                     "local_path": local, "r2_key": r2_key, "source_type": ref.source_type, "source_uri": ref.uri,
                     "source_span": list(ref.span) if ref.span else None, "source_revision": revision,
                     "source_status": "ready", "etag": ref.etag, "duration": duration,
