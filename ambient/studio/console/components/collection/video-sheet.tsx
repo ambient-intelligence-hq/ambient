@@ -180,9 +180,17 @@ export function VideoSheet({
                             {fmtSpan(s.start, s.end)}
                           </span>
                           <span className="min-w-0">
-                            <span className="font-medium">
-                              {s.label || "Untitled"}
-                            </span>
+                            {s.label ? (
+                              <span className="font-medium">{s.label}</span>
+                            ) : s.extra?.gap ? (
+                              // The segmenter found no step here (camera
+                              // moving, walking, start or end of recording).
+                              <span className="text-muted-foreground">
+                                No step
+                              </span>
+                            ) : (
+                              <span className="font-medium">Untitled</span>
+                            )}
                             {s.caption ? (
                               <span className="text-foreground/75">
                                 {" "}

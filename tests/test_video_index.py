@@ -40,6 +40,19 @@ class TestSegments(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(s.duration >= 0.5 for s in out))
         self.assertEqual([s.label for s in out if s.label], ["a", "b", "c"])
 
+    def test_gaps_are_marked_and_short_edges_join_their_step(self):
+        steps = [Segment(1.0, 10, label="open"), Segment(14, 25, label="pour")]
+        out = normalize_segments(steps, 30)
+        self.assertEqual([(s.start, s.end, s.label, s.extra.get("gap")) for s in out],
+                         [(0, 1.0, None, True), (1.0, 10, "open", None), (10, 14, None, True),
+                          (14, 25, "pour", None), (25, 30, None, True)])
+        folded = normalize_segments(steps + [], 26.2, edge_fold_s=1.5)
+        self.assertEqual([(s.start, s.end, s.label) for s in folded],
+                         [(0, 10, "open"), (10, 14, None), (14, 26.2, "pour")])   # middle gap stays
+        self.assertTrue(folded[1].extra["gap"])
+        long_tail = normalize_segments([Segment(0, 10, label="open")], 20, edge_fold_s=1.5)
+        self.assertEqual([(s.start, s.end, s.label) for s in long_tail], [(0, 10, "open"), (10, 20, None)])
+
     def test_normalize_empty_and_zero_duration(self):
         self.assertEqual(normalize_segments([], 0), [])
         out = normalize_segments([], 10)
@@ -364,6 +377,40 @@ class TestPipelineFailures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["index_error"], "caption: TimeoutError")
         self.assertEqual(row["index_stages"]["caption"], "failed")
         self.assertNotIn("processing", row["index_stages"].values())
+
+    async def test_a_step_segmenters_gaps_are_not_sent_to_the_captioner(self):
+        from ambient.index import pipeline as pl
+        from ambient.index.transcriber import NoTranscriber
+
+        class Steps:
+            name, provides_captions = "steps", True
+
+            async def segment(self, video_id, **kw):
+                return [Segment(1.0, 12, label="Open the box", caption="The person opens the box."),
+                        Segment(18, 24, label="Fold the shirt", caption="Both hands fold the shirt.")]
+
+        class Recording(FakeCaptioner):
+            seen: list = []
+
+            async def caption(self, video_id, segments, *, duration_s=None):
+                self.seen.extend((s.start, s.end) for s in segments if not s.caption)
+                return segments
+
+        cap, files = Recording(), MemFiles()
+        cfg = IndexConfig(segmenter="fixed", segment_seconds=10, transcribe=False, embedding_input="text",
+                          embedding_provider="hash", embedding_model="hash", embedding_dimensions=64)
+        with mock.patch.object(pl, "build_segmenter", lambda cfg: Steps()), \
+                mock.patch.object(pl, "build_captioner", lambda: cap), \
+                mock.patch.object(pl, "build_transcriber", lambda enabled: NoTranscriber()), \
+                mock.patch.object(pl.task_line, "resolve", mock.AsyncMock(return_value=(None, "none"))):
+            res = await pl.IndexPipeline(self.index, files).run("vid_f", cfg, collection_id=None)
+        self.assertEqual(res["index_status"], "ready")
+        self.assertEqual(cap.seen, [])                                   # no gap reached it
+        self.assertEqual(files.rows["vid_f"]["index_stages"]["caption"], "skipped")
+        segs = await self.index.list_segments("vid_f", level=0)
+        self.assertEqual([(s.start, s.end, s.label) for s in segs],
+                         [(0, 12, "Open the box"), (12, 18, None), (18, 24, "Fold the shirt"), (24, 30, None)])
+        self.assertTrue(segs[1].extra.get("gap") and segs[3].extra.get("gap"))
 
     async def test_partial_captions_and_failed_rollup_still_index(self):
         res, row = await self._run(FlakyCaptioner(partial=True, fail_rollup=True))

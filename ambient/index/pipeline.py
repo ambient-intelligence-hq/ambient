@@ -15,7 +15,7 @@ from ambient.config import settings
 from ambient.index import media, task_line
 from ambient.index.registry import (build_captioner, build_embedder, build_segmenter,
                                     build_transcriber)
-from ambient.index.segmenters import (DEFAULT_INSTRUCTION, FixedSegmenter, ShotSegmenter, normalize_segments,
+from ambient.index.segmenters import (DEFAULT_INSTRUCTION, EDGE_FOLD_S, FixedSegmenter, ShotSegmenter, normalize_segments,
                                       split_long_segments)
 from ambient.index.transcriber import slice_transcript
 from ambient.index.types import STAGES, IndexConfig, MMDoc, Segment, error_text
@@ -93,7 +93,10 @@ class IndexPipeline:
                                               instruction=cfg.segment_instruction or DEFAULT_INSTRUCTION,
                                               fields=cfg.segment_fields, thinking=cfg.segment_thinking,
                                               task=task)
-                segs = normalize_segments(raw, duration)
+                # A segmenter that finds steps (and writes their captions) can leave stretches
+                # with no step; short ones at the edges join the step next to them.
+                segs = normalize_segments(raw, duration,
+                                          edge_fold_s=EDGE_FOLD_S if getattr(segmenter, "provides_captions", False) else 0.0)
                 if not segs:
                     raise RuntimeError("segmenter returned no segments")
             except Exception as exc:  # noqa: BLE001
@@ -119,12 +122,17 @@ class IndexPipeline:
             await self._stage(video_id, "transcribe", "processing")
             captioner = build_captioner()
             transcriber = build_transcriber(cfg.transcribe)
-            skip_caption = getattr(segmenter, "provides_captions", False) and all(s.caption for s in segs)
+            # A stretch where a step segmenter found no step stays unlabelled: the captioner,
+            # which sees neither the task nor the steps around it, named scenery or made up
+            # actions there. It is still indexed by its frames.
+            steps = getattr(segmenter, "provides_captions", False)
+            to_caption = [s for s in segs if not (steps and s.extra.get("gap"))]
+            skip_caption = steps and all(s.caption for s in to_caption)
 
             async def do_caption():
                 if not skip_caption:
                     tc = time.monotonic()
-                    await captioner.caption(video_id, segs, duration_s=duration)
+                    await captioner.caption(video_id, to_caption, duration_s=duration)
                     took("caption", tc)
 
             async def do_transcribe():
@@ -219,6 +227,8 @@ class IndexPipeline:
                 async with sem:
                     frames = await media.sample_frames(video_id, s.start, s.end, n,
                                                        max_dim=settings.embedding_max_dim, duration=duration)
+            if not text and not frames:
+                text = "no step"      # a gap with nothing else to embed (text-only embedding)
             joint = MMDoc(text=text or None, frames=frames)
             fo = MMDoc(frames=frames) if (cfg.embedding_frames_only and frames) else None
             return joint, fo
