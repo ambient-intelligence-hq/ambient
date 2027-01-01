@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     # Copy imported videos to object storage when a bucket is configured, so
     # any replica (and the browser) can read them.
     import_store_sources: bool = True
+    # Imports from the Hub (or a bucket) queue a video without downloading it; the index
+    # job fetches it, so the disk holds the videos being indexed, not the whole import.
+    import_fetch_when_indexed: bool = True
     # Still images written at index time: a poster per video and a thumbnail per
     # segment (see ambient/server/thumbnails.py).
     index_thumbnails: bool = True
