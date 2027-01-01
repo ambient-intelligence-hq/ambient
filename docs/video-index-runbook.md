@@ -74,6 +74,14 @@ TEMPORA_GLM_CONCURRENCY=4                             # requests in flight per p
 - **`segment_task`** (off | metadata | auto): the one-line task it is given. `auto`, its
   default, uses the video's `task` metadata, else writes one from 16 frames with the
   caption model. A written task is kept on the video as `index_segment_task`.
+- **`segment_task_fields`** (list of metadata fields, default the video's `task`): what that
+  line is made of. `["task", "task_instructions"]` sends "Prepare cappuccinos: grind the beans,
+  ...": the first field as it is, the rest after a colon, with notes about filming ("Record
+  with your phone turned sideways") left out. LeRobot imports keep each episode's text fields
+  (instructions, category, country, ...) on its videos, and the import preview shows the
+  first episodes' fields so the line can be checked before importing. On 10 wake-egocentric
+  videos the title plus instructions named steps better than the title alone (9 to 4 at the
+  moments where they differed).
 - **`segment_votes`** (1 | 3): with 3, each window is sent three times with the frames
   shifted by 0.1 s and the answers are voted into one. More names come out right, at
   three times the cost.
@@ -130,7 +138,7 @@ POST /v1/collections
 
 `index` keys: `segmenter` (fixed | shots | vlm | tempora_modal | tempora_glm),
 `segment_seconds`, `segment_instruction`, `segment_thinking`, `segment_fields`,
-`segment_task`, `segment_votes`, `segment_return`, `transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
+`segment_task`, `segment_task_fields`, `segment_votes`, `segment_return`, `transcribe`, `embedding_provider` (openai | openrouter | gemini | local | hash),
 `embedding_model`, `embedding_dimensions`, `embedding_input` (frames | text),
 `embedding_frames_only`, `rerank_provider`, `rerank_model`. Omitted keys take the server defaults. A
 `default` collection always exists.

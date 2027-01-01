@@ -56,6 +56,9 @@ export interface IndexRecipe {
   segment_seconds?: number;
   // Unset means the segmenter's own default (its `default_task`).
   segment_task?: SegmentTask | null;
+  // The metadata fields the task line is made of, in order ("task",
+  // "task_instructions"). Unset means the video's own `task`.
+  segment_task_fields?: string[] | null;
   segment_thinking?: boolean;
   // Answers per clip that are voted into one (tempora_glm: 1 or 3).
   segment_votes?: number;
@@ -282,6 +285,9 @@ export interface ImportPreview {
   counts: { listed: number; complete?: boolean };
   detected: string | null;
   estimate: CostEstimate;
+  // The first episodes' task and text fields (a LeRobot dataset's title,
+  // instructions, ...): what a task line can be made of.
+  examples?: Record<string, unknown>[];
   index: IndexRecipe;
   metadata: MetadataFacets;
   sample: {

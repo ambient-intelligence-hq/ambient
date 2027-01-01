@@ -185,6 +185,33 @@ def lerobot_splits(info: dict):
     return of
 
 
+# An episode's own text (a task's title or instructions, a setting, a country): kept on
+# each of its videos as metadata, so it can be filtered on and can make the task line.
+# Bookkeeping columns and per-feature statistics ("observation.state/min") are left out.
+_EPISODE_SKIP_PREFIXES = ("stats/", "videos/", "data/", "meta/")
+_EPISODE_SKIP_KEYS = {"episode_index", "tasks", "length", "dataset_from_index", "dataset_to_index",
+                      "chunk_index", "file_index"}
+MAX_EPISODE_TEXT = 1000          # characters per field
+EPISODE_EXAMPLES = 5             # example episodes an import preview shows
+MAX_EXAMPLE_COLUMN_BYTES = 20_000_000   # a text column larger than this is not fetched for examples
+
+
+def episode_text(ep: dict) -> dict[str, str]:
+    """The episode's text fields (non-empty strings), capped at MAX_EPISODE_TEXT."""
+    out: dict[str, str] = {}
+    for k, v in ep.items():
+        if k in _EPISODE_SKIP_KEYS or k.startswith(_EPISODE_SKIP_PREFIXES) or "/" in k:
+            continue
+        if isinstance(v, str) and v.strip():
+            out[k] = " ".join(v.split())[:MAX_EPISODE_TEXT]
+    return out
+
+
+def _first_task(ep: dict) -> Optional[str]:
+    tasks = ep.get("tasks") or []
+    return tasks[0] if isinstance(tasks, list) and tasks else (tasks if isinstance(tasks, str) else None)
+
+
 class LeRobotConnector(Connector):
     """LeRobot v2.1 / v3.0 datasets, local (lerobot:///root) or on the Hub (hf://datasets/org/name)."""
     schemes = ("lerobot",)
@@ -254,6 +281,68 @@ class LeRobotConnector(Connector):
             log.info("no task list for %s", self.repo_id or root)
             return []
 
+    def _open_remote(self, rel: str):
+        """A file of the Hub dataset opened for ranged reads (only the bytes asked for are fetched)."""
+        from huggingface_hub import HfFileSystem
+        from urllib.parse import quote
+        rev = f"@{quote(self.revision, safe='')}" if self.revision else ""
+        return HfFileSystem(token=self.token or None).open(f"datasets/{self.repo_id}{rev}/{rel}", "rb",
+                                                           block_size=256 * 1024)
+
+    def examples(self, root: Optional[str], info: dict, n: int = EPISODE_EXAMPLES) -> list[dict]:
+        """The first ``n`` episodes' task and text fields, for a preview to show. On the
+        Hub only the text columns of the first episode file are read (a few hundred KB
+        even when the file is 100 MB). [] when they cannot be read."""
+        version = str(info.get("codebase_version", "v2.1"))
+        try:
+            if version.startswith("v3"):
+                import pyarrow as pa
+                import pyarrow.parquet as pq
+                if root:
+                    files = sorted(globlib.glob(os.path.join(root, "meta", "episodes", "*", "*.parquet")))
+                    opener = (lambda: open(files[0], "rb")) if files else None
+                else:
+                    rels = sorted(e.path for e in _hf_api(self.token).list_repo_tree(
+                        self.repo_id, path_in_repo="meta/episodes", recursive=True,
+                        repo_type="dataset", revision=self.revision) if e.path.endswith(".parquet"))
+                    opener = (lambda: self._open_remote(rels[0])) if rels else None
+                if opener is None:
+                    return []
+                with opener() as fh:
+                    pf = pq.ParquetFile(fh)
+                    if pf.metadata.num_row_groups == 0:
+                        return []
+                    schema = pf.schema_arrow
+                    rg = pf.metadata.row_group(0)
+                    size = {rg.column(i).path_in_schema.split(".")[0]: rg.column(i).total_compressed_size
+                            for i in range(rg.num_columns)}
+
+                    def texty(t) -> bool:
+                        return (pa.types.is_string(t) or pa.types.is_large_string(t)
+                                or (pa.types.is_list(t) and pa.types.is_string(t.value_type)))
+                    cols = [c for c in schema.names
+                            if c == "episode_index" or (texty(schema.field(c).type)
+                                                        and (c == "tasks" or episode_text({c: "x"}))
+                                                        and size.get(c, 0) <= MAX_EXAMPLE_COLUMN_BYTES)]
+                    rows = pf.read_row_group(0, columns=cols).slice(0, n).to_pylist()
+            else:
+                rows = []
+                with open(self._fetch(root, "meta/episodes.jsonl")) as fh:
+                    for line in fh:
+                        if line.strip():
+                            rows.append(json.loads(line))
+                        if len(rows) >= n:
+                            break
+        except Exception as exc:  # noqa: BLE001 - examples are a help, not a requirement
+            log.info("no example episodes for %s: %s", self.repo_id or root, exc)
+            return []
+        out = []
+        for r in rows:
+            task = _first_task(r)
+            out.append({"episode_index": r.get("episode_index"), **({"task": task} if task else {}),
+                        **episode_text(r)})
+        return out
+
     async def overview(self, uri: str, options: Optional[dict] = None) -> Optional[dict]:
         """What the dataset holds, from ``meta/info.json`` (and its tasks file)
         alone: video count, footage, cameras, tasks. Seconds even for datasets
@@ -287,6 +376,10 @@ class LeRobotConnector(Connector):
         if want_splits:
             episodes = sum(n for name, n in splits.items() if name in want_splits)
         tasks = await asyncio.to_thread(self._tasks, root, info)
+        try:
+            examples = await asyncio.wait_for(asyncio.to_thread(self.examples, root, info), 20.0)
+        except asyncio.TimeoutError:
+            examples = []
         cams = [k.split(".")[-1] for k in video_keys]
         dataset = self.repo_id
         videos = episodes * len(video_keys)
@@ -308,7 +401,7 @@ class LeRobotConnector(Connector):
                                  "values": [{"value": k, "count": v * len(video_keys)}
                                             for k, v in sorted(chosen.items(), key=lambda kv: -kv[1])]}
         return {"detected": f"LeRobot {version}", "videos": videos, "splits": splits,
-                "seconds_per_video": seconds_per_video, "metadata": metadata}
+                "seconds_per_video": seconds_per_video, "metadata": metadata, "examples": examples}
 
     async def list(self, uri, *, glob=None, limit=None, options=None):
         root = None if self.repo_id else _local_path(uri)
@@ -342,13 +435,13 @@ class LeRobotConnector(Connector):
             idx = int(ep["episode_index"])
             if want_eps and idx not in want_eps:
                 continue
-            tasks = ep.get("tasks") or []
-            task = tasks[0] if isinstance(tasks, list) and tasks else (tasks if isinstance(tasks, str) else None)
+            task = _first_task(ep)
             if want_tasks and task not in want_tasks:
                 continue
             split = split_of(idx)
             if want_splits and split not in want_splits:
                 continue
+            text = episode_text(ep)
             for key in video_keys:
                 if version.startswith("v3"):
                     rel = tmpl.format(video_key=key, chunk_index=int(ep.get(f"videos/{key}/chunk_index", 0)),
@@ -367,7 +460,7 @@ class LeRobotConnector(Connector):
                 yield SourceRef(uri=f"{base}/{rel}", source_type="hf" if self.repo_id else "lerobot",
                                 duration_s=(float(t1) - t0) if t1 is not None else None, span=span,
                                 filename=f"episode_{idx:06d}_{key.split('.')[-1]}.mp4",
-                                meta={"dataset": dataset, "episode_index": idx, "camera": key.split(".")[-1],
+                                meta={**text, "dataset": dataset, "episode_index": idx, "camera": key.split(".")[-1],
                                       **({"task": task} if task else {}),
                                       **({"split": split} if split else {})})
                 n += 1

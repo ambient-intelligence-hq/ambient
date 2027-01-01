@@ -94,8 +94,10 @@ class LeRobotOnHub(unittest.TestCase):
         self.assertAlmostEqual(o["seconds_per_video"], 10.0)
         self.assertEqual([v["value"] for v in o["metadata"]["camera"]["values"]], ["cam_high", "cam_wrist"])
         self.assertEqual([v["value"] for v in o["metadata"]["task"]["values"]], ["pick the cup", "fold the towel"])
-        self.assertEqual(self.hub.tree_paths, [])            # no listing at all
-        self.assertNotIn("meta/episodes", " ".join(self.fetched))
+        # No listing of the repo: only its episodes folder, for the example episodes.
+        self.assertEqual(self.hub.tree_paths, ["meta/episodes"])
+        self.assertEqual(self.hub.full_listings, 0)
+        self.assertNotIn("meta/episodes", " ".join(self.fetched))     # no episode file downloaded
 
     def test_overview_narrows_cameras_and_defers_task_filters(self) -> None:
         o = asyncio.run(HFConnector().overview("hf://datasets/org/robots", {"cameras": ["cam_high"]}))
@@ -124,7 +126,58 @@ class LeRobotOnHub(unittest.TestCase):
         self.assertFalse(p["mapping_needs_confirmation"])
         self.assertEqual(p["splits"], {"train": 800, "test": 200})
         self.assertEqual(p["counts"], {"listed": 2000, "complete": True})
-        self.assertEqual(self.hub.tree_paths, [])
+        self.assertEqual(self.hub.tree_paths, ["meta/episodes"])       # the episodes folder only
+        self.assertEqual(self.hub.full_listings, 0)
+
+    def _episode_file(self) -> str:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        path = os.path.join(self.dir, "episodes.parquet")
+        pq.write_table(pa.table({
+            "episode_index": [0, 1, 2],
+            "tasks": [["Make dough"], ["Frost a cake"], ["Fold towels"]],
+            "task_instructions": ["Mix and knead. Record with your phone sideways.", "Spread the frosting.", ""],
+            "country": ["NG", "PL", "IN"],
+            "observation.state/min": [[0.0], [0.0], [0.0]],
+            "length": [10, 20, 30],
+        }), path)
+        return path
+
+    def test_the_overview_shows_example_episodes_read_by_range(self) -> None:
+        path = self._episode_file()
+        self.hub.files += ["meta/episodes/chunk-000/file-000.parquet"]
+        opened = []
+
+        def open_remote(_self, rel):
+            opened.append(rel)
+            return open(path, "rb")
+
+        with open(os.path.join(self.dir, "info.json"), "w") as fh:
+            json.dump(INFO, fh)
+        with mock.patch.object(LeRobotConnector, "_open_remote", open_remote):
+            o = asyncio.run(HFConnector().overview("hf://datasets/org/robots"))
+            r = indexing.ImportRunner.__new__(indexing.ImportRunner)
+            r.index = None
+            p = asyncio.run(r.preview({"uri": "hf://datasets/org/robots"}))
+        self.assertEqual(opened[0], "meta/episodes/chunk-000/file-000.parquet")
+        self.assertEqual(o["examples"][0], {"episode_index": 0, "task": "Make dough", "country": "NG",
+                                            "task_instructions": "Mix and knead. Record with your phone sideways."})
+        self.assertNotIn("task_instructions", o["examples"][2])          # empty text is left out
+        self.assertEqual(p["examples"], o["examples"])
+
+    def test_a_listed_video_carries_its_episodes_text(self) -> None:
+        rows = [{"episode_index": 0, "tasks": ["Make dough"], "task_instructions": "Mix and knead.",
+                 "country": "NG", "observation.state/min": [0.0], "length": 10}]
+        info = {**INFO, "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"}
+        with open(os.path.join(self.dir, "info.json"), "w") as fh:
+            json.dump(info, fh)
+        with mock.patch.object(LeRobotConnector, "_episodes", lambda _s, _r, _i: rows):
+            refs = collect(HFConnector().list("hf://datasets/org/robots", limit=1))
+        self.assertEqual(refs[0].meta["task_instructions"], "Mix and knead.")
+        self.assertEqual(refs[0].meta["country"], "NG")
+        self.assertEqual(refs[0].meta["task"], "Make dough")
+        self.assertNotIn("observation.state/min", refs[0].meta)
+        self.assertNotIn("length", refs[0].meta)
 
     def test_a_folder_is_not_a_lerobot_overview(self) -> None:
         self.assertIsNone(asyncio.run(HFConnector().overview("hf://datasets/org/robots/videos")))
