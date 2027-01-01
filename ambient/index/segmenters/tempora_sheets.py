@@ -138,6 +138,12 @@ def iter_frames(path: str, want: Sequence[int], first_pts: int, tb: tuple[int, i
     whose pts are in ``want``, in time order. Each frame is shrunk as it is decoded, so only one
     is ever held at source size (360 frames of 1080p would be over 2 GB). The resize is the one
     ``make_sheets`` does, which then finds the tile already at size and changes nothing."""
+    for _pts, t, img in _iter_frames(path, want, first_pts, tb, size):
+        yield t, img
+
+
+def _iter_frames(path: str, want: Sequence[int], first_pts: int, tb: tuple[int, int], size: tuple[int, int]):
+    """``iter_frames`` with each frame's pts: (pts, seconds, image)."""
     import av
     wanted, last = set(want), max(want)
     t0 = float(first_pts) * tb[0] / tb[1]          # the same arithmetic as a frame's own ``time``
@@ -151,7 +157,7 @@ def iter_frames(path: str, want: Sequence[int], first_pts: int, tb: tuple[int, i
             if f.pts is None:
                 continue
             if f.pts in wanted:
-                yield round(float(f.pts) * tb[0] / tb[1] - t0, 1), f.to_image().convert("RGB").resize(size)
+                yield f.pts, round(float(f.pts) * tb[0] / tb[1] - t0, 1), f.to_image().convert("RGB").resize(size)
             if f.pts >= last:
                 break
 
@@ -235,6 +241,41 @@ def request_content(path: str, info: dict[str, Any], *, start: Optional[float] =
         raise RuntimeError("no frames could be decoded")
     return (build_content(sheets, instruction(task, fields, report_return=report_return)),
             (first - info["pts"][0]) * info["time_base"])
+
+
+def request_contents(path: str, info: dict[str, Any], *, start: Optional[float] = None,
+                     end: Optional[float] = None, shifts: Sequence[int] = (0,), task: Optional[str] = None,
+                     fields: Sequence[str] = (), report_return: bool = False) -> list[tuple[list[dict], float]]:
+    """``request_content`` for several frame shifts of one window (the runs of a vote),
+    decoding the video once: each shift's message is the one ``request_content`` would
+    build. Decoding is most of the work, so three votes cost about one decode, not three."""
+    picks = [pick_frames(info, start, end, shift) for shift in shifts]
+    wanted = [set(w) for w, _, _ in picks]
+    _, cols, rows, tw, th = picks[0][1]
+    first = picks[0][2]                                  # the same window: the same first frame
+    per_sheet = cols * rows
+    sheets: list[list[tuple[float, float, bytes]]] = [[] for _ in shifts]
+    tiles: list[list[tuple[float, Any]]] = [[] for _ in shifts]
+
+    def flush(i: int) -> None:
+        sheets[i].extend((a, b, jpeg(img)) for a, b, img in make_sheets(tiles[i], cols, rows, tw, th))
+        tiles[i].clear()
+
+    union = sorted(set().union(*wanted))
+    for pts, t, img in _iter_frames(path, union, first, info["tb"], (tw, th)):
+        for i, w in enumerate(wanted):
+            if pts in w:
+                tiles[i].append((t, img))
+                if len(tiles[i]) == per_sheet:
+                    flush(i)
+    for i in range(len(shifts)):
+        if tiles[i]:
+            flush(i)
+    if not all(sheets):
+        raise RuntimeError("no frames could be decoded")
+    text = instruction(task, fields, report_return=report_return)
+    clock = (first - info["pts"][0]) * info["time_base"]
+    return [(build_content(sh, text), clock) for sh in sheets]
 
 
 def _usable(chunks: Any) -> list[dict]:

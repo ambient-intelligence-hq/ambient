@@ -47,6 +47,20 @@ class StoreFileSink:
         await self.store.update_file(video_id, mut)
 
 
+async def _keep_alive(store: Store, video_id: str, every: float) -> None:
+    """While an index job runs, touch its row every ``every`` seconds: the sweeper and a
+    second delivery take a 'processing' row untouched for ``stale_seconds`` to be a dead
+    worker's, and would index the video again alongside the live job."""
+    while True:
+        await asyncio.sleep(every)
+        try:
+            await store.update_file(video_id, lambda r: r)     # update_file stamps updated_at
+        except KeyError:
+            return                                              # the file was deleted
+        except Exception as exc:  # noqa: BLE001 - try again at the next beat
+            log.warning("could not mark index job %s alive: %s", video_id, exc)
+
+
 async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int, stale_seconds: int,
                         is_stale) -> Optional[str]:
     """Claim and index one video. Returns "retry" when it should be re-enqueued."""
@@ -78,6 +92,8 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
     cfg = IndexConfig.from_dict(rec["index_config"]) if rec.get("index_config_pinned") else \
         resolve_index_config(collection, rec.get("index_override"))
     box = None
+    beat = asyncio.create_task(_keep_alive(store, video_id, max(1.0, min(60.0, stale_seconds / 5))),
+                               name=f"index-alive-{video_id}")
     try:
         # On another replica, or after a redeploy, the file may not be here: fetch
         # it from where the record says it is (or fail saying it is gone).
@@ -120,6 +136,7 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
                                                      "index_error": message[:1000]})
         return None if terminal else "retry"
     finally:
+        beat.cancel()
         if box is not None:
             try:
                 await asyncio.to_thread(box.kill)

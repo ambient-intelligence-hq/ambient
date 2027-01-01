@@ -174,6 +174,7 @@ def build_segmenter(cfg: IndexConfig):
         return TemporaGLMSegmenter(model=settings.tempora_glm_model or "", api_key=settings.tempora_glm_api_key or "",
                                    base_url=settings.tempora_glm_base_url, votes=cfg.segment_votes,
                                    concurrency=settings.tempora_glm_concurrency,
+                                   decode_concurrency=settings.tempora_glm_decode_concurrency,
                                    describe="caption" in cfg.segment_fields, report_return=cfg.segment_return)
     raise ValueError(f"unknown segmenter {cfg.segmenter!r} ({' | '.join(SEGMENTERS)})")
 

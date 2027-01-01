@@ -166,6 +166,30 @@ class TestSheets(unittest.TestCase):
             self.assertEqual([sheets.jpeg(x[2]) for x in sheets.make_sheets(full, cols, rows, tw, th)],
                              [sheets.jpeg(x[2]) for x in sheets.make_sheets(small, cols, rows, tw, th)])
 
+    @unittest.skipUnless(HAVE_AV, "needs PyAV and ffmpeg")
+    def test_one_decode_builds_each_runs_request_exactly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "v.mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "testsrc=size=320x180:rate=30:duration=8", "-pix_fmt", "yuv420p", path], check=True)
+            info = sheets.probe(path)
+            for start, end in ((None, None), (2.0, 7.0)):
+                both = sheets.request_contents(path, info, start=start, end=end, shifts=(0, 3, 6), task="Cups")
+                self.assertEqual(both, [sheets.request_content(path, info, start=start, end=end, shift=k, task="Cups")
+                                        for k in (0, 3, 6)])              # byte for byte, clock included
+            decoded = []
+            real = sheets._iter_frames
+
+            def counting(*a, **k):
+                decoded.append(1)
+                return real(*a, **k)
+
+            with mock.patch.object(sheets, "_iter_frames", counting):
+                sheets.request_contents(path, info, shifts=(0, 3, 6))
+            self.assertEqual(len(decoded), 1)                                  # one pass over the video
+            with self.assertRaises(sheets.NoFrames):
+                sheets.request_contents(path, info, start=50.0, end=60.0, shifts=(0, 3))
+
     def test_font_ships_with_the_package(self):
         self.assertTrue(os.path.exists(sheets.FONT))
 
@@ -176,7 +200,8 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
 
     async def _run(self, seg, duration, answers=None, task=None, info=None, clock=None):
         """answers: {"<start>-<shift>": chunks | Exception}; clock: {start: seconds the window's first frame is at}."""
-        calls = []
+        calls, decodes = [], []
+        self.decodes = decodes
 
         def fake_content(path, info, *, start=None, end=None, shift=0, task=None, fields=(), report_return=False):
             calls.append({"start": start, "end": end, "shift": shift, "task": task, "fields": tuple(fields)})
@@ -184,6 +209,11 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
             if (answers or {}).get(f"{start}-{shift}") == "no frames":
                 raise sheets.NoFrames("no frames")
             return [{"type": "text", "text": f"{start}-{shift}"}], (clock or {}).get(start, start or 0.0)
+
+        def fake_contents(path, info, *, start=None, end=None, shifts=(0,), task=None, fields=(), report_return=False):
+            decodes.append(start)                                     # one decode per window, for all its runs
+            return [fake_content(path, info, start=start, end=end, shift=s, task=task, fields=fields,
+                                 report_return=report_return) for s in shifts]
 
         async def fake_ask(content):
             a = (answers or {}).get(content[0]["text"])
@@ -194,7 +224,7 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch("ambient.index.media.local_source", lambda vid: "/fake.mp4"), \
              mock.patch.object(sheets, "probe", lambda p: info or _info(n=int(duration * 30))), \
-             mock.patch.object(sheets, "request_content", fake_content), \
+             mock.patch.object(sheets, "request_contents", fake_contents), \
              mock.patch.object(seg, "_ask", fake_ask):
             return await seg.segment("v", duration_s=duration, instruction="a collection's own wording", task=task), calls
 
@@ -234,6 +264,7 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
         answers = {"None-3": [{"start": 0.0, "end": 49.0, "label": "Pick mug"}, {"start": 49.0, "end": 100.0, "label": "Place cup"}]}
         out, calls = await self._run(seg, 100.0, answers=answers)
         self.assertEqual(sorted(c["shift"] for c in calls), [0, 3, 6])         # 0, 0.1 and 0.2 s at 30 fps
+        self.assertEqual(self.decodes, [None])                                  # the three runs share one decode
         self.assertEqual([s.label for s in out], ["Pick cup", "Place cup"])    # two of three runs say cup
         self.assertEqual(self._seg(votes=9).votes, 3)
         self.assertEqual(self._seg(votes=0).votes, 1)

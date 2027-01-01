@@ -57,7 +57,9 @@ collection's `"segmenter": "tempora_glm"` and
 TEMPORA_GLM_MODEL=accounts/<account>/models/<model>   # the fine-tuned model's id
 TEMPORA_GLM_API_KEY=<key of the account that serves it>
 TEMPORA_GLM_BASE_URL=https://api.fireworks.ai/inference/v1   # the default
-TEMPORA_GLM_CONCURRENCY=4                             # requests in flight per process
+TEMPORA_GLM_CONCURRENCY=4                             # requests in flight per process (raise it: a slot is held
+                                                      # only while the model answers, ~10 s)
+TEMPORA_GLM_DECODE_CONCURRENCY=4                      # windows decoded into sheets at once (CPU and memory)
 ```
 
 - **Request:** the engine builds the request itself: frames at 3 fps tiled into time-stamped
