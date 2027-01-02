@@ -129,12 +129,8 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
             token = current_media_box.set(box)
         try:
             pipeline = IndexPipeline(index, StoreFileSink(store))
-            context = None
-            if rec.get("metadata"):
-                context = ", ".join(f"{k}: {v}" for k, v in rec["metadata"].items())
             await pipeline.run(video_id, cfg, collection_id=(collection or {}).get("id"),
-                               meta=rec.get("metadata") or {}, duration_s=rec.get("duration"),
-                               context=context)
+                               meta=rec.get("metadata") or {}, duration_s=rec.get("duration"))
             if settings.index_thumbnails:
                 spans = [(s.start, s.end) for s in await index.list_segments(video_id, level=0)]
                 await thumbnails.prewarm(video_id, spans, (await store.get_file(video_id) or {}).get("duration"))
@@ -180,6 +176,24 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
                 await asyncio.to_thread(box.kill)
             except Exception:  # noqa: BLE001
                 pass
+
+
+async def run_summaries_job(store: Store, index, video_id: str) -> None:
+    """Write an indexed video's summaries again from its stored steps, with the
+    collection's current settings (see IndexPipeline.resummarize). A video that is not
+    indexed is left alone."""
+    rec = await store.get_file(video_id)
+    if not rec or rec.get("index_status") != "ready":
+        return
+    collection = await resolve_collection(index, rec.get("collection_id"))
+    cfg = IndexConfig.from_dict(rec["index_config"]) if rec.get("index_config_pinned") else \
+        resolve_index_config(collection, rec.get("index_override"))
+    try:
+        await IndexPipeline(index, StoreFileSink(store)).resummarize(
+            video_id, cfg, collection_id=(collection or {}).get("id"), meta=rec.get("metadata") or {},
+            duration_s=rec.get("duration"), written_task=rec.get("index_segment_task"))
+    except Exception:  # noqa: BLE001 - the old summaries stay; the stage says it failed
+        log.exception("summaries job failed for %s", video_id)
 
 
 # ------------------------------------------------------------------ imports

@@ -30,7 +30,10 @@ _CAPTION_SYSTEM = (
 
 _ROLLUP_SYSTEM = (
     "You summarise timestamped captions of a video into a search-friendly summary. Mention "
-    "the main activities in order, key objects and people, and anything notable. Reply with "
+    "the main activities in order, key objects and people, and anything notable. A task line, "
+    "when given, says what the person set out to do: use it to understand the captions, but "
+    "describe only what the captions show happened. Never mention the camera, phone or device, "
+    "the screen orientation, or how the video was recorded. Reply with "
     'JSON only: {"label": "<short title>", "summary": "<3-6 sentences>"}'
 )
 
@@ -136,7 +139,7 @@ class LLMCaptioner:
             lines.append(f"[{s.start:.0f}-{s.end:.0f}s] {text}")
         prompt = ("\n".join(lines))[:30000]
         if context:
-            prompt = f"Context: {context}\n\n{prompt}"
+            prompt = f"Task: {context}\n\n{prompt}"
         data = await llm.chat_json(system=_ROLLUP_SYSTEM, content=prompt, model=self.model,
                                    base_url=self.base_url, api_key=self.api_key, max_tokens=1500)
         data = data if isinstance(data, dict) else {}

@@ -52,8 +52,7 @@ class IndexPipeline:
             await self.files.update(video_id, {"index_stages": stages})
 
     async def run(self, video_id: str, cfg: IndexConfig, *, collection_id: Optional[str],
-                  meta: Optional[dict] = None, duration_s: Optional[float] = None,
-                  context: Optional[str] = None) -> dict:
+                  meta: Optional[dict] = None, duration_s: Optional[float] = None) -> dict:
         """Index one video end to end. Returns a summary dict. Raises on failure
         (after recording which stage failed)."""
         t0 = time.monotonic()
@@ -168,7 +167,7 @@ class IndexPipeline:
             await self._stage(video_id, stage, "processing")
             t = time.monotonic()
             try:
-                rollups = await captioner.rollup(video_id, segs, duration, context=context)
+                rollups = await captioner.rollup(video_id, segs, duration, context=summary_task(cfg, meta, task))
                 await self._stage(video_id, stage, "ready")
             except Exception as exc:  # noqa: BLE001 - summaries are optional
                 log.warning("rollup failed for %s: %s", video_id, error_text(exc))
@@ -208,6 +207,35 @@ class IndexPipeline:
         await self.files.update(video_id, result)
         log.info("indexed %s: %d segments in %.1fs %s", video_id, len(segs), elapsed, tm)
         return result
+
+    async def resummarize(self, video_id: str, cfg: IndexConfig, *, collection_id: Optional[str],
+                          meta: Optional[dict] = None, duration_s: Optional[float] = None,
+                          written_task: Optional[str] = None) -> Optional[str]:
+        """Write a video's summaries again from the steps already stored (nothing is
+        segmented, captioned or transcribed again, and the steps keep their vectors).
+        ``written_task`` is a task line written for the segmenter when the video had
+        none. Returns the new video summary."""
+        stored = await self.index.list_segments(video_id, level=0)
+        if not stored:
+            return None
+        segs = [Segment(start=s.start, end=s.end, level=0, label=s.label, caption=s.caption,
+                        transcript=s.transcript, extra=dict(s.extra or {})) for s in stored]
+        duration = float(duration_s or max(s.end for s in segs))
+        await self._stage(video_id, "rollup", "processing")
+        try:
+            rollups = await build_captioner().rollup(video_id, segs, duration,
+                                                     context=summary_task(cfg, meta, written_task))
+        except Exception as exc:
+            await self._stage(video_id, "rollup", "failed", error_text(exc)[:300])
+            raise
+        ids = await self.index.replace_rollups(video_id, collection_id, rollups, meta or {})
+        await self._embed(video_id, cfg, rollups, ids, duration)
+        await self._stage(video_id, "rollup", "ready")
+        summary = next((s.caption for s in rollups if s.level == 2), None)
+        if summary:
+            await self.files.update(video_id, {"summary": summary, "description": summary,
+                                               "description_status": "ready"})
+        return summary
 
     async def _embed(self, video_id: str, cfg: IndexConfig, segs: Sequence[Segment], ids: Sequence[int],
                      duration: float, tm: Optional[dict] = None) -> None:
@@ -249,4 +277,16 @@ class IndexPipeline:
             await self.index.put_embeddings([sid for sid, _ in fo_pairs], "frames", info.model, fo_vecs)
 
 
-__all__ = ["IndexPipeline", "FileStatusSink", "STAGES"]
+def summary_task(cfg: IndexConfig, meta: Optional[dict], task: Any = None) -> Optional[str]:
+    """The task line the summaries are given: the one the segmenter was given, else the
+    video's own from the collection's task fields (which leaves out notes on filming).
+    Nothing else of the video's metadata: given all of it, the summary model wrote the
+    phone, the screen orientation and the recording instructions into summaries as if
+    they had been seen."""
+    if task is None and task_line.mode_for(cfg.segmenter, cfg.segment_task) != "off":
+        task = task_line.from_metadata(meta or {}, cfg.segment_task_fields)
+    text = " ".join(str(task).split()) if task is not None else ""
+    return text or None
+
+
+__all__ = ["IndexPipeline", "FileStatusSink", "STAGES", "summary_task"]

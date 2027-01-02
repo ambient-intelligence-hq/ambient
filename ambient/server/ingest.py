@@ -304,6 +304,8 @@ class IngestWorker:
         try:
             if video_id and job == "index":
                 await self._run_index(video_id)
+            elif video_id and job == "summaries":
+                await self._run_summaries(video_id)
             elif video_id:
                 await self._run_job(video_id)
         except Exception:  # noqa: BLE001 - failure already recorded on the row
@@ -581,6 +583,13 @@ class IngestWorker:
 
         await self.store.update_file(video_id, set_ready)
         log.info("source ready (host local) for %s -> %s", video_id, local_path)
+
+    async def _run_summaries(self, video_id: str) -> None:
+        if self.index is None:
+            return
+        from ambient.server.indexing import run_summaries_job
+        async with self._index_sem:
+            await run_summaries_job(self.store, self.index, video_id)
 
     async def _run_index(self, video_id: str) -> None:
         if self.index is None:
