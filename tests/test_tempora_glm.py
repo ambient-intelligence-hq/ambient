@@ -39,9 +39,12 @@ class TestSheets(unittest.TestCase):
         self.assertLessEqual(-(-n // (cols * rows)), sheets.MAX_IMAGES)
         self.assertEqual(sheets.sheet_layout(540, 320, 180)[:3], (540, 3, 2))             # small frames keep 3 fps
 
-    def test_window_keeps_three_fps_at_full_tiles(self):
-        frames = int(sheets.WINDOW_S * sheets.FPS)
-        self.assertEqual(sheets.sheet_layout(frames, 1920, 1080)[0], frames)
+    def test_window_fits_one_request_at_full_tiles(self):
+        self.assertEqual(sheets.sheet_layout(360, 1920, 1080)[0], 360)           # 120 s keeps 3 fps
+        n, cols, rows, tw, th = sheets.sheet_layout(int(sheets.WINDOW_S * sheets.FPS), 1920, 1080)
+        self.assertEqual((tw, th), (448, 252))                                    # tiles stay full size
+        self.assertGreaterEqual(n / sheets.WINDOW_S, 2.0)                         # about 2.1 fps
+        self.assertLessEqual(-(-n // (cols * rows)), sheets.MAX_IMAGES)
 
     def test_instruction_wording(self):
         text = sheets.instruction("  Wash   the dishes ", ("description",))
@@ -254,9 +257,9 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
     async def test_long_video_is_windowed_and_offset(self):
         seg = self._seg()
         out, calls = await self._run(seg, 300.0)
-        self.assertEqual([(c["start"], c["end"]) for c in calls], [(0.0, 120.0), (100.0, 220.0), (200.0, 300.0)])
+        self.assertEqual([(c["start"], c["end"]) for c in calls], [(0.0, 180.0), (160.0, 300.0)])
         self.assertEqual(out[0].start, 0.0)
-        self.assertEqual(max(s.end for s in out), 300.0)              # the last window is offset by its start
+        self.assertEqual(max(s.end for s in out), 260.0)              # the last window's 0-100 s, offset by its start
         self.assertEqual(sorted(s.start for s in out), [s.start for s in out])
 
     async def test_votes_send_shifted_runs(self):
@@ -282,19 +285,19 @@ class TestSegmenter(unittest.IsolatedAsyncioTestCase):
 
     async def test_window_clock_starts_at_its_first_frame(self):
         # A still stretch: the second window's first frame is 8 s after the window starts.
-        out, _ = await self._run(self._seg(), 300.0, clock={100.0: 108.0},
-                                 answers={"100.0-0": [{"start": 5.0, "end": 60.0, "label": "Scroll the page"},
+        out, _ = await self._run(self._seg(), 300.0, clock={160.0: 168.0},
+                                 answers={"160.0-0": [{"start": 5.0, "end": 60.0, "label": "Scroll the page"},
                                                       {"start": 60.0, "end": 110.0, "label": "Close the tab"}]})
-        self.assertIn((113.0, "Scroll the page"), [(s.start, s.label) for s in out])   # 108 + 5, not 100 + 5
+        self.assertIn((173.0, "Scroll the page"), [(s.start, s.label) for s in out])   # 168 + 5, not 160 + 5
 
     async def test_windows_cover_the_picture_and_skip_empty_stretches(self):
         # The picture is 190 s under a 300 s container: two windows, none for the audio-only tail.
         out, calls = await self._run(self._seg(), 300.0, info=_info(n=190 * 30))
-        self.assertEqual([(c["start"], c["end"]) for c in calls], [(0.0, 120.0), (100.0, 190.0)])
-        self.assertLessEqual(max(s.end for s in out), 200.0)
+        self.assertEqual([(c["start"], c["end"]) for c in calls], [(0.0, 180.0), (160.0, 190.0)])
+        self.assertLessEqual(max(s.end for s in out), 260.0)      # no window past the picture
         # A window with no frames in it has nothing to segment; the others are kept.
-        out, calls = await self._run(self._seg(), 300.0, answers={"100.0-0": "no frames"})
-        self.assertEqual(len(calls), 3)
+        out, calls = await self._run(self._seg(), 300.0, answers={"160.0-0": "no frames"})
+        self.assertEqual(len(calls), 2)
         self.assertTrue(out)
         self.assertEqual(await self._run(self._seg(), 100.0, answers={"None-0": "no frames"}), ([], mock.ANY))
 
@@ -489,7 +492,7 @@ class TestSettings(unittest.TestCase):
             self.assertAlmostEqual(three["breakdown"]["segment"], 0.69, places=2)
             self.assertIn("0.23 per hour of video, times 3 votes", three["assumptions"])
             long = estimate([3600.0], IndexConfig(**base))                         # overlapping windows cost more
-            self.assertAlmostEqual(long["breakdown"]["segment"], 0.23 * 120 / 100, places=2)
+            self.assertAlmostEqual(long["breakdown"]["segment"], 0.23 * 180 / 160, places=2)
             auto = estimate([60.0] * 60, IndexConfig(**{**base, "segment_task": None}))
             self.assertGreater(auto["breakdown"]["segment"], one["breakdown"]["segment"])
             # It captions, so the caption model's frames are not counted.

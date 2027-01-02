@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from dataclasses import replace
 from typing import Any, ClassVar, Optional, Sequence
 
 from ambient.index import llm, media
@@ -135,22 +137,78 @@ def _str(v: Any) -> Optional[str]:
     return s or None
 
 
+# A boundary this close to a window's own edge is where its frames stop, not a cut the model saw.
+EDGE_S = 0.3
+# Cuts the two windows place this close together are the same cut.
+AGREE_S = 1.0
+
+
 def stitch(windows: list[tuple[float, float]], per_window: list[list[Segment]]) -> list[Segment]:
-    """Join per-window chunks: each window owns the time up to the middle of its
-    overlap with the next; a chunk straddling a seam is merged with the next
-    window's first chunk when their labels match."""
-    if len(windows) == 1:
-        return sorted(per_window[0], key=lambda s: s.start)
-    out: list[Segment] = []
-    for k, (win, segs) in enumerate(zip(windows, per_window)):
-        lo = -1e9 if k == 0 else (windows[k - 1][1] + win[0]) / 2
-        hi = 1e9 if k == len(windows) - 1 else (win[1] + windows[k + 1][0]) / 2
-        mine = [s for s in sorted(segs, key=lambda s: s.start) if lo <= (s.start + s.end) / 2 < hi]
-        if out and mine:
-            prev, first = out[-1], mine[0]
-            same = (prev.label or "").strip().lower() == (first.label or "").strip().lower()
-            if same and first.start <= prev.end + 2.0:
-                prev.end = max(prev.end, first.end)
-                mine = mine[1:]
-        out.extend(mine)
+    """Join per-window steps into one list, one overlap at a time (see ``_join``)."""
+    out = sorted(per_window[0], key=lambda s: s.start) if per_window else []
+    for k in range(1, len(windows)):
+        nxt = sorted(per_window[k], key=lambda s: s.start)
+        if not out or not nxt:
+            out = out or nxt
+            continue
+        out = _join(out, nxt, windows[k][0], windows[k - 1][1])
     return out
+
+
+def _join(a: list[Segment], b: list[Segment], lo: float, hi: float) -> list[Segment]:
+    """Join two windows that both see ``lo``..``hi``.
+
+    The join makes one cut inside the overlap, at a boundary both windows place there if
+    there is one (the one nearest the middle), else at one either window places there.
+    The earlier window's steps are kept up to the cut and the later window's from it,
+    so no stretch is left to neither window. A boundary at a window's own edge is where
+    its frames stop, so it is never the cut. When neither window has a boundary inside
+    the overlap, one step runs through it: the two pieces become one step with the
+    earlier window's label, and the later window's steps that name that object by
+    another name take the earlier name. Steps either side of the cut with the same
+    label become one step.
+    """
+    mid = (lo + hi) / 2
+    a_cuts = [t for s in a for t in (s.start, s.end) if lo < t < hi - EDGE_S]
+    b_cuts = [t for s in b for t in (s.start, s.end) if lo + EDGE_S < t < hi]
+    agreed = [t for t in a_cuts if any(abs(t - u) <= AGREE_S for u in b_cuts)]
+    pool = agreed or a_cuts or b_cuts
+    if pool:
+        cut = min(pool, key=lambda t: abs(t - mid))
+        left = [replace(s, end=min(s.end, cut)) for s in a if s.start < cut]
+        right = [replace(s, start=max(s.start, cut)) for s in b if s.end > cut]
+        left = [s for s in left if s.end - s.start > 1e-6]
+        right = [s for s in right if s.end - s.start > 1e-6]
+        if left and right and _same(left[-1].label, right[0].label) and right[0].start - left[-1].end < 1e-6:
+            left[-1] = replace(left[-1], end=right[0].end)
+            right = right[1:]
+        return left + right
+    a_in = [s for s in a if s.end > lo]
+    b_in = [s for s in b if s.start < hi]
+    if not (a_in and b_in):
+        # Only one window has a step in the overlap: it has the overlap to itself.
+        return ([s for s in a if s.end <= lo] + a_in + [s for s in b if s.start >= hi]) if a_in else \
+               ([s for s in a if s.end <= lo] + b)
+    first = min(a_in, key=lambda s: s.start)           # the earlier window's step that runs on
+    last = max(b_in, key=lambda s: s.end)              # the later window's step it continues as
+    joined = replace(first, end=max(first.end, last.end))
+    rest = [s for s in b if s.start >= last.end - 1e-6 and s is not last]
+    old, new = _object(last.label), _object(first.label)
+    if old and new and old != new:
+        pat = re.compile(rf"\b{re.escape(old)}\b", re.IGNORECASE)
+        rest = [replace(s, label=pat.sub(new, s.label)) if s.label and pat.search(s.label) else s for s in rest]
+    return [s for s in a if s.end <= first.start + 1e-6 and s is not first] + [joined] + rest
+
+
+def _same(x: Optional[str], y: Optional[str]) -> bool:
+    return (x or "").strip().lower() == (y or "").strip().lower()
+
+
+# The object a label names: the words after "the", up to a preposition or the end.
+_OBJECT = re.compile(r"\bthe ((?:[a-z]+[- ]){0,3}?[a-z]+?)(?=\s+(?:on|in|into|onto|from|with|to|and|of|off|"
+                     r"out|under|over|using|by|at|inside|for)\b|[.,;]|$)")
+
+
+def _object(label: Optional[str]) -> Optional[str]:
+    m = _OBJECT.search((label or "").strip().lower())
+    return m.group(1) if m else None
