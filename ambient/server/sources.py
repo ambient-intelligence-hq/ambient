@@ -12,9 +12,11 @@ file, or range-read object storage as before.
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
 import shutil
+import time
 from typing import Any, Optional
 
 from ambient.config import settings
@@ -36,13 +38,39 @@ class SourceMissing(RuntimeError):
     """The video's file is not on this host and there is nowhere to fetch it from."""
 
 
-class DiskFull(RuntimeError):
+class FetchFailed(RuntimeError):
+    """The file could not be fetched this time, for a reason that can pass: no room
+    on the disk yet, or a download that stalled or went too slowly. Try again later."""
+
+
+class DiskFull(FetchFailed):
     """There is not enough disk for a video, even after removing every file that can
-    be fetched again."""
+    be fetched again (counting what downloads in progress still have to write)."""
+
+
+class FetchTimeout(FetchFailed):
+    """A download from object storage went too slowly and was stopped."""
 
 
 # Room to ask for when a download's size is not known in advance.
 UNKNOWN_SIZE = 512 * 1024 * 1024
+# A download from object storage slower than this on average is stopped (and the job
+# tried again later), so a stalled fetch does not hold an index slot for many minutes.
+# A read that gets no bytes at all fails sooner, on the client's read timeout.
+FETCH_MIN_BYTES_PER_S = 1_000_000
+FETCH_MIN_S = 300.0
+_CHUNK = 8 * 1024 * 1024
+_clock = time.monotonic          # patched in tests
+
+# Downloads in progress on this host: video id -> [bytes expected, bytes written]. Room
+# is made against the disk's free space less what these still have to write, so
+# downloads that start together do not each count the same free space.
+_inflight: dict[str, list[int]] = {}
+_room = asyncio.Lock()
+
+
+def _still_to_write() -> int:
+    return sum(max(0, expected - written) for expected, written in list(_inflight.values()))
 
 
 def _bucket() -> Optional[str]:
@@ -67,16 +95,75 @@ def missing_message(video_id: str, rec: Optional[dict]) -> str:
             f"(it came from {where}, and no copy is in object storage). Import or upload it again.")
 
 
-def _from_bucket(rec: dict) -> str:
-    key = media_urls.object_key(rec)
+def _bucket_size(rec: dict) -> Optional[int]:
+    """The size of the video's copy in object storage, or None if it cannot be read."""
+    try:
+        client = get_s3_client()
+        size = client.s3.head_object(Bucket=client.bucket, Key=media_urls.object_key(rec)).get("ContentLength")
+        return int(size) if size else None
+    except Exception:  # noqa: BLE001 - the download itself will say what is wrong
+        return None
+
+
+def _from_bucket(rec: dict, size: Optional[int] = None) -> str:
+    """Download the video's copy in object storage into the cache. The ``.part`` file
+    is removed if the download fails, and the download is stopped if it goes slower
+    than FETCH_MIN_BYTES_PER_S on average."""
+    vid, key = rec["video_id"], media_urls.object_key(rec)
     os.makedirs(settings.video_folder, exist_ok=True)
-    dest = os.path.join(settings.video_folder, f"{rec['video_id']}{os.path.splitext(key)[1] or '.mp4'}")
+    dest = os.path.join(settings.video_folder, f"{vid}{os.path.splitext(key)[1] or '.mp4'}")
     if os.path.islink(dest):
         os.remove(dest)          # a link to a file that is gone
+    part = dest + ".part"
+    limit = max(FETCH_MIN_S, (size or UNKNOWN_SIZE) / FETCH_MIN_BYTES_PER_S)
+    deadline = _clock() + limit
     client = get_s3_client()
-    client.s3.download_file(client.bucket, key, dest + ".part")
-    os.replace(dest + ".part", dest)
+    body = None
+    try:
+        body = client.s3.get_object(Bucket=client.bucket, Key=key)["Body"]
+        with open(part, "wb") as f:
+            for chunk in body.iter_chunks(_CHUNK):
+                f.write(chunk)
+                if vid in _inflight:
+                    _inflight[vid][1] += len(chunk)
+                if _clock() > deadline:
+                    raise FetchTimeout(f"the download of {vid} from object storage took longer than "
+                                       f"{limit:.0f} s; it will be tried again")
+        os.replace(part, dest)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+    finally:
+        if body is not None:
+            try:
+                body.close()
+            except Exception:  # noqa: BLE001
+                pass
     return dest
+
+
+def _no_space(exc: BaseException) -> bool:
+    """Whether running out of disk is what ``exc`` (or what caused it) was."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _passing(exc: BaseException) -> bool:
+    """Whether a failed download from object storage may work if tried again: a read
+    or connection that timed out, or a response cut off part way."""
+    try:
+        from botocore.exceptions import HTTPClientError
+    except ImportError:  # pragma: no cover - boto is a dependency
+        return False
+    return isinstance(exc, HTTPClientError)
 
 
 async def _from_source(rec: dict) -> str:
@@ -108,16 +195,36 @@ async def ensure_local(store: Any, video_id: str, *, whole: bool = True) -> Opti
         local = media.local_source(video_id)
         if local:
             return local
-        await make_room(store, rec.get("size_bytes") or UNKNOWN_SIZE, keep={video_id})
+        size = await asyncio.to_thread(_bucket_size, rec) if where == "bucket" else None
+        need = size or rec.get("size_bytes") or UNKNOWN_SIZE
+        place = "object storage" if where == "bucket" else rec["source_uri"]
         try:
-            path = await asyncio.to_thread(_from_bucket, rec) if where == "bucket" else await _from_source(rec)
+            async with _room:                  # one download at a time decides what room is left
+                await make_room(store, need, keep={video_id})
+                _inflight[video_id] = [need, 0]
+            path = await asyncio.to_thread(_from_bucket, rec, size) if where == "bucket" else await _from_source(rec)
+        except FetchFailed:
+            raise
         except Exception as exc:  # noqa: BLE001 - say what could not be fetched
-            raise SourceMissing(f"could not fetch the source file of {video_id} from "
-                                f"{'object storage' if where == 'bucket' else rec['source_uri']}: "
+            if _no_space(exc):
+                raise DiskFull(f"the disk filled while fetching {video_id} from {place}; "
+                               f"it will be tried again") from exc
+            if where == "bucket" and _passing(exc):
+                raise FetchFailed(f"could not fetch {video_id} from object storage this time "
+                                  f"({type(exc).__name__}: {str(exc)[:200]}); it will be tried again") from exc
+            raise SourceMissing(f"could not fetch the source file of {video_id} from {place}: "
                                 f"{type(exc).__name__}: {str(exc)[:300]}") from exc
         finally:
+            _inflight.pop(video_id, None)
             _locks.pop(video_id, None)
     log.info("source of %s fetched again from %s", video_id, where)
+    if not rec.get("size_bytes") and hasattr(store, "update_file"):
+        # Known sizes let the next fetch of this video ask for the room it needs.
+        try:
+            real = os.path.getsize(path)
+            await store.update_file(video_id, lambda r: {**r, "size_bytes": r.get("size_bytes") or real})
+        except Exception:  # noqa: BLE001 - only a hint for next time
+            pass
     return path
 
 
@@ -141,6 +248,26 @@ def _cached() -> list[tuple[float, int, str, str]]:
     return out
 
 
+def _drop_stray_parts() -> int:
+    """Remove ``.part`` files no download on this host is writing (left by a crash or a
+    redeploy in the middle of one). Returns how many were removed."""
+    removed = 0
+    try:
+        names = os.listdir(settings.video_folder)
+    except OSError:
+        return 0
+    for name in names:
+        if name.startswith("vid_") and name.endswith(".part"):
+            vid = os.path.splitext(os.path.splitext(name)[0])[0]
+            if vid not in _inflight:
+                try:
+                    os.remove(os.path.join(settings.video_folder, name))
+                    removed += 1
+                except OSError:
+                    pass
+    return removed
+
+
 def _free_bytes() -> Optional[int]:
     try:
         os.makedirs(settings.video_folder, exist_ok=True)
@@ -152,13 +279,17 @@ def _free_bytes() -> Optional[int]:
 async def make_room(store: Any, need: int = 0, keep: set[str] = frozenset()) -> int:
     """Make room for a download of ``need`` bytes before it starts: remove the
     video files used longest ago until the volume has ``need`` plus
-    VIDEO_CACHE_MIN_FREE_GB free, and the files stay under VIDEO_CACHE_MAX_GB
+    VIDEO_CACHE_MIN_FREE_GB free, not counting what downloads in progress still
+    have to write, and the files stay under VIDEO_CACHE_MAX_GB
     (if set). Only files that can be fetched again are removed, never one being
     indexed or in ``keep``. Raises DiskFull when the download still cannot fit.
     Returns how many files were removed."""
     floor = float(settings.video_cache_min_free_gb or 0) * 1e9
     cap = float(settings.video_cache_max_gb or 0) * 1e9
+    await asyncio.to_thread(_drop_stray_parts)
     free = await asyncio.to_thread(_free_bytes)
+    if free is not None:
+        free -= _still_to_write()          # room already promised to downloads in progress
     files = await asyncio.to_thread(_cached)
     total, removed = sum(f[1] for f in files), 0
 

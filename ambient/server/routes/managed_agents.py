@@ -522,7 +522,7 @@ async def _index_fields_from_request(request: Request, fields: dict) -> dict:
     if collection is None:
         raise not_found("collection", str(fields.get("collection_id")))
     return {"collection_id": collection["id"], "metadata": metadata, "index_override": override or None,
-            "index_status": "pending", "index_attempts": 0, "index_stages": {}, "index_error": None}
+            "index_status": "pending", "index_attempts": 0, "index_fetch_waits": 0, "index_stages": {}, "index_error": None}
 
 
 @router.delete("/files/{file_id}")
@@ -600,6 +600,8 @@ async def file_content(
             path = await sources.ensure_local(request.app.state.store, file_id)
         except sources.SourceMissing as exc:
             raise APIError(404, "source_missing", str(exc)) from None
+        except sources.FetchFailed as exc:
+            raise APIError(503, "source_unavailable", str(exc)) from None
         if path is None:
             raise not_found("file content", file_id)
 

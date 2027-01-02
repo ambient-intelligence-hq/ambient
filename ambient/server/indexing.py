@@ -61,9 +61,23 @@ async def _keep_alive(store: Store, video_id: str, every: float) -> None:
             log.warning("could not mark index job %s alive: %s", video_id, exc)
 
 
+# How many times an index job waits for its video to be fetched (no room on the disk
+# yet, a stalled download) before it fails. Waits do not use up attempts.
+FETCH_WAITS = 8
+
+
+def fetch_wait_seconds(waits: int) -> float:
+    """How long to wait before fetching again, after ``waits`` tries: 30 s, doubling,
+    at most 4 minutes (under the sweeper's stale time, which re-enqueues a wait lost
+    to a restart)."""
+    return float(min(240, 30 * 2 ** max(0, waits - 1)))
+
+
 async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int, stale_seconds: int,
                         is_stale) -> Optional[str]:
-    """Claim and index one video. Returns "retry" when it should be re-enqueued."""
+    """Claim and index one video. Returns "retry" when it should be re-enqueued now,
+    and "later" when its video could not be fetched yet and it should be re-enqueued
+    after ``fetch_wait_seconds``."""
     claimed = {"ok": False}
 
     def claim(rec: dict) -> dict:
@@ -129,6 +143,23 @@ async def run_index_job(store: Store, index, video_id: str, *, max_attempts: int
                 from ambient.tools.video_backend import current_media_box
                 current_media_box.reset(token)
         return None
+    except sources.FetchFailed as exc:
+        # No room on the disk yet, or a download that stalled: nothing is wrong with the
+        # video. Wait and try again without using up an attempt, up to FETCH_WAITS times.
+        cur = await store.get_file(video_id) or {}
+        waits = int(cur.get("index_fetch_waits") or 0) + 1
+        if waits > FETCH_WAITS:
+            log.error("index job for %s gave up fetching its video: %s", video_id, exc)
+            await store.update_file(video_id, lambda r: {**r, "index_status": "failed",
+                                                         "index_error": f"source: {exc}"[:1000]})
+            return None
+        log.warning("index job for %s will fetch again in %.0f s (%d of %d): %s",
+                    video_id, fetch_wait_seconds(waits), waits, FETCH_WAITS, exc)
+        await store.update_file(video_id, lambda r: {
+            **r, "index_status": "pending", "index_fetch_waits": waits,
+            "index_attempts": max(0, int(r.get("index_attempts") or 0) - 1),
+            "index_error": f"source: {exc}"[:1000]})
+        return "later"
     except Exception as exc:  # noqa: BLE001 - recorded on the row
         log.exception("index job failed for %s", video_id)
         cur = await store.get_file(video_id) or {}
@@ -736,7 +767,7 @@ class ImportRunner:
                     "source_span": list(ref.span) if ref.span else None, "source_revision": revision,
                     "source_status": "ready", "etag": ref.etag, "duration": duration,
                     "collection_id": collection["id"], "metadata": meta, "import_id": import_id,
-                    "index_status": "pending", "index_override": override or None, "index_attempts": 0,
+                    "index_status": "pending", "index_override": override or None, "index_attempts": 0, "index_fetch_waits": 0,
                     "index_stages": {}, "index_error": None,
                     "created_at": (existing or {}).get("created_at") or now(),
                 }
