@@ -167,6 +167,9 @@ export interface ImportRecord {
   errors: { uri: string; message: string }[];
   estimate: CostEstimate;
   id: string;
+  // True while the engine is still listing the source (counts and the
+  // estimate fill in once it is done).
+  listing?: boolean;
   status: ImportStatus;
   type: "import";
   updated_at: string;

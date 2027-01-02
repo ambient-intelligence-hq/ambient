@@ -938,16 +938,30 @@ function ImportsList({ imports }: { imports: ImportRecord[] }) {
                     imp.counts.skipped_duplicate +
                     (imp.counts.skipped_in_flight ?? 0)}
                 </TableCell>
-                <TableCell className="py-3.5">
+                <TableCell className="max-w-[320px] py-3.5">
                   {imp.status === "running" ? (
-                    <StatusPill tone="live">Indexing</StatusPill>
+                    <StatusPill tone="live">
+                      {imp.listing ? "Listing" : "Indexing"}
+                    </StatusPill>
                   ) : imp.status === "cancelled" ? (
                     <StatusPill tone="neutral">Cancelled</StatusPill>
+                  ) : imp.status === "refused" ? (
+                    <StatusPill tone="bad">Over the cost limit</StatusPill>
                   ) : failed > 0 || imp.status === "failed" ? (
-                    <StatusPill tone="bad">{failed} failed</StatusPill>
+                    <StatusPill tone="bad">
+                      {failed > 0 ? `${failed} failed` : "Failed"}
+                    </StatusPill>
                   ) : (
                     <StatusPill tone="good">Done</StatusPill>
                   )}
+                  {imp.status !== "running" && imp.errors[0]?.message ? (
+                    <p
+                      className="mt-1.5 line-clamp-2 text-muted-foreground text-xs"
+                      title={imp.errors[0].message}
+                    >
+                      {imp.errors[0].message}
+                    </p>
+                  ) : null}
                 </TableCell>
                 <TableCell className="py-3.5 font-ds-mono text-muted-foreground text-xs">
                   ${imp.estimate.cost_usd.toFixed(2)}

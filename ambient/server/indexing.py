@@ -492,6 +492,10 @@ class ImportRunner:
                 notes = ["LeRobot dataset: episodes, cameras and tasks are read from its own files."]
             videos = found["videos"] if not body.get("limit") else min(found["videos"], int(body["limit"]))
             durations = [found["seconds_per_video"]] * videos
+            if videos < found["videos"]:
+                # A limit takes the first episodes, whose lengths can be far from
+                # the dataset's average: price those, read from its episode list.
+                durations = await self._first_durations(connector, body, videos) or durations
             return {"type": "import_preview", "uri": body["uri"], "detected": found["detected"],
                     "mapping": shown, "mapping_source": source, "mapping_notes": notes, "mapping_report": None,
                     "mapping_needs_confirmation": False, "splits": found.get("splits") or {},
@@ -546,6 +550,27 @@ class ImportRunner:
                 "sample": [{"uri": r.uri, "filename": r.filename, "duration_s": d, "metadata": r.meta}
                            for r, d in list(zip(refs, durations))[:5]],
                 "examples": _examples(refs)}
+
+    async def _first_durations(self, connector, body: dict[str, Any], n: int) -> Optional[list]:
+        """The lengths of the first ``n`` videos a listing gives, or None when the
+        listing cannot give them all within PREVIEW_SECONDS."""
+        if n > PREVIEW_MAX_VIDEOS:
+            return None
+
+        async def first() -> list:
+            out = []
+            async for ref in connector.list(body["uri"], limit=n, options=body.get("options")):
+                out.append(ref.duration_s)
+            return out
+
+        try:
+            got = await asyncio.wait_for(first(), PREVIEW_SECONDS)
+        except Exception:  # noqa: BLE001 - the average is still an estimate
+            log.info("preview: could not read the first %d episodes of %s", n, body.get("uri"))
+            return None
+        if len(got) < n or any(d is None for d in got):
+            return None
+        return got
 
     async def start(self, body: dict[str, Any]) -> dict:
         """Start an import. A dry run lists the source and answers with the
