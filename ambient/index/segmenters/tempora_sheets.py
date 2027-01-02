@@ -28,8 +28,11 @@ IMAGE_TOKENS = 54000                # image-token budget (64k context - text - a
 GRIDS = [(1, 1), (2, 1), (2, 2), (3, 2), (3, 3)]   # (cols, rows), tried in order
 JPEG_QUALITY = 90
 FONT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "DejaVuSans-Bold.ttf")
-# The longest clip that keeps 3 fps at full tile size (448x252 tiles are 144 tokens).
-WINDOW_S, OVERLAP_S = 120.0, 20.0
+# Windows of a long video. Up to about 124 s a clip keeps 3 fps at full tile size (448x252
+# tiles are 144 tokens); a 180 s window drops to about 2.1 fps. Judged blind on 80 moments
+# of 10 wake videos, 180 s windows labelled as well as 120 s ones (70 against 66 right) with
+# fewer joins and about a third fewer requests.
+WINDOW_S, OVERLAP_S = 180.0, 20.0
 
 EVENTS = """Instruction:
 - Segment only completed robot manipulation events, not every visible movement.
