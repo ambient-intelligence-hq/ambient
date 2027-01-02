@@ -1708,7 +1708,7 @@ class SessionRunner:
                 from ambient.server import sources
                 try:
                     await sources.ensure_local(self.store, self.video_id, whole=False)
-                except sources.SourceMissing as exc:
+                except (sources.SourceMissing, sources.FetchFailed) as exc:
                     log.warning("session %s: %s", self.session_id, exc)
             self._source_ready = True
             return

@@ -64,5 +64,26 @@ class TestIndexJobStaysAlive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.rec["index_attempts"], 1)
 
 
+class TestIndexJobWaitsForItsVideo(unittest.IsolatedAsyncioTestCase):
+    async def test_a_fetch_that_cannot_happen_yet_waits_without_using_attempts(self):
+        store = MemStore({"video_id": "v", "index_status": "pending", "index_attempts": 0, "collection_id": "c"})
+        kw = dict(max_attempts=3, stale_seconds=300, is_stale=_is_stale)
+        full = mock.AsyncMock(side_effect=indexing.sources.DiskFull("not enough disk for a 1.00 GB video"))
+        with mock.patch.object(indexing, "resolve_collection", mock.AsyncMock(return_value={"id": "c"})), \
+             mock.patch.object(indexing, "resolve_index_config", lambda c, o: None), \
+             mock.patch.object(indexing.sources, "ensure_local", full):
+            for n in range(1, indexing.FETCH_WAITS + 1):
+                self.assertEqual(await indexing.run_index_job(store, None, "v", **kw), "later")
+                self.assertEqual((store.rec["index_status"], store.rec["index_attempts"], store.rec["index_fetch_waits"]),
+                                 ("pending", 0, n))
+            self.assertIn("not enough disk", store.rec["index_error"])
+            # Still no room after every wait: it fails, saying why.
+            self.assertIsNone(await indexing.run_index_job(store, None, "v", **kw))
+            self.assertEqual(store.rec["index_status"], "failed")
+
+    def test_the_waits_grow_and_stay_under_the_sweepers_stale_time(self):
+        self.assertEqual([indexing.fetch_wait_seconds(n) for n in range(1, 6)], [30, 60, 120, 240, 240])
+
+
 if __name__ == "__main__":
     unittest.main()

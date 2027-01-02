@@ -188,6 +188,7 @@ class IngestWorker:
         self.stream = settings.ingest_stream
         self.group = settings.ingest_group
         self.max_attempts = settings.ingest_max_attempts
+        self._later: set[asyncio.Task] = set()          # index jobs waiting to fetch their video again
         self.stale_seconds = settings.ingest_stale_seconds
         self.consumer = settings.worker_id or uuid.uuid4().hex[:12]
         self.redis: aioredis.Redis | None = None
@@ -592,12 +593,24 @@ class IngestWorker:
                                           stale_seconds=self.stale_seconds, is_stale=_is_stale)
         if outcome == "retry":
             await self.enqueue(video_id, job="index")
+        elif outcome == "later":
+            from ambient.server.indexing import fetch_wait_seconds
+            rec = await self.store.get_file(video_id) or {}
+            delay = fetch_wait_seconds(int(rec.get("index_fetch_waits") or 1))
+            task = asyncio.create_task(self._enqueue_after(video_id, delay), name=f"index-later-{video_id}")
+            self._later.add(task)
+            task.add_done_callback(self._later.discard)
         elif outcome is None:
             # Indexed (or not ours to run): the collection's files are now behind.
             from ambient.server import tables
             rec = await self.store.get_file(video_id) or {}
             if rec.get("index_status") == "ready":
                 await tables.mark_changed(self, rec.get("collection_id"))
+
+    async def _enqueue_after(self, video_id: str, delay: float) -> None:
+        # Lost if the process stops first; the sweeper then re-enqueues the pending row.
+        await asyncio.sleep(delay)
+        await self.enqueue(video_id, job="index")
 
     async def _claim(self, video_id: str) -> bool:
         """Atomically take a claimable row to `processing`. True if we own it."""

@@ -2,8 +2,11 @@
 object storage or from where it was imported, and says so when it cannot."""
 from __future__ import annotations
 
+import asyncio
+import errno
 import os
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -39,12 +42,27 @@ class Case(unittest.IsolatedAsyncioTestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def bucket(self, objects: dict | None):
-        """Object storage holding `objects` ({key: bytes}); None = not configured."""
-        def download_file(bucket, key, dest):
-            with open(dest, "wb") as f:
-                f.write(objects[key])
-        client = SimpleNamespace(bucket="b" if objects is not None else None, s3=SimpleNamespace(download_file=download_file))
+    def bucket(self, objects: dict | None, body=None):
+        """Object storage holding `objects` ({key: bytes}); None = not configured.
+        `body(key, data)` may stand in for the response body of a download."""
+        class Body:
+            def __init__(self, data):
+                self.data = data
+
+            def iter_chunks(self, n):
+                for i in range(0, len(self.data), n):
+                    yield self.data[i:i + n]
+
+            def close(self):
+                pass
+
+        def get_object(Bucket, Key):
+            return {"Body": (body or (lambda k, d: Body(d)))(Key, objects[Key])}
+
+        def head_object(Bucket, Key):
+            return {"ContentLength": len(objects[Key])}
+        client = SimpleNamespace(bucket="b" if objects is not None else None,
+                                 s3=SimpleNamespace(get_object=get_object, head_object=head_object))
         p = mock.patch.object(sources, "get_s3_client", lambda: client)
         p.start()
         self.addCleanup(p.stop)
@@ -196,9 +214,9 @@ class MakeRoom(Case):
         self.disk(1_000_000)
         seen = []
         real = sources._from_bucket
-        def fetch(rec):
+        def fetch(rec, size=None):
             seen.append(sorted(os.listdir(self.videos)))                    # what is left when it starts
-            return real(rec)
+            return real(rec, size)
         with mock.patch.object(sources, "_from_bucket", fetch):
             path = await sources.ensure_local(store, "vid_new")
         self.assertEqual(seen, [["vid_b.mp4"]])                             # vid_a and vid_c went first
@@ -209,6 +227,105 @@ class MakeRoom(Case):
         self.disk(10_000_000_000)
         self.assertEqual(await sources.make_room(store, 2_000_000), 0)
         self.assertEqual(len(os.listdir(self.videos)), 3)
+
+
+class Fetching(MakeRoom):
+    """Fetches that start together, fail, or stall."""
+
+    async def test_downloads_that_start_together_do_not_count_the_same_free_space(self):
+        # Room for one 3 MB video, not two. The first download is still writing when
+        # the second asks for room: the second waits for room instead of filling the disk.
+        self.bucket({"videos/vid_p.mp4": b"p" * 3_000_000, "videos/vid_q.mp4": b"q" * 3_000_000})
+        self.disk(4_000_000)
+        store = Store({"video_id": "vid_p", "r2_key": "videos/vid_p.mp4"},
+                      {"video_id": "vid_q", "r2_key": "videos/vid_q.mp4"})
+        started, go_on = threading.Event(), threading.Event()
+        real = sources._from_bucket
+
+        def fetch(rec, size=None):
+            if rec["video_id"] == "vid_p":
+                started.set()
+                go_on.wait(5)
+            return real(rec, size)
+        with mock.patch.object(sources, "_from_bucket", fetch):
+            first = asyncio.create_task(sources.ensure_local(store, "vid_p"))
+            await asyncio.to_thread(started.wait, 5)
+            with self.assertRaises(sources.DiskFull) as caught:
+                await sources.ensure_local(store, "vid_q")
+            go_on.set()
+            self.assertTrue(os.path.exists(await first))
+        self.assertIsInstance(caught.exception, sources.FetchFailed)        # so the job waits, not fails
+        self.assertEqual(sources._inflight, {})
+
+    async def test_running_out_of_disk_mid_download_is_waited_out_and_leaves_no_part_file(self):
+        class Full:
+            def iter_chunks(self, n):
+                yield b"x" * 10
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            def close(self):
+                pass
+        self.bucket({"videos/vid_f.mp4": b"f" * 100}, body=lambda k, d: Full())
+        store = Store({"video_id": "vid_f", "r2_key": "videos/vid_f.mp4"})
+        with self.assertRaisesRegex(sources.DiskFull, "the disk filled while fetching vid_f"):
+            await sources.ensure_local(store, "vid_f")
+        self.assertEqual(os.listdir(self.videos), [])
+
+    async def test_a_download_that_goes_too_slowly_is_stopped(self):
+        self.bucket({"videos/vid_s.mp4": b"s" * 100})
+        store = Store({"video_id": "vid_s", "r2_key": "videos/vid_s.mp4"})
+        clock = iter(range(0, 10_000, 400))                              # 400 s pass between reads
+        with mock.patch.object(sources, "_CHUNK", 10), \
+             mock.patch.object(sources, "_clock", lambda: float(next(clock))):
+            with self.assertRaisesRegex(sources.FetchTimeout, "took longer than 300 s"):
+                await sources.ensure_local(store, "vid_s")
+        self.assertEqual(os.listdir(self.videos), [])
+
+    async def test_a_timed_out_read_is_tried_again_and_a_missing_object_is_not(self):
+        from botocore.exceptions import ClientError, ReadTimeoutError
+
+        class Stalled:
+            def iter_chunks(self, n):
+                raise ReadTimeoutError(endpoint_url="https://r2.example")
+
+            def close(self):
+                pass
+        self.bucket({"videos/vid_t.mp4": b"t"}, body=lambda k, d: Stalled())
+        store = Store({"video_id": "vid_t", "r2_key": "videos/vid_t.mp4"})
+        with self.assertRaisesRegex(sources.FetchFailed, "could not fetch vid_t from object storage this time"):
+            await sources.ensure_local(store, "vid_t")
+
+        def gone(k, d):
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "gone"}}, "GetObject")
+        self.bucket({"videos/vid_t.mp4": b"t"}, body=gone)
+        with self.assertRaises(sources.SourceMissing):
+            await sources.ensure_local(store, "vid_t")
+
+    async def test_a_part_file_no_download_is_writing_is_removed(self):
+        store = self.store()
+        self.disk(10_000_000_000)
+        with open(os.path.join(self.videos, "vid_old.mp4.part"), "wb") as f:
+            f.write(b"half")
+        await sources.make_room(store, 1)
+        self.assertNotIn("vid_old.mp4.part", os.listdir(self.videos))
+
+    async def test_the_size_is_read_from_object_storage_and_kept(self):
+        self.bucket({"videos/vid_z.mp4": b"z" * 2_000_000})
+        asked = []
+        real = sources.make_room
+
+        async def room(store, need=0, keep=frozenset()):
+            asked.append(need)
+            return await real(store, need, keep)
+
+        class Kept(Store):
+            async def update_file(self, vid, fn):
+                self.rows[vid] = fn(dict(self.rows[vid]))
+        store = Kept({"video_id": "vid_z", "r2_key": "videos/vid_z.mp4"})
+        with mock.patch.object(sources, "make_room", room):
+            await sources.ensure_local(store, "vid_z")
+        self.assertEqual(asked, [2_000_000])                              # not the 0.54 GB guess
+        self.assertEqual(store.rows["vid_z"]["size_bytes"], 2_000_000)
 
 
 class HubCache(unittest.TestCase):

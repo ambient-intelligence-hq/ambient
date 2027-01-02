@@ -231,7 +231,7 @@ async def delete_collection(collection_id: str, request: Request,
             await store.update_file(f["video_id"], lambda r: {**r, "collection_id": DEFAULT_COLLECTION})
         else:
             await store.update_file(f["video_id"], lambda r: {**r, "collection_id": DEFAULT_COLLECTION,
-                                                               "index_status": "pending", "index_attempts": 0})
+                                                               "index_status": "pending", "index_attempts": 0, "index_fetch_waits": 0})
             await request.app.state.ingest.enqueue(f["video_id"], job="index")
     return {"type": "collection_deleted", "id": rec["id"], "files": len(files),
             "files_deleted": False, "reindexed": bool(files) and not same_model}
@@ -248,7 +248,7 @@ async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -
     if file_ids:
         files = [f for f in files if f["video_id"] in set(file_ids)]
     for f in files:
-        await store.update_file(f["video_id"], lambda r: {**r, "index_status": "pending", "index_attempts": 0,
+        await store.update_file(f["video_id"], lambda r: {**r, "index_status": "pending", "index_attempts": 0, "index_fetch_waits": 0,
                                                            "index_error": None, "index_stages": {}})
         await ingest.enqueue(f["video_id"], job="index")
     return {"type": "reindex", "collection_id": rec["id"], "queued": len(files)}
