@@ -97,6 +97,31 @@ jobs:
           docker compose exec -T studio node -e \
             "fetch(process.env.ENGINE_URL + '/v1/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
+      # Search embeddings follow the LLM endpoint, and everything the engine
+      # keeps is on the volume, so an update loses nothing.
+      - name: Check the engine's settings
+        run: |
+          cd ~/.ambient
+          e() { docker compose exec -T engine printenv "$1"; }
+          test "$(e EMBEDDING_BASE_URL)" = "https://openrouter.ai/api/v1"
+          test "$(e EMBEDDING_MODEL)" = "google/gemini-embedding-2"
+          test "$(e TABLES_FOLDER)" = "/data/tables"
+          test "$(e HF_HOME)" = "/data/hf"
+          test "$(e MEMBER_KEY_SECRET | wc -c)" -gt 32
+          # Bound to this machine only, so an agent's token sees private collections.
+          test "$(docker compose exec -T studio printenv MCP_ADMIN_SEES_PRIVATE)" = "1"
+
+      # The installer only prints this command. A stand-in `claude` records what
+      # it is asked, so this proves the Studio makes a token for an open install
+      # and the right server gets added.
+      - name: Check connecting Claude Code
+        run: |
+          mkdir -p /tmp/fakebin
+          printf '#!/usr/bin/env bash\necho "$*" >> /tmp/fakebin/calls\n[ "$1 $2" = "mcp get" ] && exit 1\nexit 0\n' > /tmp/fakebin/claude
+          chmod +x /tmp/fakebin/claude
+          PATH="/tmp/fakebin:$PATH" ~/.ambient/bin/ambientctl connect-claude
+          grep -E "^mcp add --scope user --transport http ambient http://localhost:${AMBIENT_STUDIO_PORT}/api/mcp --header Authorization: Bearer amb_" /tmp/fakebin/calls
+
       - name: Show logs on failure
         if: failure()
         run: |

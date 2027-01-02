@@ -32,21 +32,28 @@ https://github.com/user-attachments/assets/deb79609-dc52-470a-9525-d5f4a78c45dd
 
 ## Quick Start
 
-You need [Docker](https://www.docker.com/products/docker-desktop/), installed and running, and an API key from a model provider. On Windows, run this in WSL2. On Linux, install Docker Engine with the Compose plugin.
+You need [Docker](https://www.docker.com/products/docker-desktop/), installed and running. On Windows, run this in WSL2. On Linux, install Docker Engine with the Compose plugin.
 
 ```bash
 curl -fsSL https://goambient.ai/install.sh | bash
 ```
 
-The first install takes a few minutes. It asks three questions. To start with DeepSeek V4.1 Flash on [Together](https://www.together.ai), enter:
+It asks no questions. The first install takes a few minutes:
 
-| Question     | Answer                                   |
-| ------------ | ---------------------------------------- |
-| LLM endpoint | `https://api.together.ai/v1`             |
-| Model        | `deepseek-ai/DeepSeek-V4.1-Flash-1017`   |
-| API key      | Your Together key. You can add it later. |
+1. Your browser opens OpenRouter to approve a new key, with a $5 spending limit you can change there. That one key runs the agent, video captions and search.
+2. Three short sample clips are indexed into their own collection, so you can see search work right away (a cent or two on your key). Skip it with `--no-sample` (after `bash -s --`).
+3. The Studio opens on the sample.
 
-When it finishes, the Studio opens in your browser.
+To give [Claude Code](https://claude.com/claude-code) Ambient's tools, run `ambientctl connect-claude`: it makes a token and adds an `ambient` MCP server (`claude mcp remove ambient` undoes it). On an install only your machine can reach, the agent sees your private collections too. For other agents, the Studio's Connect page has the token and the snippet. `ambientctl login` connects a new model key at any time.
+
+**Another provider.** Set the endpoint, model and key before installing, for example DeepSeek V4.1 Flash on [Together](https://www.together.ai):
+
+```bash
+curl -fsSL https://goambient.ai/install.sh | AMBIENT_LLM_BASE_URL=https://api.together.ai/v1 \
+  AMBIENT_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017 AMBIENT_LLM_KEY=<your-key> bash
+```
+
+Search embeddings default to `google/gemini-embedding-2` on the same endpoint, which only OpenRouter serves. With another provider the installer says so and skips the sample; point them at one that has it: `ambientctl config set EMBEDDING_BASE_URL https://openrouter.ai/api/v1` and `ambientctl config set EMBEDDING_API_KEY <openrouter-key>`.
 
 **Or let your coding agent do it.** Paste this into Claude Code, Codex, Cursor, or any agent that can run commands. It checks Docker, asks for your model and API key, and waits for your OK before installing:
 
