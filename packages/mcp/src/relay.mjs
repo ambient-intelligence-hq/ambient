@@ -428,6 +428,7 @@ export class Relay {
   stop(why = null) {
     if (why) {
       this.stopped = why;
+      this.stoppedAt = Date.now();
       this.log(`[relay] stopped: ${why}`);
     }
     this.running = false;

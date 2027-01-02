@@ -12,6 +12,7 @@ import { Relay } from "./relay.mjs";
 const say = (line) => process.stderr.write(`${line}\n`);
 
 const TAKEOVER_EVERY_MS = 15_000;
+const REFUSED_RETRY_MS = 300_000;
 
 const openRouterProvider = (config) => new URL(config.providerUrl).hostname === "openrouter.ai";
 
@@ -28,6 +29,54 @@ async function login(config, { waitMs = 120_000 } = {}) {
   });
   await saveKey(config, key);
   return key;
+}
+
+// What the program that may run the relay checks every TAKEOVER_EVERY_MS:
+// - not holding the lock: take it once the holder has exited, and start the relay;
+// - holding it with no relay (no key when it started): start one once a key is saved;
+// - holding it with a relay Studio refused (no member keys yet, a token it does
+//   not accept): try again every `retryMs`, since that can change without a restart.
+export function relayKeeper({
+  lock,
+  takeLock,
+  current,
+  startRelay,
+  reloadKey,
+  say,
+  retryMs = REFUSED_RETRY_MS,
+  now = Date.now,
+}) {
+  let busy = false;
+  return async () => {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    try {
+      if (!lock.held) {
+        if (!(await takeLock())) {
+          return;
+        }
+        say("[ambient] the program running the relay exited: this one runs it now.");
+      }
+      const relay = current();
+      if (relay?.running) {
+        return;
+      }
+      if (relay?.stopped && now() - (relay.stoppedAt ?? 0) < retryMs) {
+        return;
+      }
+      const key = await reloadKey();
+      if (key) {
+        if (relay?.stopped) {
+          say("[ambient] trying the relay again, since Studio refused it last time.");
+        }
+        await startRelay(key);
+      }
+    } finally {
+      busy = false;
+    }
+  };
 }
 
 async function serve(config) {
@@ -68,19 +117,10 @@ async function serve(config) {
       `[ambient] the relay already runs in another program on this computer (pid ${otherHolder?.pid ?? "?"}): this one forwards tools only, and takes over the relay if that program exits.`
     );
   }
-  // Take over the relay when the program that runs it exits.
-  const takeover = config.relay
-    ? setInterval(async () => {
-        if (lock.held || !(await takeLock())) {
-          return;
-        }
-        say("[ambient] the program running the relay exited: this one runs it now.");
-        const key = await reloadKey();
-        if (key) {
-          await startRelay(key);
-        }
-      }, TAKEOVER_EVERY_MS)
-    : null;
+  // Take over the relay when the program that runs it exits; start it when a
+  // key is saved later; try again now and then when Studio refused it.
+  const tick = relayKeeper({ lock, takeLock, current: () => relay, startRelay, reloadKey, say });
+  const takeover = config.relay ? setInterval(tick, TAKEOVER_EVERY_MS) : null;
   takeover?.unref();
 
   const hasKey = () => Boolean(relay?.key);
