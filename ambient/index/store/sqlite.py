@@ -168,6 +168,26 @@ class SqliteSegmentIndex:
             return ids
         return await self._run(fn)
 
+    async def replace_rollups(self, video_id: str, collection_id: Optional[str],
+                              segments: Sequence[Segment], meta: dict[str, Any]) -> list[int]:
+        meta_json = json.dumps(meta or {})
+        def fn(db):
+            old = [r[0] for r in db.execute("SELECT id FROM segments WHERE video_id = ? AND level > 0", [video_id])]
+            self._delete_segment_ids(db, old)
+            ids = []
+            for s in segments:
+                text = bm25_text(s)
+                cur = db.execute(
+                    "INSERT INTO segments (video_id, collection_id, level, start_s, end_s, label, caption,"
+                    " transcript, meta, extra, bm25_text) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    [video_id, collection_id, s.level, s.start, s.end, s.label, s.caption, s.transcript,
+                     meta_json, json.dumps(s.extra or {}), text])
+                ids.append(cur.lastrowid)
+                db.execute("INSERT INTO segments_fts (rowid, bm25_text) VALUES (?, ?)", [cur.lastrowid, text])
+            db.commit()
+            return ids
+        return await self._run(fn)
+
     async def put_embeddings(self, segment_ids: Sequence[int], kind: str, model: str,
                              vectors: Sequence[Sequence[float]]) -> None:
         def fn(db):

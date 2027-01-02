@@ -241,12 +241,20 @@ def _embedding_recipe(collection: Optional[dict]) -> dict:
     return {k: v for k, v in collection_index(collection).items() if k.startswith("embedding_")}
 
 
-async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -> dict:
+async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]], only: Optional[str] = None) -> dict:
     await spend.require_imports_allowed(_broker(request))
     store, ingest = request.app.state.store, request.app.state.ingest
     files = await store.find_files(collection_id=rec["id"], limit=100000)
     if file_ids:
         files = [f for f in files if f["video_id"] in set(file_ids)]
+    if only == "summaries":
+        # Only the summaries are written again, from the steps already stored.
+        ready = [f for f in files if f.get("index_status") == "ready"]
+        for f in ready:
+            await ingest.enqueue(f["video_id"], job="summaries")
+        return {"type": "summaries", "collection_id": rec["id"], "queued": len(ready)}
+    if only is not None:
+        raise APIError(400, "bad_request", '"only" can be "summaries"')
     for f in files:
         await store.update_file(f["video_id"], lambda r: {**r, "index_status": "pending", "index_attempts": 0, "index_fetch_waits": 0,
                                                            "index_error": None, "index_stages": {}})
@@ -258,7 +266,7 @@ async def _reindex(request: Request, rec: dict, file_ids: Optional[list[str]]) -
 async def reindex_collection(collection_id: str, request: Request,
                              body: Optional[dict[str, Any]] = Body(None)) -> dict:
     rec = await _get_collection_or_404(request, collection_id)
-    return await _reindex(request, rec, (body or {}).get("file_ids"))
+    return await _reindex(request, rec, (body or {}).get("file_ids"), (body or {}).get("only"))
 
 
 @router.get("/collections/{collection_id}/videos")

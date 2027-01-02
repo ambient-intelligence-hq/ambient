@@ -141,6 +141,20 @@ class PostgresSegmentIndex:
                     s.transcript, meta_json, json.dumps(s.extra or {}), bm25_text(s)))
             return ids
 
+    async def replace_rollups(self, video_id: str, collection_id: Optional[str],
+                              segments: Sequence[Segment], meta: dict[str, Any]) -> list[int]:
+        meta_json = json.dumps(meta or {})
+        async with self.pool.acquire() as c, c.transaction():
+            await c.execute("DELETE FROM segments WHERE video_id = $1 AND level > 0", video_id)
+            ids = []
+            for s in segments:
+                ids.append(await c.fetchval(
+                    "INSERT INTO segments (video_id, collection_id, level, start_s, end_s, label, caption,"
+                    " transcript, meta, extra, bm25_text) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11)"
+                    " RETURNING id", video_id, collection_id, s.level, s.start, s.end, s.label, s.caption,
+                    s.transcript, meta_json, json.dumps(s.extra or {}), bm25_text(s)))
+            return ids
+
     async def put_embeddings(self, segment_ids: Sequence[int], kind: str, model: str,
                              vectors: Sequence[Sequence[float]]) -> None:
         if not segment_ids:
